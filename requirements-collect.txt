@@ -1,0 +1,8 @@
+# Collector dependencies (Python 3.12). Pinned versions tested on 17/11/2026.
+trafilatura==2.0.0
+playwright
+bilibili-api-python==17.4.2
+yt-dlp==2026.10.26
+# Optional: offline TikHub SDK probe (probe_tikhub.py). The collector calls TikHub over HTTPS directly.
+tikhub==2.2.0
+lingua-language-detector==2.1.1

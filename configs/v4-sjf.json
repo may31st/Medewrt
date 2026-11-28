@@ -1,0 +1,6 @@
+{
+ "name": "v4-sjf",
+ "description": "Bản chính thức từ 25/11/2026: Jev v4 hai tầng, sàn hữu ích, SJF (S + chốt J3b + SG); J3BF và R2F cùng chạy.",
+ "variant": "v4",
+ "patches": {}
+}

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MediReport</title>
+  <link rel="icon" href="/logo-light.webp" type="image/webp">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/charts.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Đến nội dung chính</a>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="9" rx="2"/><rect x="13.5" y="3.5" width="7" height="5" rx="2"/><rect x="13.5" y="11.5" width="7" height="9" rx="2"/><rect x="3.5" y="15.5" width="7" height="5" rx="2"/></symbol>
+      <symbol id="i-report" viewBox="0 0 24 24"><path d="M6.5 3.5h8l3 3v14h-11z"/><path d="M14.5 3.5v3h3M9 11h6M9 14.5h6M9 18h4"/></symbol>
+      <symbol id="i-sources" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v12c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V6M4.5 12c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8"/></symbol>
+      <symbol id="i-articles" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7 9h10M7 12.5h10M7 16h6"/></symbol>
+      <symbol id="i-accounts" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m4.5 7.5 7.5 5.5 7.5-5.5"/></symbol>
+      <symbol id="i-block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m6.4 17.6 11.2-11.2"/></symbol>
+      <symbol id="i-schedules" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4M8 13.5h2.5M13.5 13.5H16M8 17h2.5"/></symbol>
+      <symbol id="i-runs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m10 8.5 5 3.5-5 3.5z"/></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4.5v3.8h3.8"/><path d="M12 8v4.5l3 1.8"/></symbol>
+      <symbol id="i-trend" viewBox="0 0 24 24"><path d="M3.5 17.5 9 12l4 4 7.5-8"/><path d="M15 8h5.5v5.5"/></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5s-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5S9.5 6.1 12 3.5z"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M4.5 5.5c2.6-1 5.1-1 7.5.6 2.4-1.6 4.9-1.6 7.5-.6v13c-2.6-1-5.1-1-7.5.6-2.4-1.6-4.9-1.6-7.5-.6z"/><path d="M12 6.1v13"/></symbol>
+      <symbol id="i-pipeline" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M6.6 7.6 10.4 10.4M13.6 13.6l3.8 2.8"/></symbol>
+      <symbol id="i-kite" viewBox="0 0 24 24"><path d="M12 2.5 19 9l-7 9-7-9z"/><path d="M5 9h14M12 2.5V18M12 18c-.5 1.6-2 2.6-3.6 2.4M9.2 19.6l-1 1.4M10.6 20.9l-1.5.3"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+      <symbol id="i-collapse" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15M15.5 10l-2 2 2 2"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M17 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 4 18.5v-10A1.5 1.5 0 0 1 5.5 7H10"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.2"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6.5 10.5 12 5l5.5 5.5"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13.5 6.5 19 12l-5.5 5.5"/></symbol>
+    </defs>
+  </svg>
+  <section class="login-screen" id="login-screen" hidden aria-labelledby="login-title">
+    <div class="login-card glass-strong">
+      <div class="login-brand"><img class="logo-light" src="/logo-light.webp" alt="" width="48" height="48"><img class="logo-dark" src="/logo-dark.webp" alt="" width="48" height="48">
+        <div><h1 id="login-title">MediReport</h1><p>Đăng nhập để xem dashboard</p></div></div>
+      <form id="login-form" class="login-form">
+        <label>Tên đăng nhập<input name="username" type="text" autocomplete="username" required></label>
+        <label>Mật khẩu<input name="password" type="password" autocomplete="current-password" required></label>
+        <p class="error" id="login-error" role="alert"></p>
+        <button type="submit" class="button primary">Đăng nhập</button>
+      </form>
+      <div class="login-or"><span>hoặc</span></div>
+      <a class="button login-google" href="/auth/google"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.2-2.1 3.5-5.1 3.5-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.3 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.3a12 12 0 0 0 0 10.8z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.3 6.6l4 3.1c.9-2.9 3.6-4.9 6.7-4.9z"/></svg>Đăng nhập với Google</a>
+      <p class="hint login-note">Staff dùng Gmail đã được bật trong Accounts.</p>
+    </div>
+  </section>
+  <div class="shell" id="shell" hidden>
+    <aside class="sidebar glass" id="sidebar" aria-label="Điều hướng">
+      <a class="brand" href="#/overview">
+        <img class="logo-light" src="/logo-light.webp" alt="" width="42" height="42"><img class="logo-dark" src="/logo-dark.webp" alt="" width="42" height="42">
+        <span class="brand-text"><strong>MediReport</strong><small>Postpartum market intelligence</small></span>
+      </a>
+      <nav id="nav">
+        <p class="nav-group" id="g-dashboard">Dashboard</p>
+        <ul aria-labelledby="g-dashboard">
+          <li><a href="#/overview" data-page="overview"><svg class="ic"><use href="#i-overview"/></svg><span class="nav-label">Overview</span></a></li>
+          <li><a href="#/report" data-page="report"><svg class="ic"><use href="#i-report"/></svg><span class="nav-label">Report</span></a></li>
+          <li><a href="#/kite" data-page="kite"><svg class="ic"><use href="#i-kite"/></svg><span class="nav-label">Kite</span></a></li>
+        </ul>
+        <p class="nav-group" id="g-trending">Trending</p>
+        <ul aria-labelledby="g-trending">
+          <li><a href="#/trends" data-page="trends"><svg class="ic"><use href="#i-trend"/></svg><span class="nav-label">Weekly trends</span></a></li>
+          <li><a href="#/countries" data-page="countries"><svg class="ic"><use href="#i-globe"/></svg><span class="nav-label">Countries</span></a></li>
+          <li><a href="#/profiles" data-page="profiles"><svg class="ic"><use href="#i-book"/></svg><span class="nav-label">Knowledge</span></a></li>
+        </ul>
+        <p class="nav-group" id="g-storage">Storage</p>
+        <ul aria-labelledby="g-storage">
+          <li><a href="#/sources" data-page="sources"><svg class="ic"><use href="#i-sources"/></svg><span class="nav-label">Sources</span></a></li>
+          <li><a href="#/articles" data-page="articles"><svg class="ic"><use href="#i-articles"/></svg><span class="nav-label">Articles</span></a></li>
+          <li><a href="#/accounts" data-page="accounts"><svg class="ic"><use href="#i-accounts"/></svg><span class="nav-label">Accounts</span></a></li>
+          <li><a href="#/block" data-page="block"><svg class="ic" aria-hidden="true"><use href="#i-block"/></svg><span class="nav-label">Block</span></a></li>
+        </ul>
+        <p class="nav-group" id="g-system">System</p>
+        <ul aria-labelledby="g-system">
+          <li><a href="#/schedules" data-page="schedules"><svg class="ic"><use href="#i-schedules"/></svg><span class="nav-label">Schedules</span></a></li>
+          <li><a href="#/runs" data-page="runs"><svg class="ic"><use href="#i-runs"/></svg><span class="nav-label">Manual runs</span></a></li>
+          <li><a href="#/subscriptions" data-page="subscriptions"><svg class="ic"><use href="#i-schedules"/></svg><span class="nav-label">Watchlists</span></a></li>
+          <li><a href="#/history" data-page="history"><svg class="ic"><use href="#i-history"/></svg><span class="nav-label">Run history</span></a></li>
+          <li><a href="#/pipeline" data-page="pipeline"><svg class="ic"><use href="#i-pipeline"/></svg><span class="nav-label">Pipeline</span></a></li>
+        </ul>
+      </nav>
+      <div class="side-foot">
+        <button type="button" class="ghost icon-text" id="collapse" aria-pressed="false"><svg class="ic"><use href="#i-collapse"/></svg><span class="nav-label">Collapse</span></button>
+      </div>
+    </aside>
+    <div class="main-col">
+      <header class="toolbar glass">
+        <button type="button" class="ghost icon-only" id="menu" aria-label="Mở menu" aria-controls="sidebar" aria-expanded="false"><svg class="ic"><use href="#i-menu"/></svg></button>
+        <nav class="crumbs" aria-label="Vị trí"><span id="crumb-group">Dashboard</span><span aria-hidden="true">/</span><strong id="crumb-page">Overview</strong></nav>
+        <form class="search" id="search" role="search">
+          <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="search-input" type="search" placeholder="Tìm tin trong kho (tiêu đề, URL)…" aria-label="Tìm tin trong kho">
+        </form>
+        <div class="notify">
+          <button type="button" class="ghost icon-only" id="notify-btn" aria-label="Điểm nghẽn của trang" aria-haspopup="true" aria-expanded="false" aria-controls="notify-panel"><svg class="ic"><use href="#i-bell"/></svg><span class="notify-badge" id="notify-badge" hidden></span></button>
+          <div class="notify-panel glass-strong" id="notify-panel" hidden>
+            <div class="notify-head"><b>Thông báo</b><span class="muted" id="notify-page"></span></div>
+            <ul class="notify-list" id="notify-list"></ul>
+          </div>
+          <div class="notify-detail glass-strong" id="notify-detail" role="dialog" aria-labelledby="notify-detail-title" hidden>
+            <div class="notify-detail-head"><span id="notify-detail-level"></span><button type="button" class="ghost icon-only" id="notify-detail-close" aria-label="Đóng"><svg class="ic"><use href="#i-close"/></svg></button></div>
+            <h2 id="notify-detail-title"></h2>
+            <div id="notify-detail-body"></div>
+          </div>
+        </div>
+        <a class="button ask-kite" href="#/kite" aria-label="Ask Kite"><svg class="ic" aria-hidden="true"><use href="#i-kite"/></svg><span class="ask-kite-label">Ask Kite</span></a>
+        <button type="button" id="theme" aria-label="Đổi giao diện sáng/tối"><img src="/toggle-light.webp" alt="" width="68" height="28"></button>
+        <div class="account">
+          <button type="button" class="avatar-btn" id="avatar-btn" aria-haspopup="true" aria-expanded="false" aria-controls="account-menu" aria-label="Tài khoản"><span class="avatar" id="avatar"></span></button>
+          <div class="account-menu glass-strong" id="account-menu" hidden>
+            <div class="account-who"><span class="avatar avatar-lg" id="avatar-lg"></span><div><b id="account-name"></b><span id="account-mail"></span><span class="chip" id="account-role"></span></div></div>
+            <button type="button" class="button account-out" id="sign-out">Sign out</button>
+          </div>
+        </div>
+      </header>
+      <main id="main" tabindex="-1" aria-live="polite"></main>
+    </div>
+  </div>
+  <div class="scrim" id="scrim" hidden></div>
+  <aside class="drawer glass-strong" id="drawer" aria-modal="true" role="dialog" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-head">
+      <h2 id="drawer-title">Chi tiết</h2>
+      <button type="button" class="ghost icon-only" id="drawer-close" aria-label="Đóng"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+  <dialog id="confirm" class="glass-strong" aria-labelledby="confirm-title">
+    <form method="dialog" id="confirm-form">
+      <h2 id="confirm-title">Xác nhận</h2>
+      <div id="confirm-body"></div>
+      <div class="dialog-actions">
+        <button value="cancel" class="button">Hủy</button>
+        <button value="ok" class="button primary" id="confirm-ok">Đồng ý</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

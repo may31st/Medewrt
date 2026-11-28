@@ -1,0 +1,6 @@
+{
+ "name": "v4-merge70",
+ "description": "Như v4-sjf nhưng gộp tin cùng sự kiện từ 0,7 thay vì 0,85 (việc 147, 26/11/2026).",
+ "variant": "v4",
+ "patches": {"weekly_report.MERGE_AT": 0.7}
+}

@@ -1,0 +1,70 @@
+# Credentials and machine-specific configuration
+.env
+.env.*
+!.env.example
+.envrc
+.netrc
+.git-credentials
+.npmrc
+.pypirc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*credentials*.json
+client_secret*.json
+*service-account*.json
+token.json
+tokens.json
+/auth.json
+/blocklist.json
+
+# Local data, generated reports, and exports
+/data/
+/reports/
+/extracted_images/
+/graphify-out/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.eml
+*.xlsx
+*.pptx
+*.docx
+*.pdf
+/slides_mvp_presentation.html
+
+# Internal operational documents
+/docs/*
+!/docs/Baseline Runbook.md
+!/docs/Jev Evaluation Runbook.md
+!/docs/Langfuse.md
+/collection-handoff.md
+/source-coverage.md
+/AGENTS.md
+/CLAUDE.md
+
+# Caches and development tools
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+node_modules/
+.vscode/
+.idea/
+.claude/
+.codex/
+.agents/
+.aws/
+.dtk/
+.omkar/
+.scweet/
+.impeccable/

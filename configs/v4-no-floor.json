@@ -1,0 +1,6 @@
+{
+ "name": "v4-no-floor",
+ "description": "Như v4-sjf nhưng tắt sàn hữu ích (để kiểm sàn có làm mất tin hữu ích không).",
+ "variant": "v4",
+ "patches": {"screen.FLOOR_USEFULNESS": 0.0}
+}
