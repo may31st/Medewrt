@@ -66,6 +66,48 @@ class RulesV4(unittest.TestCase):
         self.assertEqual(self.route("low", scope_postpartum=0.8), "drop")
         self.assertEqual(self.route("low", scope_confinement=0.9), "keep")
 
+    def test_scope_guard_checks_subject_and_fiction_before_keep(self):
+        record = dict(relevance_hint="high", kind="research",
+                      title="Postpartum health and early culling in Chinese Holstein cows")
+        judged = dict(evidence="title", answers=dict(scope_confinement=0.02, scope_postpartum=0.71,
+                                                     workplace_rights=0, cosmetic_surgery=0), error=None)
+        self.assertEqual(screen.route_v4(record, judged), ("keep", "Mức high"))
+        with mock.patch.object(screen, "SCOPE_GUARD_ENABLED", True):
+            self.assertEqual(screen.route_v4(record, judged), ("drop", "Ngoài phạm vi: nghiên cứu trên động vật"))
+            fiction = dict(record, kind="post", title="老公退了我的月子中心 #小说 #故事")
+            self.assertEqual(screen.route_v4(fiction, judged), ("drop", "Ngoài phạm vi: nội dung hư cấu"))
+            tagged = dict(record, kind="post", title="產後故事！#ChineseDrama")
+            self.assertEqual(screen.route_v4(tagged, judged), ("keep", "Mức high"))
+            tagged["title"] += " #短劇全集"
+            self.assertEqual(screen.route_v4(tagged, judged), ("drop", "Ngoài phạm vi: nội dung hư cấu"))
+            genuine = dict(record, kind="post", title="Trải nghiệm thật tại trung tâm ở cữ #ChineseDrama")
+            self.assertEqual(screen.route_v4(genuine, judged), ("keep", "Mức high"))
+            documentary = dict(record, kind="post", title="Phim tài liệu về dịch vụ ở cữ",
+                               evidence_excerpt="Sinopsis: Những người mẹ kể chuyện có thật.", model_input_allowed=True)
+            self.assertEqual(screen.route_v4(documentary, judged), ("keep", "Mức high"))
+            industry = dict(record, kind="article", title="Trung tâm ở cữ công bố số lượt đặt sau phim #ChineseDrama")
+            self.assertEqual(screen.route_v4(industry, judged), ("keep", "Mức high"))
+            video = dict(record, kind="post", title="月子中心收費公告", model_input_allowed=True,
+                         evidence_excerpt="劇場簡介：劇情簡介：這是改編真人真事的紀錄片，包含三家月子中心的定價。")
+            self.assertEqual(screen.route_v4(video, judged), ("keep", "Mức high"))
+            video["evidence_excerpt"] = "Cơ sở vừa khai trương.\nVideo tiếp theo: 最新爆火短劇解說"
+            self.assertEqual(screen.route_v4(video, judged), ("keep", "Mức high"))
+            human = dict(record, title="Comparing postpartum care in human mothers and dairy cows")
+            self.assertEqual(screen.route_v4(human, judged), ("keep", "Mức high"))
+            pets = dict(record, title="Maternal wellbeing after childbirth in households with dogs")
+            self.assertEqual(screen.route_v4(pets, judged), ("keep", "Mức high"))
+            assisted_care = dict(record, title="Postpartum anxiety support using dogs in a home-care programme")
+            self.assertEqual(screen.route_v4(assisted_care, judged), ("keep", "Mức high"))
+
+    def test_scope_guard_does_not_use_restricted_excerpt(self):
+        record = dict(kind="post", relevance_hint="high", title="Trải nghiệm ở cữ",
+                      evidence_excerpt="Toàn bộ nội dung được xây dựng hoàn toàn hư cấu",
+                      model_input_allowed=False)
+        judged = dict(evidence="title", answers=dict(scope_confinement=0.91, scope_postpartum=0.90,
+                                                     workplace_rights=0, cosmetic_surgery=0), error=None)
+        with mock.patch.object(screen, "SCOPE_GUARD_ENABLED", True):
+            self.assertEqual(screen.route_v4(record, judged), ("keep", "Mức high"))
+
     def test_two_requests_split_the_battery(self):
         self.assertEqual(set(screen.SCREEN_V4), {"scope_confinement", "scope_postpartum", "workplace_rights", "cosmetic_surgery"})
         self.assertEqual(set(screen.SCREEN_V4) | set(screen.DETAIL_V4), set(screen.QUESTIONS_V4) | {"usefulness_v3b"})

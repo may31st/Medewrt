@@ -1,0 +1,6 @@
+{
+  "name": "v4-scope-guard",
+  "description": "Thử cổng phạm vi có bằng chứng rõ về thú y hoặc hư cấu trước khi giữ tin.",
+  "variant": "v4",
+  "patches": {"screen.SCOPE_GUARD_ENABLED": true}
+}

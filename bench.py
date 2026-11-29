@@ -28,6 +28,7 @@ CONFIGS = ROOT / "configs"
 RANKINGS = ("SJF", "J3BF", "R2F", "J4F")
 # Module constants read at call time (a default argument is bound at import, so it cannot be patched here).
 PATCHABLE = {
+    "screen.SCOPE_GUARD_ENABLED",
     "ranking_s.FLAG_PENALTY", "ranking_s.J3B_GATE", "ranking_s.J3B_PENALTY",
     "screen.FLOOR_USEFULNESS", "screen.OWNER_RULE_AT", "screen.OWNER_RULE_SOFT", "screen.OWNER_RULE_SOFT_J3B", "screen.AD_AT_V4", "screen.HIGH_REVIEW_SCOPE", "screen.AD_GAIN", "screen.POLICY_TO_MARKET",
     "weekly_report.MERGE_AT", "weekly_report.MERGE_MIN_SIMILARITY", "weekly_report.MERGE_MAX_PAIRS",

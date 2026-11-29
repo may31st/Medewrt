@@ -13,6 +13,7 @@ Answers are cached by (model, state, questions), so thresholds and ranking weigh
 """
 import hashlib
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -355,6 +356,41 @@ DETAIL_V4 = {**{name: q for name, q in QUESTIONS_V4.items() if name not in ROUTI
              "undisclosed_ad": UNDISCLOSED_AD_V4}
 DETAIL_STAGE = "detail"
 FLOOR_USEFULNESS = 0.5  # kept story dropped when both usefulness questions expect less than this (option B, 24/11)
+SCOPE_GUARD_ENABLED = False  # Candidate measured through configs/v4-scope-guard.json before rollout.
+_ANIMAL_SUBJECT = re.compile(
+    r"\b(?:in|of|among)\s+(?:(?:chinese|holstein|dairy|beef|laboratory|lactating|postpartum)\s+){0,3}"
+    r"(?:cows?|cattle|heifers?|sows?|piglets?|ewes?|goats?|mares?|rats?|mice|dogs?|cats?|rabbits?)\b", re.I)
+_HUMAN_SUBJECT = re.compile(r"\b(?:humans?|women|mothers?|patients?|people|infants?|participants?)\b", re.I)
+_FICTION_MARKER = re.compile(
+    r"\b(?:toàn bộ nội dung (?:được xây dựng )?(?:hoàn toàn )?hư cấu|tình tiết (?:đều )?hư cấu|"
+    r"nghe trọn bộ truyện drama gia đình|rạp drama ngôn tình|ma chết đẻ kỳ truyện|ein familiendrama voller wendungen|"
+    r"plots? in the above dramas are for cinematic effects only)\b|\bjudul drama\s*[:：]|"
+    r"(?:人物與情節純屬虛構|人物与情节纯属虚构|[劇剧][場场][^\n]{0,40}[劇剧]情[簡简]介\s*[:：]|"
+    r"中文短[劇剧]精[選选]|"
+    r"最新爆火短[劇剧](?:\s|🎀)*解[說说]|《[^》]{0,30}爽文》)", re.I)
+_FICTION_TAG = re.compile(r"#(小说|小說|短劇全集|短剧全集|短劇|短剧|chinesedrama|숏드라마|爽文)(?!\w)", re.I)
+_STORY_TAG = re.compile(r"#(?:故事|已完结|已完結|드라마)(?!\w)", re.I)
+_REAL_ACCOUNT = re.compile(
+    r"\b(?:trải nghiệm thật|câu chuyện có thật|phim tài liệu|documentary|true story|real experience)\b|"
+    r"(?:真實經歷|真实经历|真人真事|紀錄片|纪录片)", re.I)
+_RELATED_SECTION = re.compile(r"(?mi)^\s*(?:video tiếp theo|video liên quan|up next|related videos)\s*[:：]")
+
+
+def scope_guard_reason(record):
+    """Rules with explicit evidence only. Ambiguous content uses the existing scope path."""
+    kind = record.get("kind")
+    title = str(record.get("title") or "")[:500]
+    if kind in {"research", "research_reference"}:
+        if _ANIMAL_SUBJECT.search(title) and not _HUMAN_SUBJECT.search(title):
+            return "Ngoài phạm vi: nghiên cứu trên động vật"
+    elif kind in {"post", "video"}:
+        content, _ = evidence_for(record)
+        main_text = title + "\n" + _RELATED_SECTION.split(content, maxsplit=1)[0]
+        tags = {tag.casefold() for tag in _FICTION_TAG.findall(main_text)}
+        fiction = _FICTION_MARKER.search(main_text) or len(tags) >= 2 or (tags and _STORY_TAG.search(main_text))
+        if fiction and not _REAL_ACCOUNT.search(main_text):
+            return "Ngoài phạm vi: nội dung hư cấu"
+    return None
 
 
 def route_v4(record, judged, t=THRESHOLDS_V4):
@@ -362,7 +398,12 @@ def route_v4(record, judged, t=THRESHOLDS_V4):
     a = judged["answers"]
     if a is not None and max(a[name] for name in OWNER_RULES) >= OWNER_RULE_AT:
         return "drop", "Jev: thuộc trường hợp loại trừ"
-    return route(record, judged, t)
+    outcome, reason = route(record, judged, t)
+    if SCOPE_GUARD_ENABLED and outcome in {"keep", "luna"}:
+        excluded = scope_guard_reason(record)
+        if excluded:
+            return "drop", excluded
+    return outcome, reason
 
 
 def dimension(a, floor=0.5):
