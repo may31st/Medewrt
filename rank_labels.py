@@ -69,10 +69,14 @@ def draw(folders, seed):
     # Vietnamese summary, dimension and country from the workbook rows of the same report
     from openpyxl import load_workbook
     for folder in folders:
-        sheet = load_workbook(folder / "BC53.xlsx", read_only=True)["Danh sách tin"]
-        values = list(sheet.iter_rows(values_only=True))
+        book = load_workbook(folder / "BC53.xlsx", read_only=True)
+        try:
+            values = list(book["Danh sách tin"].values)
+        finally:
+            book.close()
         header = {name: i for i, name in enumerate(values[0])}
-        by_id = {v[header["Mã tin"]]: v for v in values[1:]}
+        item_col = header["Mã tin"]
+        by_id = {v[item_col]: v for v in values[1:] if v[item_col]}
         for row in rows:
             v = by_id.get(row["item_id"])
             if v:
