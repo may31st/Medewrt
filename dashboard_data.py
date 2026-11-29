@@ -15,14 +15,14 @@ import time
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
-from email import policy
-from email.parser import BytesParser
 from decimal import Decimal
 from pathlib import Path, PureWindowsPath
 
 from openpyxl import load_workbook
 
 import countries
+import country_catalog as catalog
+import report_email
 
 ROOT = Path(__file__).resolve().parent
 REPORTS = ROOT / "reports"
@@ -194,6 +194,38 @@ def report_language(value):
     return {"fil": "tl", "nb": "no", "zh-tw": "zh-hant", "zh-hk": "zh-hant", "zh-cn": "zh-hans"}.get(code, code)
 
 
+def _report_excel_rows(path):
+    """Read the main table and recover original URLs from old and new report files."""
+    from openpyxl.utils.cell import range_boundaries
+
+    book = load_workbook(path, data_only=True)
+    try:
+        sheet = book.worksheets[0]
+        table = sheet.tables.get("DanhSachTin")
+        last_row = range_boundaries(table.ref)[3] if table else sheet.max_row
+        headers = tuple(cell.value for cell in sheet[1])
+        rows = [headers]
+        for cells in sheet.iter_rows(min_row=2, max_row=last_row):
+            values = [cell.value for cell in cells]
+            for i, (header, cell) in enumerate(zip(headers, cells)):
+                if HEADERS.get(header) not in ("url", "links") or not cell.hyperlink:
+                    continue
+                link = cell.hyperlink
+                if link.target:
+                    values[i] = link.target
+                elif HEADERS[header] == "links" and link.location:
+                    group = sheet[link.location.rsplit("!", 1)[-1]].row
+                    urls = []
+                    for offset, _ in enumerate(cell.value.splitlines(), 1):
+                        item = sheet.cell(group + offset, 2)
+                        urls.append(item.hyperlink.target if item.hyperlink else item.value)
+                    values[i] = "\n".join(url for url in urls if url)
+            rows.append(values)
+        return rows
+    finally:
+        book.close()
+
+
 def bundle(monday):
     """One week's report: manifest summary plus the stories in report order, each joined with its evidence."""
     folder, kind = week_folder(monday)
@@ -204,11 +236,7 @@ def bundle(monday):
         decisions = {d["item_id"]: d for d in read_json(files[1])}
         records = snapshot_records(manifest)
         registry = read_json(ROOT / "sources.json")
-        book = load_workbook(files[2], read_only=True, data_only=True)
-        try:
-            rows = list(book.worksheets[0].values)
-        finally:
-            book.close()
+        rows = _report_excel_rows(files[2])
         keys = [HEADERS.get(h) for h in rows[0]]
         stories = []
         for rank, values in enumerate(rows[1:], 1):
@@ -273,10 +301,14 @@ def bundle(monday):
 
 def email_preview(monday):
     folder, _ = week_folder(monday)
-    path = folder / "BC53.eml"
-    message = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
-    body = message.get_body(preferencelist=("plain",))
-    return dict(subject=str(message["Subject"] or ""), body=body.get_content() if body else "")
+    return report_email.preview(folder)
+
+
+def save_email(monday, subject, body, revision):
+    if not isinstance(monday, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", monday):
+        raise ValueError("Hãy chọn một tuần báo cáo hợp lệ.")
+    folder, _ = week_folder(monday)
+    return report_email.save(folder, subject, body, revision)
 
 
 # ---------------------------------------------------------------- overview
@@ -846,7 +878,7 @@ def _collection_timeline(origin, intervals):
     return duration, dict(grouped)
 
 
-def collection_profile(week=None):
+def collection_profile(week=None, *, report_week=None):
     """The latest full collection, restricted to the selected run week when provided."""
     from collect import host_key
 
@@ -856,8 +888,14 @@ def collection_profile(week=None):
         day = date.fromisoformat(_local_day(stamp))
         return (day - timedelta(days=day.weekday())).isoformat() == week
 
+    windows = None
+    if report_week:
+        sunday = (date.fromisoformat(report_week) + timedelta(days=6)).isoformat()
+        windows = (report_week, f"{report_week}..{sunday}")
+
     run = next((r for r in run_history()["runs"] if "collect" in r["steps"]
-                and r["started"] and r["finished"] and in_week(r["started"])), None)
+                and r["started"] and r["finished"] and in_week(r["started"])
+                and (windows is None or r["window"] in windows)), None)
     if not run:
         return None
     registry = read_json(ROOT / "sources.json")
@@ -939,7 +977,10 @@ def _item(level, where, why, evidence, link=None):
 
 
 def _collect_items():
-    prof = collection_profile()
+    return _collection_bottlenecks(collection_profile())
+
+
+def _collection_bottlenecks(prof):
     if not prof:
         return [_item("warn", "Thu thập", "Chưa có lượt chạy đầy đủ nào trong log để đo.", "data/logs/weekly-*.log")]
     out = []
@@ -1448,36 +1489,21 @@ def country_trends(country=None):
 
 
 PROFILE_PATH = ROOT / "data" / "country_profiles.json"
-PROFILE_SECTIONS = ("Dịch vụ ở cữ & giá", "Chính sách & hỗ trợ của nhà nước", "Tập tục & nhu cầu của người mẹ",
-                    "Sản phẩm & công nghệ")
-PROFILE_PROMPT = """
-Lập hồ sơ ngắn về ở cữ và chăm sóc sau sinh ở một quốc gia cho Khối Kinh doanh, CHỈ từ các tin trong stories (mỗi tin có
-id, tuần, tiêu đề, tóm tắt). Viết tiếng Việt, khách quan, không thêm kiến thức ngoài các tin. Với mỗi mục trong sections
-(đúng thứ tự: Dịch vụ ở cữ & giá; Chính sách & hỗ trợ của nhà nước; Tập tục & nhu cầu của người mẹ; Sản phẩm & công nghệ),
-viết tối đa 3 ý, mỗi ý một câu, kèm sources là các id tin chứng minh ý đó. Giữ nguyên con số, đơn vị, tên riêng như trong
-tin. Mục không có tin nào nói tới thì để points rỗng. overview: 1-2 câu tóm tắt điều nổi bật nhất. gaps: một câu nêu
-điều dữ liệu còn thiếu.
-""".strip()
-POINT = {"type": "object", "additionalProperties": False, "required": ["text", "sources"],
-         "properties": {"text": {"type": "string"}, "sources": {"type": "array", "items": {"type": "string"}}}}
-PROFILE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["overview", "sections", "gaps"], "properties": {
-    "overview": {"type": "string"}, "gaps": {"type": "string"},
-    "sections": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["name", "points"],
-                                            "properties": {"name": {"type": "string"}, "points": {"type": "array", "items": POINT}}}}}}
+POLICY_SECTION = catalog.POLICY
+PROFILE_SECTIONS = catalog.SECTIONS
 
 
 def _profile_inputs(country):
-    items = [s for s in _all_stories() if s["country"] == country]
-    items.sort(key=lambda s: (s["week"], -(s["score"] or 0)), reverse=True)
-    items = items[:40]
-    ids = sorted(s["id"] for s in items)
-    import hashlib
-    digest = hashlib.sha256("|".join(ids).encode()).hexdigest()[:16]
-    return items, digest
+    by_id = {s["id"]: s for s in _all_stories() if s["country"] == country and s["id"]}
+    return by_id, catalog.digest(catalog.source_stamps(by_id.values()))
 
 
 def _profile_cache():
     return read_json(PROFILE_PATH) if PROFILE_PATH.exists() else {}
+
+
+def _policy_points(sections):
+    return next((sec["points"] for sec in sections if sec["name"] == POLICY_SECTION), [])
 
 
 def country_profile(country):
@@ -1488,13 +1514,24 @@ def country_profile(country):
     code = stories[0].get("country_code")
     lang = LANG_OF.get(code or "")
     terms = list(TERMS.get(lang, ())) if lang else []
-    items, digest = _profile_inputs(country)
+    by_id, digest = _profile_inputs(country)
     cached = _profile_cache().get(country)
-    by_id = {s["id"]: s for s in stories}
     profile = None
     if cached:
-        profile = dict(cached, stale=cached.get("digest") != digest,
-                       refs={i: _story_ref(by_id[i]) for i in {x for sec in cached["sections"] for p in sec["points"] for x in p["sources"]} if i in by_id})
+        points = [p for sec in cached["sections"] for p in sec["points"]]
+        highlights = cached.get("highlights")
+        if highlights is None:
+            highlights = [p for sec in cached["sections"]
+                          if (p := next((p for p in sec["points"] if any(i in by_id for i in p["sources"])), None))][:2]
+        pending = cached.get("pending", [])
+        history = [entry for p in points for entry in p.get("history", [])]
+        cited_ids = {i for p in [*highlights, *points, *history, *pending] for i in p["sources"]}
+        policy_last_week = max((by_id[i]["week"] for p in _policy_points(cached["sections"])
+                                for i in p["sources"] if i in by_id), default=None)
+        public = {key: value for key, value in cached.items() if key != "processed"}
+        profile = dict(public, stale=cached.get("digest") != digest, highlights=highlights, pending=pending,
+                       refs={i: _story_ref(by_id[i]) for i in sorted(cited_ids) if i in by_id},
+                       policy_last_week=policy_last_week)
     countries_list = sorted({s["country"] for s in _all_stories() if s["country"] != MISSING})
     return dict(
         name=country, code=code, language=lang, terms=terms, countries=countries_list,
@@ -1504,36 +1541,19 @@ def country_profile(country):
                    postpartum=sum(1 for s in stories if "Chăm sóc sau sinh" in s["scopes"])),
         dimensions=[dict(name=d, value=sum(1 for s in stories if s["dimension"] == d)) for d in DIMENSIONS],
         themes=[dict(name=THEME_NAME[k], key=k, value=v) for k, v in Counter(t for s in stories for t in s["themes"]).most_common(6)],
-        profile=profile, inputs=len(items), enough=len(items) >= 3)
+        profile=profile, inputs=len(by_id), enough=len(by_id) >= 3)
 
 
-def build_country_profile(country):
-    """Writes data/country_profiles.json (one Luna call, about 0.002 USD). Ids the model cites that are not in its
-    input are dropped, so every point keeps only real sources."""
-    from eval_screen import env
-    from luna import Luna
-    items, digest = _profile_inputs(country)
-    if len(items) < 3:
-        raise ValueError("Quốc gia này có dưới 3 tin, chưa đủ để lập hồ sơ.")
-    short = {s["id"][:10]: s["id"] for s in items}
-    data = dict(country=country, sections=list(PROFILE_SECTIONS),
-                stories=[dict(id=s["id"][:10], week=s["week"], title=s["title"], summary=(s["summary"] or "")[:420],
-                              dimension=s["dimension"]) for s in items])
-    luna = Luna(env("OPENAI_API_KEY"), max_calls=3)
-    answer = luna.ask("country_profile", PROFILE_PROMPT, data, PROFILE_SCHEMA, max_output_tokens=2400)
-    sections = []
-    for name in PROFILE_SECTIONS:
-        sec = next((x for x in answer["sections"] if x["name"].strip().lower() == name.lower()), None)
-        points = []
-        for p in (sec or {}).get("points", [])[:3]:
-            src = [short[i] for i in p["sources"] if i in short]
-            if src and p["text"].strip():
-                points.append(dict(text=p["text"].strip(), sources=src))
-        sections.append(dict(name=name, points=points))
+def build_country_profile(country, *, review=None):
+    """Persist updates to the local catalogue, serialized with other edits."""
     with _profile_lock:
-        _save_profile(country, dict(overview=answer["overview"], gaps=answer["gaps"], sections=sections, digest=digest,
-                          inputs=len(items), built_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                          model="gpt-6-luna", cost_usd=sum(c.get("estimated_usd") or 0 for c in luna.calls)))
+        by_id, _ = _profile_inputs(country)
+        if len(by_id) < 3:
+            raise ValueError("Quốc gia này có dưới 3 tin, chưa đủ để lập hồ sơ.")
+        cached = _profile_cache().get(country, {})
+        updated = catalog.update(cached, by_id, review)
+        if updated is not cached:
+            _save_profile(country, updated)
     return country_profile(country)
 
 
@@ -1628,13 +1648,16 @@ PIPELINE_RESULT_LABELS = {
 }
 
 
-def pipeline(*, compact=False):
-    latest = periods()["latest"]
-    if not latest:
+def pipeline(report_week=None, *, compact=False):
+    official = [w["monday"] for w in weeks() if w["kind"] == "official"]
+    if report_week is not None and report_week not in official:
+        raise FileNotFoundError(report_week)
+    selected = report_week or (official[0] if official else None)
+    if not selected:
         return dict(week=None, stages=[])
-    b = bundle(latest)
+    b = bundle(selected)
     m = b["meta"]
-    prof = collection_profile()
+    prof = collection_profile(report_week=selected)
     routes = m.get("routes") or {}
     verified = m.get("verified_by") or {}
     cost = m.get("cost_usd") or {}
@@ -1645,7 +1668,7 @@ def pipeline(*, compact=False):
     from report_operations import delivery_states
     from weekly_report import run_id
 
-    sent = sum(state == "sent" for state in delivery_states(run_id(latest)).values())
+    sent = sum(state == "sent" for state in delivery_states(run_id(selected)).values())
     snap = ROOT / "data" / "weekly" / (m.get("snapshot") or "")
     tiers = Counter()
     if snap.is_file():
@@ -1654,9 +1677,9 @@ def pipeline(*, compact=False):
                 if line.strip():
                     tiers[json.loads(line).get("relevance_hint") or "low"] += 1
     snapshot_count = sum(tiers.values()) if snap.is_file() else None
-    week = _vn(latest)
-    collect_b = _collect_items()
-    screen_b = _screen_items(latest)
+    week = _vn(selected)
+    collect_b = _collection_bottlenecks(prof) if prof else []
+    screen_b = _screen_items(selected)
     sched_b = _schedule_items()
     deliver_b = _delivery_items()
 
@@ -1672,7 +1695,7 @@ def pipeline(*, compact=False):
              steps=["Đọc sources.json, bỏ tuyến đang tắt hoặc thiếu khóa", "Mỗi tuyến tìm theo từ khóa ở cữ / chăm sóc sau sinh của ngôn ngữ đó",
                     "Chuẩn hóa bản ghi, che danh tính tác giả", "Lưu vào collection.sqlite3 (items, revisions, sightings, runs)",
                     "Tính sức khỏe tuyến vào route_health.json"],
-             results=[("Lượt đầy đủ gần nhất", f"{_vnf(prof['run']['minutes'])} phút" if prof else "—"),
+             results=[("Lượt đầy đủ của kỳ", f"{_vnf(prof['run']['minutes'])} phút" if prof else "—"),
                       ("Bài thêm vào kho", str(prof["run"]["added"]) if prof and prof["run"].get("added") is not None else "—"),
                       ("Bài tìm thấy", str(sum(p["found"] for p in prof["platforms"])) if prof else "—"),
                       ("Tuyến lỗi", str(sum(p["errors"] for p in prof["platforms"])) if prof else "—")],
@@ -1798,16 +1821,16 @@ def pipeline(*, compact=False):
                           results=[(PIPELINE_RESULT_LABELS.get(label, label), value) for label, value in results],
                           bottleneck=st["bottleneck"])
     if compact:
-        return dict(week=latest, stages=[st["card"] for st in stages])
+        return dict(week=selected, stages=[st["card"] for st in stages])
     for st in stages:
         st.update(STAGE_DOCS[st["key"]])
         if st["bottleneck"] and not st["bottleneck"].get("fix"):
             st["bottleneck"] = dict(st["bottleneck"], fix=_fix_for(st["bottleneck"]["where"]))
         if st["key"] == "snapshot":
             st["definitions"] = [dict(d, count=tiers.get(d["key"], 0)) for d in TIER_DEFS]
-    timings = ROOT / "docs" / "benchmarks" / f"{latest}-pipeline-stage-times.json"
-    return dict(week=latest, stages=stages, timing=read_json(timings) if timings.is_file() else None,
-                summary=_pipeline_summary(latest, m, prof, hidden, snapshot_count, cost))
+    timings = ROOT / "docs" / "benchmarks" / f"{selected}-pipeline-stage-times.json"
+    return dict(week=selected, weeks=official, stages=stages, timing=read_json(timings) if timings.is_file() else None,
+                summary=_pipeline_summary(selected, m, prof, hidden, snapshot_count, cost))
 
 
 # ---------------------------------------------------------------- pipeline documentation (20/11/2026)
@@ -2031,7 +2054,7 @@ def _pipeline_summary(week, m, prof, hidden, snapshot_count, cost):
         cost=dict(rows=cost_rows, note="Apify ghi nhận tiền sử dụng. Tiền mô hình tính theo token. Tổng chưa gồm Brave và các lượt thiếu nhật ký."),
         speed=dict(
             rows=[("Từ bắt đầu thu thập đến gửi mail", elapsed, elapsed_source),
-                  ("Toàn lượt thu và chốt gần nhất", f"{_vnf(prof['run']['minutes'])} phút" if prof else "—",
+                  ("Toàn lượt thu và chốt của kỳ", f"{_vnf(prof['run']['minutes'])} phút" if prof else "—",
                    "START → DONE của tác vụ, gồm xuất kho, chốt và bước dựng nếu được chạy"),
                   ("Dựng lại báo cáo", f"{_vnf(statistics.median(rebuild))} phút" if rebuild else "—", "Trung vị các lượt chỉ dựng có thời gian và trạng thái thành công"),
                   ("Nền tảng tốn nhiều thời gian tuyến nhất", slow_note, "Tỷ trọng theo tổng thời gian của các tuyến")],

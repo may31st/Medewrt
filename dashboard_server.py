@@ -18,7 +18,7 @@ from email.utils import parseaddr
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import chat_history
 import telemetry
@@ -31,6 +31,7 @@ from delivery import recipient_settings
 from filters import matches
 import subscriptions
 import url_blocklist
+import report_email
 
 ROOT = Path(__file__).resolve().parent
 PRESENTATION_MD = ROOT / "docs" / "MediReport BC53 - Noi dung trinh bay.md"
@@ -368,7 +369,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/api/runs": lambda: dict(data.run_history(), profile=data.collection_profile(args.get("week"))),
             "/api/jobs": lambda: dict(jobs_view(), custom=custom_reports()),
             "/api/send-preview": lambda: send_preview(args),
-            "/api/pipeline": lambda: data.pipeline(compact=args.get("compact") == "1"),
+            "/api/pipeline": lambda: data.pipeline(args.get("week"), compact=args.get("compact") == "1"),
             "/api/trends": lambda: data.trends(args.get("week")),
             "/api/country-trends": lambda: data.country_trends(args.get("country")),
             "/api/profile": lambda: data.country_profile(args["country"]),
@@ -413,13 +414,17 @@ class Dashboard(BaseHTTPRequestHandler):
                 self.respond(payload, ARTIFACTS["BC53.xlsx"], f"MediReport-lich-{args['week']}.xlsx")
             elif request.path == "/chat-download":
                 path = chatbot.export_path(args.get("file", ""))
-                self.respond(path.read_bytes(), ARTIFACTS["BC53.xlsx"], path.name)
+                payload = path.read_bytes()
+                filename = chatbot.export_download_name(path.name, payload)
+                self.respond(payload, ARTIFACTS["BC53.xlsx"],
+                             headers=[("Content-Disposition", "attachment; filename*=UTF-8''" + quote(filename, safe=""))])
             elif request.path == "/download":
                 folder, _ = data.week_folder(args.get("week", ""))
                 name = args.get("file")
                 if name not in ARTIFACTS:
                     raise FileNotFoundError(name)
-                self.respond((folder / name).read_bytes(), ARTIFACTS[name], f"MediReport-{args['week']}{Path(name).suffix}")
+                payload = report_email.read(folder) if name == "BC53.eml" else (folder / name).read_bytes()
+                self.respond(payload, ARTIFACTS[name], f"MediReport-{args['week']}{Path(name).suffix}")
             else:
                 self.send_error(404)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
@@ -448,7 +453,7 @@ class Dashboard(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path not in {"/api/recipients", "/api/blocklist", "/api/blocklist/import", "/api/jobs", "/api/profile", "/api/chat", "/api/chat-history",
                              "/api/login", "/api/logout", "/api/schedules/change", "/api/subscriptions",
-                             "/api/subscriptions/preview", "/api/subscriptions/test"}:
+                             "/api/subscriptions/preview", "/api/subscriptions/test", "/api/email"}:
             self.send_error(404)
             return
         host = self.headers.get("Host")
@@ -467,7 +472,7 @@ class Dashboard(BaseHTTPRequestHandler):
                     raise ValueError("Hãy chọn một tệp Excel .xlsx, dung lượng tối đa 5 MB.")
                 self.send_json(url_blocklist.change(url_blocklist.excel_entries(self.rfile.read(length))))
                 return
-            max_length = 16_384 if self.path == "/api/blocklist" else 4096
+            max_length = {"/api/blocklist": 16_384, "/api/email": report_email.MAX_REQUEST}.get(self.path, 4096)
             if not 0 < length <= max_length:
                 raise ValueError("Dữ liệu yêu cầu không hợp lệ.")
             body = json.loads(self.rfile.read(length))
@@ -488,6 +493,11 @@ class Dashboard(BaseHTTPRequestHandler):
                 return
             user = self.guard(self.path)
             if not user:
+                return
+            if self.path == "/api/email":
+                if user["role"] != "admin":
+                    raise PermissionError("Chỉ quản trị viên được chỉnh sửa email báo cáo.")
+                self.send_json(data.save_email(body.get("week"), body.get("subject"), body.get("body"), body.get("revision")))
                 return
             if self.path == "/api/blocklist":
                 action = body.get("action")
@@ -525,9 +535,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 country = body.get("country")
                 if not isinstance(country, str) or not country.strip():
                     raise ValueError("Thiếu tên quốc gia.")
-                with telemetry.request_run("medireport-country-profile", country=country):
-                    profile = data.build_country_profile(country)
-                self.send_json(profile)
+                self.send_json(data.build_country_profile(country, review=body.get("review")))
                 return
             email = body.get("email")
             enabled, remove, add = body.get("enabled"), body.get("remove") is True, body.get("add") is True
@@ -536,6 +544,8 @@ class Dashboard(BaseHTTPRequestHandler):
                 raise ValueError("Địa chỉ phải là một tài khoản @gmail.com hợp lệ.")
             recipient_settings(email=email, enabled=enabled, remove=remove, add=add)
             self.send_json(data.recipients_view())
+        except report_email.EmailEditConflict as exc:
+            self.send_json({"error": str(exc)}, status=409)
         except ValueError as exc:
             self.send_json({"error": str(exc) or "Dữ liệu yêu cầu không hợp lệ."}, status=400)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):

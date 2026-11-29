@@ -1192,7 +1192,7 @@ def sheet2(records, extra, outcome, ranked, window, gated):
 COLUMNS = (("STT", "stt", 6, "int"), ("Tiêu đề", "title", 42, "wrap"), ("Tóm tắt tiếng Việt", "summary", 62, "wrap"),
            ("Phạm vi", "scopes", 16, "center"), ("Chiều thông tin", "dimension", 22, "center"),
            ("Quốc gia", "country", 16, "center"), ("Ngôn ngữ gốc", "language", 19, "center"),
-           ("Link gốc", "url", 36, "url"), ("Link cùng nội dung", "links", 36, "wrap"),
+           ("Link gốc", "url", 16, "link"), ("Link cùng nội dung", "links", 20, "related"),
            ("Ngày đăng", "published", 12, "date"), ("Ngày thu thập", "observed", 12, "date"),
            ("Số nguồn độc lập", "independent", 11, "int"), ("Điểm xếp hạng", "score", 11, "score"),
            ("Thông số sản phẩm", "specifications", 30, "wrap"), ("Phản hồi nổi bật", "feedback", 30, "wrap"),
@@ -1214,6 +1214,8 @@ def _excel_value(row, key, kind, number):
     if key == "stt":
         return number
     value = row.get(key)
+    if kind == "related":
+        return None
     if kind == "date":
         try:
             return date.fromisoformat(str(value)[:10])
@@ -1221,13 +1223,15 @@ def _excel_value(row, key, kind, number):
             return MISSING
     if kind == "score":
         return round(value, 2) if isinstance(value, (int, float)) else None
+    if kind == "link" and str(value).startswith(("http://", "https://")):
+        return "Mở link"
     return value
 
 
-def _estimated_lines(row):
+def _estimated_lines(row, columns=COLUMNS):
     """Wrapped lines of the tallest cell of a sheet-1 row (Calibri 11: about one character per width unit)."""
     tallest = 1
-    for _, key, width, kind in COLUMNS:
+    for _, key, width, kind in columns:
         if kind in ("wrap", "url", "center"):
             text = str(row.get(key) or "")
             lines = (max(1, -(-len(part) // max(int(width) - 1, 1))) for part in text.splitlines() or [""])
@@ -1265,42 +1269,90 @@ def _print_setup(sheet, title, landscape=True):
     sheet.oddFooter.right.size = 8
 
 
-def write_list_sheet(sheet, rows, period):
-    """Sheet 1 "Danh sách tin": one row per story in ranking order (STT = rank), an Excel table (filter button on
-    every column, banded rows), real dates (dd/mm/yyyy) and numbers, one value per filterable cell (BRD 3.2; owner
-    request 26/11/2026). The header stays on row 1: the dashboard and rank_labels.py read the sheet by header."""
+def _write_related_links(sheet, rows, related_column):
+    from textwrap import wrap
+
     from openpyxl.styles import Alignment, Font
+    from openpyxl.worksheet.hyperlink import Hyperlink
+
+    link_font = Font(name="Calibri", size=11, color="0563C1", underline="single")
+    return_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF", underline="single")
+
+    def article_link(cell, url, label):
+        if url.startswith(("http://", "https://")):
+            cell.value, cell.hyperlink, cell.font = label, url, link_font
+        else:
+            cell.value, cell.data_type = url, "s"
+
+    for index, row in enumerate(rows, 2):
+        links = row.get("links") or []
+        if isinstance(links, str):
+            links = [url.strip() for url in links.splitlines() if url.strip()]
+        if not links:
+            continue
+        entry = sheet.cell(index, related_column)
+        if len(links) == 1:
+            article_link(entry, links[0], "Mở link 2")
+            continue
+
+        # Put the links outside the table so filtering or sorting keeps each list intact.
+        sheet.append([])
+        append_text(sheet, [row["title"], None, "Về bảng tin"])
+        group_row = sheet.max_row
+        _style_header(sheet[group_row][:3])
+        sheet.merge_cells(start_row=group_row, start_column=1, end_row=group_row, end_column=2)
+        sheet.cell(group_row, 1).alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        sheet.row_dimensions[group_row].height = max(26, 15 * len(wrap(row["title"], width=37)) + 8)
+        back = sheet.cell(group_row, 3)
+        back.hyperlink = Hyperlink(ref=back.coordinate, location=f"'{sheet.title}'!C{index}")
+        back.font = return_font
+        labels = [f"Mở link {number}" for number, _ in enumerate(links, start=2)]
+        entry.value, entry.font = "\n".join(f"• {label}" for label in labels), link_font
+        entry.hyperlink = Hyperlink(ref=entry.coordinate, location=f"'{sheet.title}'!C{group_row}")
+        for offset, (url, label) in enumerate(zip(links, labels), 1):
+            link_row = group_row + offset
+            article_link(sheet.cell(link_row, 2), url, label)
+            sheet.row_dimensions[link_row].height = 20
+
+
+def write_list_sheet(sheet, rows, period, *, columns=COLUMNS, filter_columns=FILTER_COLUMNS):
+    """Banded Excel table with real dates and one value per filterable cell.
+
+    The weekly report keeps headers on row 1 for dashboard and ranking readers.
+    """
+    from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
     from openpyxl.worksheet.filters import AutoFilter, FilterColumn
     from openpyxl.worksheet.table import Table, TableStyleInfo
     border = _thin_border()
-    hidden = [FilterColumn(colId=i, hiddenButton=True) for i, c in enumerate(COLUMNS) if c[1] not in FILTER_COLUMNS]
-    append_text(sheet, [c[0] for c in COLUMNS])
+    fills = (PatternFill("solid", fgColor=BAND), PatternFill("solid", fgColor="FFFFFF"))
+    hidden = [FilterColumn(colId=i, hiddenButton=True) for i, c in enumerate(columns) if c[1] not in filter_columns]
+    append_text(sheet, [c[0] for c in columns])
     _style_header(sheet[1])
     sheet.row_dimensions[1].height = 32
     plain, link_font = Font(name="Calibri", size=11), Font(name="Calibri", size=11, color="0563C1", underline="single")
     aligns = {kind: Alignment(horizontal="center" if kind in ("int", "date", "score", "center") else "left",
-                              vertical="top", wrap_text=kind in ("wrap", "url", "center"))
-              for kind in ("int", "date", "score", "center", "wrap", "url", "code")}
+                              vertical="top", wrap_text=kind in ("wrap", "url", "center", "link", "related"))
+              for kind in ("int", "date", "score", "center", "wrap", "url", "code", "link", "related")}
     code_font = Font(name="Calibri", size=9, color=MUTED)
     formats = {"date": "dd/mm/yyyy", "score": "0.00", "int": "0"}
-    url_col = next(i for i, c in enumerate(COLUMNS, 1) if c[1] == "url")
     for number, row in enumerate(rows, 1):
-        append_text(sheet, [_excel_value(row, key, kind, number) for _, key, _, kind in COLUMNS])
+        append_text(sheet, [_excel_value(row, key, kind, number) for _, key, _, kind in columns])
         r = sheet.max_row
-        for i, (_, key, _, kind) in enumerate(COLUMNS, 1):
+        for i, (_, key, _, kind) in enumerate(columns, 1):
             cell = sheet.cell(r, i)
+            cell.fill = fills[number % 2]
             cell.border, cell.font, cell.alignment = border, code_font if kind == "code" else plain, aligns[kind]
             if kind in formats and not isinstance(cell.value, str):
                 cell.number_format = formats[kind]
-        if row.get("url"):
-            link = sheet.cell(r, url_col)
-            link.hyperlink, link.font = row["url"], link_font
-        if _estimated_lines(row) * LINE_PT > MAX_ROW_PT:
+            target = row.get(key)
+            if (kind == "url" and target) or (kind == "link" and str(target).startswith(("http://", "https://"))):
+                cell.hyperlink, cell.font = target, link_font
+        if _estimated_lines(row, columns) * LINE_PT > MAX_ROW_PT:
             sheet.row_dimensions[r].height = MAX_ROW_PT
-    for i, (_, _, width, _) in enumerate(COLUMNS, 1):
+    for i, (_, _, width, _) in enumerate(columns, 1):
         sheet.column_dimensions[get_column_letter(i)].width = width
-    last = get_column_letter(len(COLUMNS))
+    last = get_column_letter(len(columns))
     if rows:
         table = Table(displayName="DanhSachTin", ref=f"A1:{last}{len(rows) + 1}")
         table.tableStyleInfo = TableStyleInfo(name="TableStyleLight9", showRowStripes=True, showColumnStripes=False)
@@ -1323,6 +1375,9 @@ def write_list_sheet(sheet, rows, period):
     sheet.print_title_rows = "1:1"
     _print_setup(sheet, f"MediReport · Danh sách tin · Kỳ {period}")
     sheet.sheet_view.zoomScale = 90
+    for index, (_, _, _, kind) in enumerate(columns, 1):
+        if kind == "related":
+            _write_related_links(sheet, rows, index)
 
 
 def write_summary_sheet(sheet, monday, rows, overview, manifest, period):
@@ -1718,6 +1773,7 @@ def main():
                               cost_usd=manifest["cost_usd"], calls=manifest["calls"],
                               langfuse=telemetry.status()), ensure_ascii=False))
     if args.action == "send":
+        import report_email
         import report_operations
         decisions = json.loads((folder / "decisions.json").read_text(encoding="utf-8"))
         ids = sorted({i for d in decisions if d["route"] == "keep" for i in d["member_ids"]})
@@ -1727,7 +1783,7 @@ def main():
             with telemetry.run("medireport-report-delivery", session_id=f"week-{monday}",
                                metadata=dict(period=str(monday), custom=custom, resend=args.resend)):
                 telemetry.stage("Gửi báo cáo")
-                states = report_operations.deliver(run_id(monday), (folder / "BC53.eml").read_bytes(), ids, resend=args.resend,
+                states = report_operations.deliver(run_id(monday), report_email.read(folder), ids, resend=args.resend,
                                                    record_published=not custom, sent_now=sent_now)
                 telemetry.stage("Kết quả gửi", sent=len(sent_now), failed=sum(st == "failed" for st in states.values()))
         except ValueError as exc:  # no Gmail app password, no recipient, SMTP refused: logged, the files stay ready

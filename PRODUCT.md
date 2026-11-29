@@ -38,7 +38,7 @@ Every story and number has a traceable source: the decisions, manifest and Excel
   - one-time tasks also exist.
 - Content language:
   - stories and UI copy are in Vietnamese; original-language titles are kept;
-  - sidebar section and item names are in English (owner decision 20/11/2026).
+  - sidebar group and item names, breadcrumbs, and page titles are in Vietnamese.
 
 ## Capabilities and Constraints
 

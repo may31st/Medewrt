@@ -7,13 +7,11 @@
   const nf = new Intl.NumberFormat("vi-VN");
   const usd = new Intl.NumberFormat("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
   const MISSING = "[Chưa có thông tin]";
-  const PAGES = {
-    overview: ["Dashboard", "Overview"], report: ["Dashboard", "Report"], kite: ["Dashboard", "Kite"],
-    subscriptions: ["System", "Watchlists"],
-    trends: ["Trending", "Weekly trends"], countries: ["Trending", "Countries"], profiles: ["Trending", "Knowledge"],
-    sources: ["Storage", "Sources"], articles: ["Storage", "Articles"], accounts: ["Storage", "Accounts"], block: ["Storage", "Block"],
-    schedules: ["System", "Schedules"], runs: ["System", "Manual runs"], history: ["System", "Run history"], pipeline: ["System", "Pipeline"],
-  };
+  const countryLabel = (country) => !country || country === MISSING || country === "Chưa có thông tin" ? "Chưa rõ" : country;
+  const PAGES = Object.fromEntries([...document.querySelectorAll("#nav a[data-page]")].map((link) => {
+    const groupId = link.closest("ul").getAttribute("aria-labelledby");
+    return [link.dataset.page, [document.getElementById(groupId).textContent, link.querySelector(".nav-label").textContent]];
+  }));
   let periodsCache = null;
   let pollTimer = null;
   let renderToken = 0;
@@ -55,6 +53,7 @@
     const u = document.createElementNS(NS, "use"); u.setAttribute("href", `#i-${name}`); s.append(u);
     return s;
   }
+  const pageHeading = (page) => h("h1", { text: PAGES[page][1] });
   const sheet = (...kids) => h("section", { class: "sheet glass" }, ...kids);
   // 12-column layout helpers: span(n, card) sets the width, stack(n, ...) piles cards in one column slot
   const span = (n, el) => { if (el) el.classList.add(`span-${n}`); return el; };
@@ -64,6 +63,13 @@
   const vnDate = (iso) => { if (!iso) return "—"; const d = String(iso).slice(0, 10).split("-"); return `${d[2]}/${d[1]}/${d[0]}`; };
   const shortWeek = (iso) => { const d = String(iso).split("-"); return `${d[2]}/${d[1]}`; };
   const vnTime = (iso) => { if (!iso) return "—"; const t = new Date(iso); return isNaN(t) ? iso : t.toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", year: "numeric" }); };
+  function mondayOf(iso) {
+    if (!iso) return null;
+    const x = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T00:00:00` : iso);
+    if (Number.isNaN(x.getTime())) return null;
+    x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  }
   const host = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url || ""; } };
   function relTime(iso) {
     if (!iso) return "";
@@ -75,8 +81,8 @@
   /* GET responses are cached for a short while so moving between pages and filters is instant;
      any write (POST) clears the cache. Jobs are never cached. */
   const cache = new Map();
-  const TTL = { "/api/jobs": 0, "/api/schedules": 30000, "/api/chat-history": 0, "/api/subscriptions": 0, "/api/blocklist": 0,
-    "/api/subscriptions/runs": 0, "/api/subscriptions/notifications": 15000 };
+  const TTL = { "/api/jobs": 0, "/api/email": 0, "/api/schedules": 30000, "/api/chat-history": 0, "/api/subscriptions": 0, "/api/blocklist": 0,
+    "/api/subscriptions/runs": 0, "/api/subscriptions/notifications": 15000, "/api/pipeline": 0 };
   async function fetchJson(path, options) {
     const res = await fetch(path, options);
     let body = null;
@@ -140,13 +146,14 @@
       if (token !== renderToken) return;
       clearTimeout(slow);
       main.classList.remove("busy");
-      main.classList.toggle("enter", !samePage);
       // Charts draw one frame later, so the new page is briefly shorter and the browser would clamp the scroll
       // to the top. Hold the old height, restore the scroll after the charts are drawn, then let go.
       if (samePage) main.style.minHeight = `${main.offsetHeight}px`;
+      Charts.resetMotion(!samePage);
       main.replaceChildren(...[view].flat(Infinity).filter(Boolean));
       tidyHead();
       scrollTo(0, keepScroll);
+      if (!samePage) Charts.revealKpis(main);
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (token !== renderToken) return;
         scrollTo(0, keepScroll);
@@ -335,7 +342,7 @@
     const kv = (pairs) => h("dl", { class: "kv" }, pairs.filter(Boolean).map(([k, v]) => [h("dt", { text: k }), h("dd", null, v)]));
     openDrawer(s.title,
       h("div", { class: "lede" }, h("span", { class: "chip accent" }, `#${s.rank} tuần ${shortWeek(week)}`), h("span", { class: "chip" }, s.dimension),
-        s.scopes.map((x) => h("span", { class: "chip" }, x)), h("span", { class: "chip" }, s.country)),
+        s.scopes.map((x) => h("span", { class: "chip" }, x)), h("span", { class: "chip" }, countryLabel(s.country))),
       h("section", null, h("h3", { text: "Tóm tắt" }), h("p", { text: s.summary })),
       s.specifications ? h("section", null, h("h3", { text: "Thông số" }), h("p", { text: s.specifications })) : null,
       s.feedback ? h("section", null, h("h3", { text: "Phản hồi nổi bật" }), h("p", { text: s.feedback })) : null,
@@ -354,7 +361,7 @@
           ["Kiểm chứng tóm tắt", e.verified_by || "—"],
           ["Điểm xếp hạng", s.score != null ? String(s.score) : "—"],
           ["Nguồn độc lập", `${s.independent ?? "—"} (gộp ${e.members ?? 1} bài)`],
-          ["Quốc gia", `${s.country}${e.country_basis ? ` · căn cứ: ${e.country_basis}` : ""}`],
+          ["Quốc gia", `${countryLabel(s.country)}${e.country_basis ? ` · căn cứ: ${e.country_basis}` : ""}`],
           ["Ngày đăng · thu thập", `${vnDate(s.published)} · ${vnDate(s.observed)}`],
           ["Luồng thu thập", s.groups.join(", ") || "—"],
           e.duplicate_of ? ["Trùng sự kiện với", e.duplicate_of.slice(0, 12)] : null,
@@ -393,25 +400,24 @@
     const prevLabel = o.key && o.key[0] === "month" ? "tháng trước" : "tuần trước";
     const change = (p) => go("overview", { period: p === "latest" ? null : p });
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, h("h1", { text: "Overview" }), h("p", { class: "lede" }, h("strong", { text: o.label }))),
+      h("div", null, pageHeading("overview"), h("p", { class: "lede" }, h("strong", { text: o.label }))),
       periodControl(period, info, change, false)));
     head.classList.add("page-bar");
     const kpis = h("div", { class: "kpis kpi-row overview-kpis" }, o.kpis.map((k) => h("div", { class: "kpi glass" },
-        h("div", { class: "kpi-label" }, k.label, evidenceButton(k.label, k.evidence.note,
-          k.evidence.page ? link(k.evidence.page, Object.assign(periodToReport(period), k.evidence.tab ? { tab: k.evidence.tab } : {}), "Mở dữ liệu gốc →") : null)),
+        h("div", { class: "kpi-label", text: k.label }),
         h("div", { class: "kpi-value tabular", text: num(k.value) }),
         delta(k.value, k.prev, prevLabel))));
 
     let lastWeek = null;
     const top = sheet(h("div", { class: "section-head" }, h("h2", { text: o.mondays.length === 1 ? "Top 5 của tuần" : "Tin đứng đầu mỗi tuần" }),
-      link("report", periodToReport(period), "Cả danh sách →")),
+      link("report", periodToReport(period), "Toàn bộ →")),
       h("ul", { class: "stories" }, o.top.map((s) => {
         const tag = o.mondays.length > 1 && s.week !== lastWeek ? h("li", { class: "week-tag", text: `Tuần ${vnDate(s.week)}` }) : null;
         lastWeek = s.week;
         return [tag, h("li", null, h("button", { type: "button", class: "story", onclick: () => storyDrawer(s, s.week) },
           h("span", { class: "story-rank", text: String(s.rank) }),
           h("span", null, h("span", { class: "story-title", text: s.title }),
-            h("span", { class: "story-meta" }, h("span", { text: s.country }), h("span", { text: s.dimension }), h("span", { text: host(s.url) }))),
+            h("span", { class: "story-meta" }, h("span", { text: countryLabel(s.country) }), h("span", { text: s.dimension }), h("span", { text: host(s.url) }))),
           h("span", { class: "story-score", title: "Điểm xếp hạng", text: s.score != null ? s.score.toFixed(2) : "" })))];
       })));
 
@@ -430,11 +436,13 @@
     const rates = o.groups.filter((g) => g.collected).map((g) => ({ name: g.name, rate: g.kept / g.collected }));
     rates.sort((a, b) => b.rate - a.rate);
     const groupHint = rates.length > 1 ? `Giữ lại nhiều nhất: ${rates[0].name} (${Math.round(rates[0].rate * 100)}% bài). Ít nhất: ${rates[rates.length - 1].name} (${Math.round(rates[rates.length - 1].rate * 100)}%).` : null;
-    const groups = chartCard("Theo nhóm nguồn: thu được và còn lại sau sàng lọc", groupHint, (box) =>
+    const groups = chartCard("Nhóm nguồn", groupHint, (box) =>
       Charts.columns(box, {
         labels: o.groups.map((g) => g.name),
         series: [{ name: "Bài thu được", values: o.groups.map((g) => g.collected) }, { name: "Còn lại sau sàng lọc", values: o.groups.map((g) => g.kept) }],
-        source: "Nguồn: manifest.json → overview.groups", summary: "Bài thu được và còn lại theo nhóm nguồn",
+        source: "Nguồn: manifest.json → overview.groups",
+        summary: o.groups.map((g) => `${g.name}, thu được ${num(g.collected)} bài, còn lại ${num(g.kept)} bài`).join(". "),
+        showTable: false,
       }));
     // 12-column bento: trend 8 + top stories 4 · story mix 4 + source groups 4 + countries 4
     return [head, kpis, bento(span(8, trend), span(4, top), span(4, mix), span(4, groups), span(4, ctry))];
@@ -465,7 +473,10 @@
     const box = h("div");
     const seg = (label, key, choices) => h("div", { class: "segmented seg-sm", role: "group", "aria-label": label }, choices.map(([v, l]) =>
       h("button", { type: "button", "aria-pressed": String(opts[key] === v), onclick: (e) => {
-        opts[key] = v; [...e.currentTarget.parentNode.children].forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget))); draw();
+        if (opts[key] === v) return;
+        opts[key] = v;
+        [...e.currentTarget.parentNode.children].forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget)));
+        draw((key === "grain" && v === "month") || (key === "type" && v === "column"));
       } }, l)));
     const chips = h("div", { class: "series-chips", role: "group", "aria-label": "Chuỗi số liệu" }, TREND_SERIES.map((t) => {
       const sw = h("i", { class: "sw" }); sw.style.background = t.slot > 4 ? "var(--ink-3)" : `var(--s${t.slot + 1})`;
@@ -474,10 +485,10 @@
         if (on && opts.series.length === 1) return; // keep at least one series
         opts.series = on ? opts.series.filter((k) => k !== t.key) : TREND_SERIES.map((x) => x.key).filter((k) => k === t.key || opts.series.includes(k));
         e.currentTarget.setAttribute("aria-pressed", String(!on));
-        draw();
+        draw(false);
       } }, sw, t.name);
     }));
-    function draw() {
+    function draw(motion) {
       storage(() => localStorage.setItem("bc53-trend4", JSON.stringify({ type: opts.type, series: opts.series, agg: opts.agg })));
       aggTools.hidden = opts.grain !== "month";
       const monthly = opts.grain === "month";
@@ -511,14 +522,14 @@
       const source = opts.series.includes("collected")
         ? "Nguồn: báo cáo BC53 và dữ liệu thu bù 01/09–08/11. Các bài trùng URL trong giai đoạn này tính một lần."
         : "Nguồn: manifest.json và BC53.xlsx mỗi tuần";
-      const common = { labels: ticks, labelHeader: monthly ? "Tháng" : "Tuần", series, highlight, onPick, canPick, source,
+      const common = { labels: ticks, labelHeader: monthly ? "Tháng" : "Tuần", series, highlight, onPick, canPick, source, motion,
         summary: `${title.textContent}: ${series.map((x) => x.name).join(", ")}` };
       // Taller plot so the card fills the row beside Top 5 instead of leaving a gap under the chart.
       if (opts.type === "column") Charts.columns(box, Object.assign({ height: 390 }, common));
       else Charts.line(box, Object.assign({ tickLabels: ticks, breaks, height: 390, endLabels: true }, common, { labels: keys }));
     }
     const aggTools = seg("Giá trị theo tháng", "agg", [["sum", "Tổng"], ["avg", "TB/tuần"]]);
-    requestAnimationFrame(draw);
+    requestAnimationFrame(() => draw());
     return sheet(h("div", { class: "chart-card trend-card" },
       h("div", { class: "chart-head" }, title,
         h("div", { class: "chart-tools" }, seg("Gom theo", "grain", [["week", "Tuần"], ["month", "Tháng"]]), aggTools, seg("Kiểu biểu đồ", "type", [["line", "Đường"], ["column", "Cột"]]))),
@@ -559,16 +570,12 @@
     const label = single ? `Tuần ${vnDate(single.meta.monday)} – ${vnDate(single.meta.sunday)}` : `${bundles.length} tuần · ${period === "all" ? "toàn bộ" : "tháng " + period.slice(6)}`;
     const kinds = [...new Set(bundles.map((b) => b.meta.kind))];
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, h("h1", { text: "Report" }), h("p", { class: "lede" }, h("strong", { text: label }), kindChip(kinds),
-        single ? h("span", { class: "muted" }, `Dựng lúc ${vnTime(single.meta.built_at)}`) : null)),
+      h("div", null, pageHeading("report"), h("p", { class: "lede" }, h("strong", { text: label }), kindChip(kinds))),
       h("div", { class: "head-tools" }, periodControl(period, info, (p) => go("report", { period: p === "latest" ? null : p })), watch,
         single ? h("a", { class: "button", href: `/download?week=${single.meta.monday}&file=BC53.xlsx` }, icon("download"), "Excel") : null,
         single && single.meta.has_eml ? h("a", { class: "button", href: `/download?week=${single.meta.monday}&file=BC53.eml` }, icon("download"), "Email") : null)),
-      single ? h("dl", { class: "facts" }, [
+      single ? h("dl", { class: "facts report-facts" }, [
         ["Tin trong báo cáo", num(single.meta.in_file)], ["Tin đã sàng lọc", num(single.meta.stories)], ["Bài thu được", num(single.meta.collected)],
-        ["Xếp hạng", `${single.meta.ranking || "—"} · ${single.meta.variant || ""}`], ["Bộ câu hỏi", `${single.meta.battery || "—"} · ${single.meta.jev_model || ""}`],
-        ["Chi phí mô hình", `${usd.format((single.meta.cost_usd?.jev || 0) + (single.meta.cost_usd?.luna || 0))} USD`],
-        ["Thư mục", single.meta.folder],
       ].map(([k, v]) => h("div", null, h("dt", { text: k }), h("dd", { text: v })))) : null,
       single ? h("div", { class: "tabs", role: "tablist" }, [["list", "Danh sách tin"], ["funnel", "Phễu sàng lọc"], ["compare", "So sánh xếp hạng"], ["email", "Email"]].map(([k, l]) =>
         h("button", { role: "tab", type: "button", "aria-selected": String(tab === k), onclick: () => setParams({ tab: k === "list" ? null : k }) }, l))) : null);
@@ -595,7 +602,7 @@
       h("div", { class: "filters" }, searchBox,
         select("dimension", "Chiều thông tin", uniq((s) => s.dimension)),
         select("scope", "Phạm vi", ["Ở cữ", "Chăm sóc sau sinh", "Cả hai"]),
-        select("country", "Quốc gia", uniq((s) => s.country)),
+        select("country", "Quốc gia", uniq((s) => s.country).map((country) => [country, countryLabel(country)])),
         select("group", "Nhóm nguồn", uniq((s) => s.groups)),
         h("label", { class: "chip" }, h("input", { type: "checkbox", checked: !!params.flag, onchange: (e) => setParams({ flag: e.target.checked ? "1" : null, page: null }) }), "Chỉ tin cần kiểm tra")),
       h("div", { class: "result-line" }, h("span", null, `${num(filtered.length)} / ${num(stories.length)} tin`,
@@ -609,7 +616,7 @@
           h("td", null, h("div", { class: "cell-title", text: s.title }), h("div", { class: "cell-sub", text: s.summary }),
             s.check.length ? h("span", { class: "chip warn", style: { marginTop: "6px" } }, `${s.check.length} điểm cần kiểm tra`) : null),
           multi ? h("td", { text: shortWeek(s.week) }) : null,
-          h("td", { text: s.country }), h("td", { text: s.dimension }), h("td", { text: s.scopes.join(", ") || "—" }),
+          h("td", { text: countryLabel(s.country) }), h("td", { text: s.dimension }), h("td", { text: s.scopes.join(", ") || "—" }),
           h("td", { class: "num", text: s.score != null ? s.score.toFixed(2) : "—" }),
           h("td", null, h("a", { href: s.url, target: "_blank", rel: "noopener noreferrer", title: host(s.url), "aria-label": `Mở nguồn gốc: ${host(s.url)}` }, icon("link"))))))))
         : h("div", { class: "empty" }, h("b", { text: "Không có tin khớp bộ lọc" }), "Thử bỏ bớt bộ lọc hoặc đổi kỳ."),
@@ -652,15 +659,61 @@
         : keys.includes("R2F") ? "Tuần dựng trước 25/11/2026: R2F gửi đi; D và A chỉ ghi lại để so." : "Tuần này dựng trước khi có R2F, D, A (20/11/2026), chỉ có R2." })),
     h("div", { class: shown.length > 1 ? "grid-3" : "" }, shown.map((k) => h("div", null, h("h3", { text: names[k] || k, style: { marginBottom: "8px" } }),
       h("ol", { class: "stories" }, b.compare[k].map((s, i) => h("li", null, h("button", { type: "button", class: "story", onclick: () => storyDrawer(b.stories.find((x) => x.id === s.id), b.meta.monday) },
-        h("span", { class: "story-rank", text: String(i + 1) }), h("span", null, h("span", { class: "story-title", text: s.title }), h("span", { class: "story-meta", text: s.country })), h("span")))))))),
+        h("span", { class: "story-rank", text: String(i + 1) }), h("span", null, h("span", { class: "story-title", text: s.title }), h("span", { class: "story-meta", text: countryLabel(s.country) })), h("span")))))))),
     h("p", { class: "hint source", style: { marginTop: "12px" }, text: "Nguồn: manifest.json → rankings" }));
   }
 
   async function emailView(b) {
-    const e = await api(`/api/email?week=${b.meta.monday}`);
-    return sheet(h("div", { class: "section-head" }, h("h2", { text: "Nội dung email" }), null),
-      h("dl", { class: "kv" }, h("dt", { text: "Tiêu đề" }), h("dd", { text: e.subject })),
-      h("pre", { class: "quote", style: { marginTop: "12px", fontFamily: "inherit" }, text: e.body }));
+    const heading = h("h2", { text: "Nội dung email" });
+    if (!b.meta.has_eml) return sheet(heading, h("p", { class: "hint", text: "Tuần này chưa có email báo cáo." }));
+    const week = b.meta.monday;
+    let email = await api(`/api/email?week=${week}`);
+    const subjectText = h("dd", { text: email.subject });
+    const bodyText = h("pre", { class: "quote report-email-body", text: email.body });
+    const preview = h("div", null, h("dl", { class: "kv" }, h("dt", { text: "Tiêu đề" }), subjectText), bodyText);
+    const status = h("p", { class: "hint", role: "status", hidden: true });
+    if (me.role !== "admin") return sheet(h("div", { class: "section-head" }, heading), preview);
+
+    const subject = h("input", { type: "text", required: true, maxlength: 400 });
+    const body = h("textarea", { rows: 16, required: true, maxlength: 40000 });
+    const feedback = h("p", { class: "error", role: "alert", hidden: true });
+    const save = h("button", { type: "submit", class: "button primary" }, "Lưu email");
+    const cancel = h("button", { type: "button", class: "button", onclick: () => closeEditor() }, "Hủy");
+    const edit = h("button", { type: "button", class: "button", onclick: () => {
+      subject.value = email.subject;
+      body.value = email.body;
+      feedback.hidden = status.hidden = preview.hidden = edit.hidden = true;
+      form.hidden = false;
+      subject.focus();
+    } }, "Chỉnh sửa");
+    const closeEditor = () => {
+      form.hidden = true;
+      preview.hidden = edit.hidden = false;
+      edit.focus();
+    };
+    const form = h("form", { class: "report-email-editor", hidden: true, onsubmit: async (event) => {
+      event.preventDefault();
+      feedback.hidden = true;
+      save.disabled = cancel.disabled = subject.readOnly = body.readOnly = true;
+      save.textContent = "Đang lưu…";
+      try {
+        email = await post("/api/email", { week, subject: subject.value, body: body.value, revision: email.revision });
+        subjectText.textContent = email.subject;
+        bodyText.textContent = email.body;
+        closeEditor();
+        status.textContent = "Đã lưu nội dung email.";
+        status.hidden = false;
+      } catch (error) {
+        feedback.textContent = error.message;
+        feedback.hidden = false;
+      } finally {
+        save.disabled = cancel.disabled = subject.readOnly = body.readOnly = false;
+        save.textContent = "Lưu email";
+      }
+    } }, h("label", null, "Tiêu đề email", subject), h("label", null, "Nội dung email", body),
+      h("p", { class: "hint", text: "Bản đã lưu dùng cho tệp email tải xuống và lần gửi tiếp theo. Tệp Excel đính kèm giữ nguyên." }),
+      feedback, h("div", { class: "report-email-actions" }, save, cancel));
+    return sheet(h("div", { class: "report-email" }, h("div", { class: "section-head" }, heading, edit), status, preview, form));
   }
 
   /* ================= Trending ================= */
@@ -678,7 +731,7 @@
   const storyButton = (s, rank) => h("button", { type: "button", class: "story", onclick: () => openStory(s.week, s.id) },
     h("span", { class: "story-rank", text: rank != null ? String(rank) : String(s.rank) }),
     h("span", null, h("span", { class: "story-title", text: s.title }),
-      h("span", { class: "story-meta" }, h("span", { text: s.country }), h("span", { text: s.dimension }), h("span", { text: `tuần ${shortWeek(s.week)}` }))),
+      h("span", { class: "story-meta" }, h("span", { text: countryLabel(s.country) }), h("span", { text: s.dimension }), h("span", { text: `tuần ${shortWeek(s.week)}` }))),
     h("span"));
 
   async function trendsPage(params) {
@@ -686,7 +739,7 @@
     const o = await api(`/api/overview?period=${encodeURIComponent(`week:${t.week}`)}`);
     const baseText = t.base_weeks.length ? `${t.base_weeks.length} tuần có dữ liệu trước đó (${t.base_weeks.map(shortWeek).join(", ")})` : "không có tuần trước để so";
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, h("h1", { text: "Weekly trends" }),
+      h("div", null, pageHeading("trends"),
         h("p", { class: "lede" }, h("strong", { text: `Tuần ${vnDate(t.week)}` }), h("span", { class: "muted", text: `${num(t.stories)} tin, so với ${baseText}` }))),
       h("div", { class: "head-tools" }, h("select", { "aria-label": "Chọn tuần", onchange: (e) => go("trends", { week: e.target.value }) },
         t.weeks.map((w) => h("option", { value: w, selected: w === t.week }, `Tuần ${vnDate(w)}`))))));
@@ -733,7 +786,7 @@
     const d = await api(`/api/country-trends${params.country ? `?country=${encodeURIComponent(params.country)}` : ""}`);
     const c = d.detail;
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, h("h1", { text: "Countries" }), h("p", { class: "lede", text: `Xu hướng theo quốc gia. Tuần mới nhất ${vnDate(d.latest)} so với trung bình ${d.base_weeks.length} tuần có dữ liệu trước đó.` })),
+      h("div", null, pageHeading("countries"), h("p", { class: "lede", text: `Xu hướng theo quốc gia. Tuần mới nhất ${vnDate(d.latest)} so với trung bình ${d.base_weeks.length} tuần có dữ liệu trước đó.` })),
       h("div", { class: "head-tools" }, h("select", { "aria-label": "Chọn quốc gia", onchange: (e) => go("countries", { country: e.target.value }) },
         d.countries.map((x) => h("option", { value: x.name, selected: c && x.name === c.name }, `${x.name} (${num(x.total)})`))),
         c ? link("profiles", { country: c.name }, h("span", { class: "button" }, "Hồ sơ quốc gia →")) : null)));
@@ -762,55 +815,216 @@
     return [head, detail, evidence(table)];
   }
 
+  let profileNotice = null;
+  let profileReviewCountry = null;
+  const profileReviewFilters = new Map();
+
   async function profilesPage(params) {
     const list = await api("/api/country-trends");
     const eligible = list.countries.filter((c) => c.total >= 3).sort((a, b) => b.total - a.total);
     const country = params.country || (eligible[0] && eligible[0].name);
-    if (!country) return sheet(h("h1", { text: "Knowledge" }), h("div", { class: "empty" }, h("b", { text: "Chưa có quốc gia nào đủ dữ liệu" })));
-    const p = await api(`/api/profile?country=${encodeURIComponent(country)}`);
+    if (!country) return sheet(pageHeading("profiles"), h("div", { class: "empty" }, h("b", { text: "Chưa có quốc gia nào đủ dữ liệu" })));
+    const p = await api("/api/profile?country=" + encodeURIComponent(country));
     const err = h("p", { class: "error", role: "alert" });
-    const build = async (btn) => {
-      err.textContent = ""; btn.disabled = true; btn.textContent = "Đang lập hồ sơ… (khoảng 20 giây)";
-      try { await post("/api/profile", { country }); render(); } catch (e) { err.textContent = e.message; btn.disabled = false; btn.textContent = "Thử lại"; }
+    const build = async (btn, review, feedback = err) => {
+      const label = btn.textContent;
+      feedback.textContent = "";
+      btn.disabled = true;
+      btn.textContent = "Đang xử lý…";
+      try {
+        const result = await post("/api/profile", { country, review });
+        const unchanged = p.profile?.digest === result.profile?.digest;
+        profileNotice = { country, text: review ? "Đã xử lý tin chờ xác nhận." :
+          unchanged ? "Không có tin mới để cập nhật." : "Đã cập nhật danh mục." };
+        await render();
+        if (review && parseHash().page === "profiles") {
+          const nextFocus = main.querySelector(".profile-review > summary") || main.querySelector(".profile-update");
+          nextFocus?.focus({ preventScroll: true });
+        }
+      } catch (e) {
+        feedback.textContent = e.message;
+        btn.disabled = false;
+        btn.textContent = label;
+      }
     };
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, h("h1", { text: "Knowledge" }), h("p", { class: "lede" }, h("strong", { text: p.name }),
-        h("span", { class: "muted", text: `${num(p.stats.total)} tin trong ${num(p.stats.weeks)} tuần, từ ${vnDate(p.stats.first)} đến ${vnDate(p.stats.last)}` }))),
+      pageHeading("profiles"),
       h("div", { class: "head-tools" }, h("select", { "aria-label": "Chọn quốc gia", onchange: (e) => go("profiles", { country: e.target.value }) },
-        eligible.map((c) => h("option", { value: c.name, selected: c.name === p.name }, `${c.name} (${num(c.total)})`))),
-        link("countries", { country: p.name }, h("span", { class: "button" }, "Xu hướng →")))),
-      h("dl", { class: "facts" }, [
-        ["Tin có nói về ở cữ", num(p.stats.confinement)], ["Tin về chăm sóc sau sinh", num(p.stats.postpartum)],
-        ["Thuật ngữ địa phương", p.terms.length ? p.terms.join(" · ") : "—"], ["Ngôn ngữ tìm kiếm", p.language || "—"],
-      ].map(([k, v]) => h("div", null, h("dt", { text: k }), h("dd", { text: v })))));
+        eligible.map((c) => h("option", { value: c.name, selected: c.name === p.name }, c.name + " (" + num(c.total) + ")"))),
+        link("countries", { country: p.name }, h("span", { class: "button" }, "Xu hướng →")))));
     let body;
+    let sources = null;
     if (!p.enough) body = sheet(h("div", { class: "empty" }, h("b", { text: "Chưa đủ dữ liệu để lập hồ sơ" }), "Cần ít nhất 3 tin về nước này."));
     else if (!p.profile) {
-      const btn = h("button", { type: "button", class: "button primary", onclick: (e) => build(e.currentTarget) }, "Lập hồ sơ từ dữ liệu");
+      const btn = h("button", { type: "button", class: "button primary profile-update profile-create", onclick: (e) => build(e.currentTarget) }, "Lập hồ sơ từ dữ liệu");
       body = sheet(h("div", { class: "empty" }, h("b", { text: "Chưa có hồ sơ cho nước này" }),
-        h("p", { text: `Luna sẽ đọc ${num(p.inputs)} tin gần nhất của ${p.name} và viết hồ sơ 4 mục, mỗi ý ghi tin làm nguồn. Tốn khoảng 0,001 USD.` }),
-        h("div", { style: { marginTop: "12px" } }, btn), err));
+        h("p", { text: "Rà " + num(p.inputs) + " tin trong các báo cáo đã có và gắn nguồn cho từng mục." }), btn, err));
     } else {
       const pr = p.profile;
       const refNo = new Map();
-      const cite = (id) => { if (!refNo.has(id)) refNo.set(id, refNo.size + 1); const r = pr.refs[id];
-        return h("button", { type: "button", class: "cite", title: r ? r.title : id, onclick: () => r && openStory(r.week, id) }, `[${refNo.get(id)}]`); };
-      const sections = pr.sections.map((sec) => h("section", { class: "profile-sec" }, h("h3", { text: sec.name }),
-        sec.points.length ? h("ul", { class: "profile-points" }, sec.points.map((pt) => h("li", null, pt.text, " ", pt.sources.map(cite))))
-          : h("p", { class: "muted", text: "Các tin chưa nói tới mục này." })));
-      const refs = h("ol", { class: "profile-refs" }, [...refNo.keys()].map((id) => { const r = pr.refs[id];
-        return h("li", null, r ? h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, id) }, `${r.title} · tuần ${shortWeek(r.week)}`) : id); }));
-      const btn = h("button", { type: "button", class: `button${pr.stale ? " primary" : ""}`, onclick: (e) => build(e.currentTarget) }, pr.stale ? "Cập nhật hồ sơ (có tin mới)" : "Lập lại hồ sơ");
-      body = sheet(h("div", { class: "section-head" }, h("h2", { text: "Ở cữ và chăm sóc sau sinh tại " + p.name }),
-        h("p", { text: `Luna tổng hợp từ ${num(pr.inputs)} tin, lập lúc ${vnTime(pr.built_at)}${pr.stale ? " · đã có tin mới" : ""}` })),
-        h("p", { class: "profile-overview", text: pr.overview }), ...sections,
-        pr.gaps ? h("p", { class: "hint", style: { marginTop: "8px" } }, h("b", { text: "Dữ liệu còn thiếu: " }), pr.gaps) : null,
-        h("h3", { text: "Nguồn", style: { marginTop: "16px" } }), refs,
-        h("div", { class: "inline-form", style: { marginTop: "14px" } }, btn, h("span", { class: "hint", text: "Chỉ dùng thông tin trong các tin đã thu; không thêm kiến thức bên ngoài." })), err);
+      const registerRef = (id) => {
+        if (pr.refs[id] && !refNo.has(id)) refNo.set(id, refNo.size + 1);
+      };
+      const cite = (id) => {
+        const r = pr.refs[id];
+        if (!r) return null;
+        const n = refNo.get(id);
+        return h("button", { type: "button", class: "cite", title: r.title,
+          "aria-label": "Mở nguồn " + n + ": " + r.title, onclick: () => openStory(r.week, id) }, "[" + n + "]");
+      };
+      for (const item of [...pr.highlights, ...pr.sections.flatMap((sec) => sec.points)]) {
+        item.sources.forEach(registerRef);
+        (item.history || []).forEach((entry) => entry.sources.forEach(registerRef));
+      }
+      pr.pending.forEach((item) => item.sources.forEach(registerRef));
+      const pointText = (pt) => [pt.text, " ", pt.sources.map(cite),
+        pt.sources.some((id) => pr.refs[id]) ? null : h("span", { class: "hint", text: "Nguồn chưa khả dụng." })];
+      const pointsList = (points) => h("ul", { class: "profile-points" }, points.map((pt) => h("li", null,
+        pt.name ? h("strong", { text: pt.name + " · " }) : null, pointText(pt))));
+      const brief = pr.highlights.length ? pointsList(pr.highlights)
+        : h("p", { class: "muted", text: "Chưa có thay đổi nào đã xác nhận." });
+      const catalogRows = pr.sections.flatMap((sec) => sec.points);
+      const sections = pr.sections.map((sec) => {
+        const policy = sec.name === "Chính sách & hỗ trợ của nhà nước";
+        if (!sec.points.length) return h("section", { class: "profile-sec" }, h("h3", { text: sec.name }),
+          h("p", { class: "muted", text: policy ? "Chưa có chính sách trong danh mục." : "Chưa có mục trong danh mục." }));
+        const table = h("table", { class: "data profile-table", role: "table", "aria-label": sec.name },
+          h("thead", { role: "rowgroup" }, h("tr", { role: "row" },
+            ["Tên", "Nội dung", "Ghi nhận gần nhất"].map((text) => h("th", { scope: "col", role: "columnheader", text })))),
+          h("tbody", { role: "rowgroup" }, [...sec.points].sort((a, b) => (b.last_seen || "").localeCompare(a.last_seen || "")).map((pt) => {
+            const name = pt.name || pr.refs[pt.sources.find((id) => pr.refs[id])]?.title || "Chưa rõ tên";
+            const seen = pt.last_seen || pt.sources.map((id) => pr.refs[id]?.week).filter(Boolean).sort().at(-1);
+            const version = (entry) => [entry.status ? h("strong", { class: "profile-entry-status", text: entry.status }) : null, pointText(entry)];
+            const revisions = pt.history?.length ? h("div", { class: "profile-entry-history", hidden: true },
+              h("strong", { text: "Lịch sử thay đổi" }),
+              pt.history.map((entry) => h("div", { class: "profile-entry-history" },
+                entry.changed_at ? h("p", { class: "hint", text: vnDate(entry.changed_at) }) : null, version(entry)))) : null;
+            const nameLabel = revisions ? h("button", { type: "button", class: "linkish", "aria-expanded": "false", onclick: (e) => {
+              revisions.hidden = !revisions.hidden;
+              e.currentTarget.setAttribute("aria-expanded", String(!revisions.hidden));
+            } }, name) : name;
+            return h("tr", { role: "row" },
+              h("th", { scope: "row", role: "rowheader" }, nameLabel, pt.context ? h("div", { class: "hint", text: pt.context }) : null),
+              h("td", { role: "cell" }, version(pt), revisions),
+              h("td", { role: "cell" }, h("span", { class: "profile-date-label" }, "Ghi nhận gần nhất · "), vnDate(seen)));
+          })));
+        return h("section", { class: "profile-sec" },
+          h("h3", { text: sec.name + " (" + num(sec.points.length) + ")" }), table);
+      });
+
+      function reviewForm(item) {
+        const action = h("select", null, [["add", "Thêm mục mới"], ["update", "Ghi thay đổi"], ["source", "Bổ sung nguồn"],
+          ["dismiss", "Bỏ qua tin"]].map(([value, text]) => h("option", { value, text, disabled: !catalogRows.length && ["update", "source"].includes(value) })));
+        const group = h("select", null, h("option", { value: "", text: "Chọn nhóm" }),
+          pr.sections.map(({ name }) => h("option", { value: name, text: name, selected: name === item.section })));
+        const target = h("select", null, h("option", { value: "", text: "Chọn mục trong danh mục" }),
+          catalogRows.filter((pt) => pt.id).map((pt) => h("option", { value: pt.id,
+            text: [pt.name, pt.context, pt.section].filter(Boolean).join(" · ") })));
+        const name = h("input", { type: "text", maxlength: 180, value: item.name || "" });
+        const context = h("input", { type: "text", maxlength: 240, value: item.context || "", placeholder: "Địa phương, đơn vị hoặc phiên bản" });
+        const status = h("input", { type: "text", maxlength: 120, value: item.status || "" });
+        const label = (caption, input) => {
+          input.setAttribute("aria-label", caption);
+          return h("label", null, h("span", { text: caption }), input);
+        };
+        const newFields = [label("Nhóm", group), label("Tên", name), label("Phạm vi", context)];
+        const targetField = label("Mục đã có", target);
+        const statusField = label("Trạng thái theo nguồn (nếu có)", status);
+        const feedback = h("p", { class: "error", role: "alert" });
+        const btn = h("button", { type: "submit", class: "button primary" }, "Lưu xác nhận");
+        const form = h("form", { class: "profile-review-form", onsubmit: (e) => {
+          e.preventDefault();
+          build(btn, { id: item.id, action: action.value, section: group.value, target: target.value,
+            name: name.value, context: context.value, status: statusField.hidden ? "" : status.value }, feedback);
+        } }, label("Cách xử lý", action), newFields, targetField, statusField,
+        h("div", { class: "profile-review-actions" }, btn,
+          h("button", { type: "button", class: "button", onclick: () => {
+            const toggle = form.previousElementSibling;
+            form.remove();
+            toggle.hidden = false;
+            toggle.focus();
+          } }, "Hủy")), feedback);
+        const toggleFields = () => {
+          newFields.forEach((field) => { field.hidden = action.value !== "add"; });
+          targetField.hidden = !["update", "source"].includes(action.value);
+          statusField.hidden = !["add", "update"].includes(action.value);
+          name.required = group.required = action.value === "add";
+          target.required = !targetField.hidden;
+        };
+        action.addEventListener("change", toggleFields);
+        toggleFields();
+        return form;
+      }
+
+      let reviewPanel = null;
+      if (pr.pending.length) {
+        const filter = h("select", { "aria-label": "Lọc tin chờ theo nhóm" },
+          h("option", { value: "all", text: "Mọi nhóm" }),
+          pr.sections.map(({ name }) => h("option", { value: name, text: name })),
+          h("option", { value: "", text: "Chưa rõ nhóm" }));
+        filter.value = profileReviewFilters.get(country) ?? "all";
+        const results = h("ul", { class: "profile-review-list" });
+        const more = h("button", { type: "button", class: "button", onclick: () => showMore() }, "Xem thêm tin");
+        let visible = [];
+        let shown = 0;
+        const showMore = () => {
+          for (const item of visible.slice(shown, shown + 12)) {
+            const title = pr.refs[item.sources[0]]?.title || item.name || "Tin chưa xác định";
+            const handle = h("button", { type: "button", class: "linkish", onclick: () => {
+              const form = reviewForm(item);
+              handle.after(form);
+              handle.hidden = true;
+              form.querySelector("select").focus();
+            } }, "Xem và xác nhận");
+            results.append(h("li", null, h("strong", { text: title }),
+              h("p", { class: "hint", text: [item.section || "Chưa rõ nhóm", vnDate(item.last_seen)].join(" · ") }),
+              h("p", null, pointText(item)), handle));
+          }
+          shown += 12;
+          more.hidden = shown >= visible.length;
+        };
+        const filterPending = () => {
+          profileReviewFilters.set(country, filter.value);
+          shown = 0;
+          visible = pr.pending.filter((item) => filter.value === "all" || item.section === filter.value);
+          results.replaceChildren();
+          if (!visible.length) results.append(h("li", { class: "hint", text: "Không có tin chờ trong nhóm này." }));
+          showMore();
+        };
+        filter.addEventListener("change", filterPending);
+        filterPending();
+        reviewPanel = h("details", { class: "profile-sec profile-disclosure profile-review", open: profileReviewCountry === country,
+          ontoggle: (e) => { if (e.currentTarget.open) profileReviewCountry = country;
+            else if (profileReviewCountry === country) profileReviewCountry = null; } },
+        h("summary", null, "Chờ xác nhận (" + num(pr.pending.length) + ")"),
+        h("p", { class: "hint", text: "Các tin chưa đủ căn cứ để tự thêm hoặc gộp vào danh mục." }), filter, results, more);
+      }
+      if (refNo.size) {
+        const refs = h("ol", { class: "profile-refs" }, [...refNo.keys()].map((id) => {
+          const r = pr.refs[id];
+          return h("li", null, h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, id) },
+            r.title + " · tuần " + shortWeek(r.week)));
+        }));
+        sources = sheet(h("details", { class: "profile-disclosure" }, h("summary", null, "Nguồn (" + num(refNo.size) + ")"), refs));
+      }
+      const btn = h("button", { type: "button", class: "button primary profile-update", onclick: (e) => build(e.currentTarget) }, "Cập nhật hồ sơ");
+      body = sheet(h("div", { class: "section-head" }, h("h2", { text: "Điểm nổi bật" }), btn),
+        h("p", { class: "hint", text: pr.catalog_version ?
+          "Đã rà " + num(pr.inputs) + " tin trong báo cáo" + (pr.stale ? " · Có dữ liệu mới" : "") :
+          "Bấm cập nhật để rà các báo cáo đã có và lập danh mục." }),
+        h("p", { class: "hint", role: "status", text: profileNotice?.country === country ? profileNotice.text : "" }), err,
+        brief, ...sections, reviewPanel,
+        pr.gaps ? h("section", { class: "profile-sec" }, h("h3", { text: "Dữ liệu còn thiếu" }), h("p", { class: "hint", text: pr.gaps })) : null);
     }
     const themes = p.themes.length ? chartCard("Chủ đề nhiều nhất", null, (box) => Charts.bars(box, { items: p.themes, colorIndex: 1, source: "Nguồn: từ khóa trên tiêu đề và tóm tắt", summary: "Chủ đề" })) : null;
-    const dims = chartCard("Chiều thông tin", null, (box) => Charts.donut(box, { items: p.dimensions, source: "Nguồn: cột “Chiều thông tin”", summary: "Chiều thông tin" }));
-    return [head, bento(span(8, evidence(body)), stack(4, dims, themes))];
+    const dims = chartCard("Cơ cấu tin trong kho", null, (box) => Charts.donut(box, { items: p.dimensions, source: "Nguồn: cột “Chiều thông tin”", summary: "Chiều thông tin" }));
+    const facts = sheet(h("details", { class: "profile-disclosure" }, h("summary", null, "Thông tin kho và từ khóa"),
+      h("p", { class: "hint", text: "Từ tuần " + vnDate(p.stats.first) + " đến tuần " + vnDate(p.stats.last) + ". Một tin có thể thuộc cả hai phạm vi." }),
+      h("dl", { class: "facts" }, [
+        ["Tin ở cữ", num(p.stats.confinement)], ["Tin chăm sóc sau sinh", num(p.stats.postpartum)],
+        ["Thuật ngữ địa phương", p.terms.join(" · ") || "—"], ["Ngôn ngữ tìm kiếm", p.language || "—"],
+      ].map(([k, v]) => h("div", null, h("dt", { text: k }), h("dd", { text: v }))))));
+    return [head, bento(span(8, evidence(body)), stack(4, dims, themes, sources, facts))];
   }
 
   /* ================= Kite (chatbot, 26/11/2026) =================
@@ -834,7 +1048,7 @@
     const parts = [];
     const it = o.interpreted;
     if (it && o.intent !== "item_question") {
-      const chips = [["Thời gian", it.period], ["Nước", it.countries.join(", ")], ["Phạm vi", it.scopes.join(", ")],
+      const chips = [["Thời gian", it.period], ["Nước", it.countries.map(countryLabel).join(", ")], ["Phạm vi", it.scopes.join(", ")],
         ["Chiều", it.dimensions.join(", ")], ["Chủ đề", it.themes.join(", ")]].filter(([, v]) => v);
       parts.push(h("div", { class: "kite-chips" }, h("span", { class: "hint", text: "Kite hiểu là:" }),
         chips.map(([k, v]) => h("span", { class: "chip" }, `${k}: ${v}`))));
@@ -860,7 +1074,7 @@
       parts.push(h("p", { class: "kite-summary" }, h("strong", { text: `${num(st.total)} tin` }), " khớp yêu cầu."));
       if (st.by_country.length) parts.push(h("table", { class: "data kite-table" },
         h("thead", null, h("tr", null, h("th", { text: "Quốc gia" }), h("th", { class: "num", text: "Số tin" }))),
-        h("tbody", null, st.by_country.slice(0, 10).map((c) => h("tr", null, h("td", { text: c.name }), h("td", { class: "num tabular", text: num(c.value) }))))));
+        h("tbody", null, st.by_country.slice(0, 10).map((c) => h("tr", null, h("td", { text: countryLabel(c.name) }), h("td", { class: "num tabular", text: num(c.value) }))))));
       if (st.vietnam) parts.push(h("p", { class: "kite-notice", text: st.vietnam.note }));
     }
     if (o.export) parts.push(h("p", null, h("a", { class: "button primary", href: `/chat-download?file=${encodeURIComponent(o.export.file)}` },
@@ -868,7 +1082,7 @@
     if (o.refs && o.refs.length) parts.push(h("details", { class: "kite-refs", open: !o.stats },
       h("summary", { text: o.stats ? `Xem ${o.refs.length} tin mới nhất` : `Nguồn (${o.refs.length})` }),
       h("ol", { class: "profile-refs" }, o.refs.map((r) => h("li", null,
-        h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, r.id) }, `${r.title} · ${r.country || MISSING} · tuần ${shortWeek(r.week)}`),
+        h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, r.id) }, `${r.title} · ${countryLabel(r.country)} · tuần ${shortWeek(r.week)}`),
         r.flags.length ? h("span", { class: "chip warn", style: { marginLeft: "6px" } }, "Cần kiểm tra") : null)))));
     const checked = a ? a.points.length : 0, dropped = (o.dropped || []).length;
     parts.push(h("p", { class: "kite-meta" }, [o.coverage && o.coverage.note, o.variant_name, o.cached ? "trả từ bộ nhớ đệm" : secs(o.elapsed_ms),
@@ -903,7 +1117,7 @@
       // Every conversation opens with Kite's greeting (display only, not saved).
       logBox.replaceChildren(...[h("div", { class: "kite-msg bot kite-hello" }, h("div", { class: "kite-who" }, icon("kite"), h("b", { text: "Kite" })),
           h("p", { text: item ? "Xin chào! Mình đã đọc tin này. Bạn muốn biết điều gì về nó?"
-            : "Xin chào! Mình là Kite. Bạn muốn tìm hiểu tin gì về ở cữ và chăm sóc sau sinh hôm nay?" }))], ...kite.log.map((m) => m.role === "user"
+            : "Xin chào! Mình là Kite. Mình có thể giúp gì cho bạn?" }))], ...kite.log.map((m) => m.role === "user"
         ? h("div", { class: "kite-msg user" }, h("p", { text: m.text }), m.item ? h("p", { class: "hint", text: `Về tin: ${m.item}` }) : null)
         : h("div", { class: "kite-msg bot" }, h("div", { class: "kite-who" }, icon("kite"), h("b", { text: "Kite" })), m.pending
           ? h("p", { class: "hint", text: "Đang đọc các tin và kiểm chứng… (thường 3–15 giây)" }) : kiteAnswer(m.data))));
@@ -971,7 +1185,7 @@
     const suggestions = h("div", { class: "kite-suggest" }, (item ? KITE_ITEM_SUGGEST : KITE_SUGGEST).map((q) =>
       h("button", { type: "button", class: "chip", onclick: () => ask(q) }, q)));
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, h("h1", { text: "Kite" }),
+      h("div", null, pageHeading("kite"),
         h("p", { class: "lede", text: "Tra cứu các tin đã vào báo cáo MediReport: hỏi về một tin, tìm tin theo vấn đề, đếm, so sánh theo nước, xuất file Excel." })),
       h("div", { class: "head-tools" }, variantSel)),
       item ? h("div", { class: "kite-context" }, h("span", { class: "chip accent" }, "Đang hỏi về tin"),
@@ -986,7 +1200,7 @@
       h("p", { class: "hint", text: "Câu trả lời do AI viết từ các tin đã thu, có thể sai. Bấm số nguồn để đối chiếu với bài gốc trước khi dùng." })))];
   }
 
-  /* ================= Lịch theo dõi ================= */
+  /* ================= Lịch cá nhân ================= */
   const DIGEST_FIELDS = {
     scopes: "Phạm vi", dimensions: "Chiều thông tin", source_groups: "Nhóm nguồn", platforms: "Nền tảng",
     countries: "Quốc gia", themes: "Chủ đề", languages: "Ngôn ngữ",
@@ -1036,7 +1250,7 @@
       if (ok) await change("delete", s);
     };
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, h("h1", { text: "Watchlists" }),
+      h("div", null, pageHeading("subscriptions"),
         h("p", { class: "lede", text: "Nhận tin phù hợp từ báo cáo tuần. Mỗi người có tối đa " + d.limit + " lịch." })),
       h("div", { class: "head-tools" }, button("+ Tạo lịch", () => go("subscriptions", { new: "1" }), "button primary"))));
     const statusChip = (s) => h("span", { class: "chip " + (!s.eligible ? "warn" : s.active ? "good" : "") },
@@ -1147,8 +1361,8 @@
           results.replaceChildren(h("p", { class: "digest-total", text: num(p.matched) + " tin khớp" }),
             ...(p.stories.length ? [h("ol", null, p.stories.map((s) => h("li", null,
               button(s.title, () => openStory(p.week, s.id), "linkish"),
-              h("div", { class: "cell-sub", text: [s.country, ...s.platforms].filter(Boolean).join(" · ") }))))] : []),
-            link("report", { period: "week:" + p.week, follow: JSON.stringify(selectedFilters) }, "Mở bộ lọc trên Report"));
+              h("div", { class: "cell-sub", text: [countryLabel(s.country), ...s.platforms].filter(Boolean).join(" · ") }))))] : []),
+            link("report", { period: "week:" + p.week, follow: JSON.stringify(selectedFilters) }, "Mở bộ lọc trong Báo cáo"));
         } catch (e) {
           if (request === version) results.replaceChildren(h("p", { class: "error", text: e.message }));
         }
@@ -1205,12 +1419,12 @@
       const cls = s === "healthy" ? "good" : s === "failing" || s === "erroring" ? "bad" : s === "quiet" || s === "dormant" ? "warn" : "";
       return h("span", { class: `chip ${cls}` }, h("span", { class: "dot" }), label);
     };
-    const head = sheet(h("div", { class: "page-head" }, h("div", null, h("h1", { text: "Sources" }),
+    const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("sources"),
       h("p", { class: "lede" }, `${num(d.routes.length)} tuyến thu thập trong sources.json · sức khỏe tính lúc ${vnTime(d.generated_at)}`))),
       h("div", { class: "kpis", style: { marginTop: "20px" } }, [
-        ["Tuyến thu thập", d.routes.length, "sources.json"], ["Đang hoạt động", count(["healthy", "quiet"]), "route_health.json: healthy + quiet"],
-        ["Đang lỗi", count(["failing", "erroring"]), "route_health.json: failing + erroring"], ["Đang tắt", count(["disabled"]), "route_health.json: disabled"],
-      ].map(([l, v, note]) => h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, l, evidenceButton(l, `Nguồn: ${note}`)), h("div", { class: "kpi-value tabular", text: num(v) })))));
+        ["Tuyến thu thập", d.routes.length], ["Đang hoạt động", count(["healthy", "quiet"])],
+        ["Đang lỗi", count(["failing", "erroring"])], ["Đang tắt", count(["disabled"])],
+      ].map(([l, v]) => h("div", { class: "kpi" }, h("div", { class: "kpi-label", text: l }), h("div", { class: "kpi-value tabular", text: num(v) })))));
     const states = chartCard("Trạng thái tuyến", "Bấm để lọc bảng bên dưới.", (box) => Charts.donut(box, {
       items: fold, centerLabel: "tuyến", source: "Nguồn: data/route_health.json", summary: "Số tuyến theo trạng thái",
       onPick: (x) => go("sources", Object.assign({}, params, { state: x.keys.join(",") })),
@@ -1285,12 +1499,12 @@
     const d = await api("/api/articles");
     const rel = Object.fromEntries(d.relevance.map((x) => [x.name, x.value]));
     const relName = { high: "Cao", medium: "Trung bình", low: "Thấp" };
-    const head = sheet(h("div", { class: "page-head" }, h("div", null, h("h1", { text: "Articles" }),
-      h("p", { class: "lede", text: "Kho tin đã thu thập (data/items.jsonl). Mức liên quan là gợi ý từ khóa lúc thu, chưa phải kết quả sàng lọc. Phạm vi lấy theo báo cáo nếu tin đã vào báo cáo; nếu chưa thì là phạm vi của truy vấn đã tìm ra tin." }))),
+    const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("articles"),
+      h("p", { class: "lede", text: "Kho tin đã thu thập. Mức liên quan là gợi ý từ khóa lúc thu, chưa phải kết quả sàng lọc. Phạm vi lấy theo báo cáo nếu tin đã vào báo cáo; nếu chưa thì là phạm vi của truy vấn đã tìm ra tin." }))),
       h("div", { class: "kpis", style: { marginTop: "20px" } }, [
-        ["Tin trong kho", d.total, "Số dòng của data/items.jsonl"], ["Mức liên quan cao", rel.high, "relevance_hint = high (từ khóa lexicon_v4)"],
-        ["Mức trung bình", rel.medium, "relevance_hint = medium"], ["Đã vào một báo cáo", d.in_report, "URL trùng link gốc hoặc link cùng nội dung trong BC53.xlsx các tuần"],
-      ].map(([l, v, note]) => h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, l, evidenceButton(l, note)), h("div", { class: "kpi-value tabular", text: num(v) })))));
+        ["Tin trong kho", d.total], ["Mức liên quan cao", rel.high],
+        ["Mức trung bình", rel.medium], ["Đã vào một báo cáo", d.in_report],
+      ].map(([l, v]) => h("div", { class: "kpi" }, h("div", { class: "kpi-label", text: l }), h("div", { class: "kpi-value tabular", text: num(v) })))));
     const perWeek = chartCard("Tin mới vào kho theo tuần", "Theo ngày hệ thống thấy tin lần đầu. Tuần 16/11 cao vì có đợt thu bổ sung dữ liệu cũ.", (box) =>
       Charts.columns(box, { labels: d.per_week.map((x) => shortWeek(x.monday)), series: [{ name: "Tin mới", values: d.per_week.map((x) => x.value) }], source: "Nguồn: items.jsonl → first_seen_at", summary: "Tin mới theo tuần" }));
     const relChart = chartCard("Mức liên quan", "Bấm để lọc bảng.", (box) => Charts.dotPlot(box, {
@@ -1300,7 +1514,11 @@
     const langs = chartCard("Ngôn ngữ nhiều tin nhất", null, (box) => Charts.bars(box, { items: d.languages, source: "Nguồn: items.jsonl → language", summary: "Tin theo ngôn ngữ", colorIndex: 1, onPick: (x) => go("articles", Object.assign({}, params, { language: x.name, page: null })) }));
 
     const q = (params.q || "").toLowerCase();
-    const rows = d.rows.filter((r) => (!q || `${r.title} ${r.url}`.toLowerCase().includes(q)) && (!params.relevance || r.relevance === params.relevance) &&
+    const articleWeeks = d.rows.map((r) => mondayOf(r.published || r.seen));
+    const weekList = [...new Set(articleWeeks.filter(Boolean))].sort().reverse();
+    const selectedWeek = weekList.includes(params.week) ? params.week : null;
+    const rows = d.rows.filter((r, i) => (!selectedWeek || articleWeeks[i] === selectedWeek) &&
+      (!q || `${r.title} ${r.url}`.toLowerCase().includes(q)) && (!params.relevance || r.relevance === params.relevance) &&
       (!params.group || r.groups.includes(params.group)) && (!params.language || r.language === params.language) && (!params.country || r.country === params.country) && (!params.in_report || r.report) &&
       (!params.scope || (params.scope === "Cả hai" ? r.scope_kind === "Cả hai" : r.scopes.includes(params.scope))));
     const page = Math.max(1, Number(params.page) || 1), per = 40, pages = Math.max(1, Math.ceil(rows.length / per));
@@ -1310,17 +1528,23 @@
     d.rows.forEach((r) => { countryCount[r.country] = (countryCount[r.country] || 0) + 1; });
     const countriesAll = Object.keys(countryCount).sort((a, b) => (a === MISSING) - (b === MISSING) || a.localeCompare(b, "vi"));
     const table = sheet(h("div", { class: "section-head" }, h("h2", { text: "Danh sách tin" }), h("p", { text: "Mới thấy gần đây ở trên" })),
-      h("div", { class: "filters" },
+      h("div", { class: "filters article-filters" },
         h("form", { class: "search", onsubmit: (e) => { e.preventDefault(); setParams({ q: e.target.q.value || null, page: null }); } }, icon("search"),
           h("input", { name: "q", type: "search", value: params.q || "", placeholder: "Tiêu đề hoặc URL…", "aria-label": "Tìm trong kho tin" })),
-        h("select", { "aria-label": "Mức liên quan", onchange: (e) => setParams({ relevance: e.target.value || null, page: null }) }, h("option", { value: "" }, "Mức liên quan"),
+        h("select", { class: "article-week-filter", "aria-label": "Tuần đăng tin", title: "Tin thiếu ngày đăng dùng ngày thấy lần đầu.",
+          onchange: (e) => setParams({ week: e.target.value || null, page: null }) }, h("option", { value: "" }, "Thời gian"),
+          weekList.map((monday) => {
+            const sunday = new Date(Date.parse(monday) + 6 * 86400000).toISOString();
+            return h("option", { value: monday, selected: selectedWeek === monday }, `${vnDate(monday)} – ${vnDate(sunday)}`);
+          })),
+        h("select", { "aria-label": "Mức", onchange: (e) => setParams({ relevance: e.target.value || null, page: null }) }, h("option", { value: "" }, "Mức"),
           ["high", "medium", "low"].map((k) => h("option", { value: k, selected: params.relevance === k }, relName[k]))),
         h("select", { "aria-label": "Phạm vi", onchange: (e) => setParams({ scope: e.target.value || null, page: null }) }, h("option", { value: "" }, "Phạm vi"),
           ["Ở cữ", "Chăm sóc sau sinh", "Cả hai"].map((k) => h("option", { value: k, selected: params.scope === k }, k))),
         h("select", { "aria-label": "Nhóm nguồn", onchange: (e) => setParams({ group: e.target.value || null, page: null }) }, h("option", { value: "" }, "Nhóm nguồn"),
           groupsAll.map((g) => h("option", { value: g, selected: params.group === g }, g))),
         h("select", { "aria-label": "Quốc gia", onchange: (e) => setParams({ country: e.target.value || null, page: null }) }, h("option", { value: "" }, "Quốc gia"),
-          countriesAll.map((c) => h("option", { value: c, selected: params.country === c }, `${c} (${nf.format(countryCount[c])})`))),
+          countriesAll.map((c) => h("option", { value: c, selected: params.country === c }, `${countryLabel(c)} (${nf.format(countryCount[c])})`))),
         h("label", { class: "chip" }, h("input", { type: "checkbox", checked: !!params.in_report, onchange: (e) => setParams({ in_report: e.target.checked ? "1" : null, page: null }) }), "Chỉ tin đã vào báo cáo"),
         params.language ? h("span", { class: "chip accent active-filter" }, `Ngôn ngữ: ${params.language}`, h("button", { type: "button", class: "linkish", onclick: () => setParams({ language: null }) }, "bỏ")) : null),
       h("div", { class: "result-line" }, h("span", { text: `${num(rows.length)} / ${num(d.total)} tin` })),
@@ -1328,7 +1552,7 @@
         h("thead", null, h("tr", null, ["Tin", "Quốc gia", "Ngôn ngữ", "Mức", "Ngày đăng", "Thấy lần đầu", "Báo cáo"].map((t) => h("th", { text: t })))),
         h("tbody", null, rows.slice((page - 1) * per, page * per).map((r) => h("tr", { class: "rowlink", tabindex: "0", onclick: (e) => { if (!e.target.closest("a")) articleDrawer(r); }, onkeydown: (e) => { if (e.key === "Enter") articleDrawer(r); } },
           h("td", null, h("div", { class: "cell-title", text: r.title }), h("div", { class: "cell-sub", text: `${host(r.url)} · ${r.groups.join(", ")}${r.scopes.length ? " · " + r.scopes.join(", ") : ""}` })),
-          h("td", { text: r.country }), h("td", { text: r.language || "—" }), h("td", null, h("span", { class: `chip ${r.relevance === "high" ? "good" : r.relevance === "medium" ? "warn" : ""}` }, relName[r.relevance] || r.relevance)),
+          h("td", { text: countryLabel(r.country) }), h("td", { text: r.language || "—" }), h("td", null, h("span", { class: `chip ${r.relevance === "high" ? "good" : r.relevance === "medium" ? "warn" : ""}` }, relName[r.relevance] || r.relevance)),
           h("td", { text: vnDate(r.published) }), h("td", { text: vnDate(r.seen) }),
           h("td", null, r.report ? link("report", { period: `week:${r.report.week}` }, `Tuần ${shortWeek(r.report.week)} · #${r.report.rank}`) : h("span", { class: "muted", text: "—" }))))))) :
         h("div", { class: "empty" }, h("b", { text: "Không có tin khớp" }), "Thử từ khóa khác hoặc bỏ bộ lọc."),
@@ -1338,7 +1562,7 @@
   }
   function articleDrawer(r) {
     openDrawer(r.title,
-      h("div", { class: "lede" }, h("span", { class: "chip" }, r.country), h("span", { class: "chip" }, r.language || "?"), h("span", { class: "chip" }, `Mức: ${r.relevance}`)),
+      h("div", { class: "lede" }, h("span", { class: "chip" }, countryLabel(r.country)), h("span", { class: "chip" }, r.language || "?"), h("span", { class: "chip" }, `Mức: ${r.relevance}`)),
       r.excerpt ? h("section", null, h("h3", { text: "Trích đoạn lúc thu thập" }), h("p", { class: "quote", text: r.excerpt })) : null,
       h("section", null, h("h3", { text: "Nguồn" }), h("ul", { class: "links" }, h("li", null, h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, icon("link"), r.url))),
         h("dl", { class: "kv", style: { marginTop: "10px" } }, h("dt", { text: "Tuyến thu thập" }), h("dd", { text: r.sources.join(", ") || "—" }),
@@ -1358,9 +1582,9 @@
     const refresh = () => render();
     const change = async (payload) => { err.textContent = ""; try { await post("/api/recipients", payload); refresh(); } catch (e) { err.textContent = e.message; } };
     const enabled = d.recipients.filter((r) => r.enabled).length;
-    const head = sheet(h("div", { class: "page-head" }, h("div", null, h("h1", { text: "Accounts" }),
+    const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("accounts"),
       h("p", { class: "lede" }, `Người nhận email báo cáo tuần. ${enabled}/${d.recipients.length} đang bật.`,
-        d.sender ? h("span", { class: "chip good" }, h("span", { class: "dot" }), `Gửi từ ${d.sender} qua Gmail API`) : h("span", { class: "chip bad" }, "Chưa cấu hình tài khoản gửi")))));
+        d.sender ? h("span", { class: "chip good" }, h("span", { class: "dot" }), `Gửi từ ${d.sender}`) : h("span", { class: "chip bad" }, "Chưa cấu hình tài khoản gửi")))));
     const form = h("form", { class: "inline-form", onsubmit: (e) => { e.preventDefault(); const v = e.target.email.value.trim(); if (v) change({ email: v, add: true }); } },
       h("input", { type: "email", name: "email", placeholder: "ten@gmail.com", required: true, "aria-label": "Địa chỉ Gmail mới", style: { minWidth: "260px" } }),
       h("button", { class: "button primary", type: "submit" }, "Thêm người nhận"));
@@ -1422,7 +1646,7 @@
     }
     showEntries(entries);
 
-    const add = h("button", { class: "button primary", type: "submit" }, "Thêm vào Block");
+    const add = h("button", { class: "button primary", type: "submit" }, "Thêm vào danh sách chặn");
     const manual = h("form", { class: "inline-form", onsubmit: (event) => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -1449,7 +1673,7 @@
       "aria-label": "Tệp Excel chứa đường dẫn", "aria-describedby": "block-excel-hint" }), upload);
 
     return [
-      sheet(h("div", { class: "page-head" }, h("div", null, h("h1", { text: "Block" }),
+      sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("block"),
         h("p", { class: "lede", text: "Chặn nguồn tin theo tên miền hoặc đường dẫn." })))),
       sheet(h("div", { class: "block-forms" },
         h("div", null, h("h2", { text: "Thêm từng đường dẫn" }),
@@ -1468,7 +1692,7 @@
       const task = d.tasks.find((t) => t.name === name && t.schedule);
       return task ? [{ ...task, label }] : [];
     });
-    const head = sheet(h("div", { class: "page-head" }, h("div", null, h("h1", { text: "Schedules" }),
+    const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("schedules"),
       h("p", { class: "lede", text: `Lịch tự động trong Windows Task Scheduler. Đọc lúc ${vnTime(d.read_at)}.` })),
       h("div", { class: "head-tools" }, me && me.can_edit_schedules ? h("button", { type: "button", class: "button primary",
         disabled: !defaults.length, onclick: () => scheduleForm(defaults) }, "Đổi lịch") : null,
@@ -1620,7 +1844,7 @@
         let pv;
         try { pv = await api(`/api/send-preview?${q}`); } catch (x) { err.textContent = x.message; return; }
         const enabled = pv.recipients.map((r) => r.email);
-        if (!enabled.length) { err.textContent = "Chưa bật người nhận nào. Bật trong Accounts trước."; return; }
+        if (!enabled.length) { err.textContent = "Chưa bật người nhận nào. Bật trong mục Kho tài khoản trước."; return; }
         const again = resend.checked;
         const fresh = pv.recipients.filter((r) => again || !r.already);
         const skipped = pv.recipients.filter((r) => !again && r.already);
@@ -1664,8 +1888,8 @@
         h("thead", null, h("tr", null, ["Tác vụ", "Kỳ", "Bắt đầu", "Kết quả"].map((t) => h("th", { text: t })))),
         h("tbody", null, jobs.jobs.map((j) => h("tr", null, h("td", null, j.label, j.recipients ? h("div", { class: "cell-sub", text: `${j.recipients.length} người nhận đang bật` }) : null),
           h("td", { class: "nowrap", text: periodText(j) }), h("td", { text: vnTime(j.started) }), h("td", null, statusChip(j))))))) :
-        h("div", { class: "empty" }, h("b", { text: "Chưa chạy thủ công lần nào" }), "Các lượt chạy theo lịch nằm ở Run history."));
-    return [sheet(h("div", { class: "page-head" }, h("div", null, h("h1", { text: "Manual runs" }), h("p", { class: "lede", text: "Chạy một bước của quy trình ngay, ngoài lịch. Mỗi lúc chỉ chạy một tác vụ." })))),
+        h("div", { class: "empty" }, h("b", { text: "Chưa chạy thủ công lần nào" }), "Xem các lượt chạy theo lịch trong mục Lịch sử chạy."));
+    return [sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("runs"), h("p", { class: "lede", text: "Chạy một bước của quy trình ngay, ngoài lịch. Mỗi lúc chỉ chạy một tác vụ." })))),
       h("div", { class: "grid-2" }, sheet(form), live || sheet(h("div", { class: "empty" }, h("b", { text: "Chưa có tác vụ nào" }), "Chọn tác vụ bên trái rồi bấm Chạy."))), done];
   }
 
@@ -1687,17 +1911,21 @@
 
   /* ================= Pipeline ================= */
   const ALT_STATUS = { current: ["good", "Đang dùng"], shadow: ["accent", "Chạy song song"], tested: ["", "Đã thử"], dropped: ["bad", "Đã bỏ"], optional: ["", "Tùy chọn"] };
-  async function pipelinePage() {
-    const d = await api("/api/pipeline");
-    if (!d.week) return [sheet(h("h1", { text: "Pipeline" }), h("p", { class: "lede", text: "Chưa có kỳ báo cáo." }))];
+  async function pipelinePage(params) {
+    const query = params.week ? "?week=" + encodeURIComponent(params.week) : "";
+    const d = await api("/api/pipeline" + query);
+    if (!d.week) return [sheet(pageHeading("pipeline"), h("p", { class: "lede", text: "Chưa có kỳ báo cáo." }))];
     const jump = (key) => (e) => { e.preventDefault(); document.getElementById(`stage-${key}`).scrollIntoView({ behavior: "smooth", block: "start" }); };
     const flow = h("ol", { class: "flow" }, d.stages.map((s, i) =>
       h("li", null, h("a", { href: `#stage-${s.key}`, class: "flow-step", onclick: jump(s.key) },
         h("span", { class: "flow-no", text: String(i + 1) }),
         h("span", null, h("span", { class: "flow-name", text: s.name }),
           h("span", { class: "flow-time tabular", text: d.timing?.stages[s.key] || "Chưa có số đo riêng" }))))));
-    const head = sheet(h("div", { class: "page-head" }, h("div", null, h("h1", { text: "Pipeline" }),
-      h("p", { class: "lede", text: `Tám khâu từ thu thập đến gửi email. Kỳ báo cáo từ ${vnDate(d.week)}.` }))), flow,
+    const weekPicker = h("select", { "aria-label": "Chọn tuần", onchange: (e) => go("pipeline", { week: e.target.value }) },
+      h("option", { value: "", selected: !params.week }, "Tuần mới nhất"),
+      d.weeks.map((week) => h("option", { value: week, selected: week === params.week }, "Tuần " + vnDate(week))));
+    const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("pipeline"),
+      h("p", { class: "lede", text: `Tám khâu từ thu thập đến gửi email. Kỳ báo cáo từ ${vnDate(d.week)}.` })), h("div", { class: "head-tools" }, weekPicker)), flow,
       d.timing ? h("p", { class: "hint flow-note", text: `Mốc đo ngày ${vnDate(d.timing.run_date)}. Xem tổng thời gian, gồm chờ và xử lý lỗi, ở khung bên dưới.` }) : null);
     const stages = d.stages.map((s, i) => {
       const card = s.card;
@@ -1735,12 +1963,6 @@
   }
 
   /* ================= Run history ================= */
-  // Monday (YYYY-MM-DD, local time) of the week a run started in.
-  function mondayOf(iso) {
-    const x = new Date(iso);
-    x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
-    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
-  }
   async function history(params) {
     const all = await api(params.week ? `/api/runs?week=${encodeURIComponent(params.week)}` : "/api/runs");
     // Week filter (owner 26/11): runs by the week they started in; model cost by the report week.
@@ -1752,7 +1974,7 @@
     const latestCost = d.costs[d.costs.length - 1];
     const total = d.costs.reduce((a, c) => a + c.jev + c.luna, 0);
     const counted = d.runs.filter((r) => r.added != null);
-    const added = counted.reduce((a, r) => a + r.added, 0), found = counted.reduce((a, r) => a + r.found, 0);
+    const added = counted.reduce((a, r) => a + r.added, 0);
     const lastCollect = all.runs.find((r) => r.added != null);
     const picker = h("div", { class: "head-tools" },
       h("div", { class: "segmented", role: "group", "aria-label": "Phạm vi thời gian" },
@@ -1760,16 +1982,16 @@
         h("button", { type: "button", "aria-pressed": String(!!sel), onclick: () => go("history", { week: weekList[0] }) }, "Theo tuần")),
       sel ? h("select", { "aria-label": "Chọn tuần", onchange: (e) => go("history", { week: e.target.value }) },
         weekList.map((w) => h("option", { value: w, selected: w === sel }, `Tuần ${vnDate(w)} (${num(all.runs.filter((r) => r.started && mondayOf(r.started) === w).length)} lượt)`))) : null);
-    const head = sheet(h("div", { class: "page-head" }, h("div", null, h("h1", { text: "Run history" }),
+    const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("history"),
       h("p", { class: "lede", text: sel ? `Tuần ${vnDate(sel)}: ${num(d.runs.length)} lượt chạy bắt đầu trong tuần này, chi phí mô hình của báo cáo tuần này.`
         : "Lượt chạy theo lịch và chạy tay ghi trong data/logs, cùng chi phí mô hình mỗi tuần." })), picker),
       h("div", { class: "kpis", style: { marginTop: "20px" } }, [
-        [sel ? "Lượt chạy đầy đủ trong tuần" : "Lượt chạy đầy đủ gần nhất", full[0] ? `${num(full[0].minutes)} phút` : "—", full[0] ? `${full[0].log}: START → DONE` : "Chưa có lượt thu thập đầy đủ trong log"],
-        sel ? ["Tin thu được trong tuần", num(added), `Bài mới vào kho từ ${num(counted.length)} lượt thu thập trong tuần (tìm thấy ${num(found)} bài, gồm bài đã có)`]
-          : ["Tin thu được lượt gần nhất", lastCollect ? num(lastCollect.added) : "—", lastCollect ? `Bài mới vào kho lượt ${vnTime(lastCollect.started)} (tìm thấy ${num(lastCollect.found)} bài từ ${num(lastCollect.routes)} tuyến)` : "Chưa có lượt thu thập nào trong log"],
-        [sel ? "Chi phí mô hình tuần này" : "Chi phí mô hình tuần mới nhất", latestCost ? `${usd.format(latestCost.jev + latestCost.luna)} USD` : "—", "manifest.json → cost_usd (Jev + Luna), ước tính"],
-        [sel ? "Tổng lượt chạy trong tuần" : "Tổng chi phí mô hình", sel ? num(d.runs.length) : `${usd.format(total)} USD`, sel ? "Lượt (tuần, ngày, chạy tay) bắt đầu trong tuần" : `Cộng ${d.costs.length} tuần đã dựng; không gồm Apify`],
-      ].map(([l, v, note]) => h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, l, evidenceButton(l, note)), h("div", { class: "kpi-value tabular", text: v })))));
+        [sel ? "Lượt chạy đầy đủ trong tuần" : "Lượt chạy đầy đủ gần nhất", full[0] ? `${num(full[0].minutes)} phút` : "—"],
+        sel ? ["Tin thu được trong tuần", num(added)]
+          : ["Tin thu được lượt gần nhất", lastCollect ? num(lastCollect.added) : "—"],
+        [sel ? "Chi phí mô hình tuần này" : "Chi phí mô hình tuần mới nhất", latestCost ? `${usd.format(latestCost.jev + latestCost.luna)} USD` : "—"],
+        [sel ? "Tổng lượt chạy trong tuần" : "Tổng chi phí mô hình", sel ? num(d.runs.length) : `${usd.format(total)} USD`],
+      ].map(([l, v]) => h("div", { class: "kpi" }, h("div", { class: "kpi-label", text: l }), h("div", { class: "kpi-value tabular", text: v })))));
     const dur = chartCard("Thời gian mỗi lượt chạy tuần", "Lượt có thu thập mất lâu nhất; lượt chỉ dựng lại báo cáo dưới 2 phút.", (box) => {
       const rows = weekly.slice(0, 16).reverse();
       Charts.columns(box, { labels: rows.map((r) => `${shortWeek(r.started.slice(0, 10))} ${r.started.slice(11, 16)}`), series: [{ name: "Phút", values: rows.map((r) => r.minutes) }],
@@ -1847,23 +2069,57 @@
   const shell = document.getElementById("shell");
   function storage(fn) { try { return fn(); } catch { return null; } }
   const themeBtn = document.getElementById("theme");
+  const tabIcon = document.querySelector('link[rel="icon"]');
+  const systemTheme = matchMedia("(prefers-color-scheme: dark)");
   function applyTheme(t) {
     if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
-    const dark = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    const dark = t ? t === "dark" : systemTheme.matches;
+    tabIcon.href = dark ? "/logo-dark.webp" : "/logo-light.webp";
     themeBtn.replaceChildren(h("img", { src: dark ? "/toggle-dark.webp" : "/toggle-light.webp", alt: "", width: "68", height: "28" }));
     themeBtn.setAttribute("aria-pressed", String(dark));
     themeBtn.setAttribute("aria-label", dark ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối");
   }
   applyTheme(storage(() => localStorage.getItem("bc53-theme")));
+  systemTheme.addEventListener("change", () => {
+    if (!document.documentElement.dataset.theme) applyTheme();
+  });
   themeBtn.addEventListener("click", () => {
-    const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    const dark = themeBtn.getAttribute("aria-pressed") === "true";
     const next = dark ? "light" : "dark";
     storage(() => localStorage.setItem("bc53-theme", next));
     applyTheme(next);
     render();
   });
   const collapse = document.getElementById("collapse");
-  function setCollapsed(v) { shell.classList.toggle("collapsed", v); collapse.setAttribute("aria-pressed", String(v)); collapse.querySelector(".nav-label").textContent = v ? "Expand" : "Collapse"; }
+  const sidebar = document.getElementById("sidebar");
+  const desktopSidebar = matchMedia("(width > 980px)");
+  const sidebarTip = h("div", { class: "sidebar-tip", hidden: true, "aria-hidden": "true" });
+  document.body.append(sidebarTip);
+  function showSidebarTip(control) {
+    if (!desktopSidebar.matches || !shell.classList.contains("collapsed")) return;
+    const row = control.getBoundingClientRect();
+    sidebarTip.textContent = control.querySelector(".nav-label").textContent.trim();
+    sidebarTip.style.left = `${sidebar.getBoundingClientRect().right + 8}px`;
+    sidebarTip.style.top = `${row.top + row.height / 2}px`;
+    sidebarTip.hidden = false;
+  }
+  function hideSidebarTip() { sidebarTip.hidden = true; }
+  for (const control of sidebar.querySelectorAll("#nav a, #collapse")) {
+    control.addEventListener("pointerenter", () => showSidebarTip(control));
+    control.addEventListener("pointerleave", hideSidebarTip);
+    control.addEventListener("focus", () => { if (control.matches(":focus-visible")) showSidebarTip(control); });
+    control.addEventListener("blur", hideSidebarTip);
+  }
+  sidebar.addEventListener("scroll", hideSidebarTip);
+  window.addEventListener("resize", hideSidebarTip);
+  window.addEventListener("hashchange", hideSidebarTip);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideSidebarTip(); });
+  function setCollapsed(v) {
+    shell.classList.toggle("collapsed", v);
+    collapse.setAttribute("aria-pressed", String(v));
+    collapse.querySelector(".nav-label").textContent = v ? "Mở rộng" : "Thu gọn";
+    hideSidebarTip();
+  }
   setCollapsed(storage(() => localStorage.getItem("bc53-collapsed")) === "1");
   collapse.addEventListener("click", () => { const v = !shell.classList.contains("collapsed"); setCollapsed(v); storage(() => localStorage.setItem("bc53-collapsed", v ? "1" : "0")); });
   const menu = document.getElementById("menu");
@@ -1876,7 +2132,7 @@
   const shellEl = document.getElementById("shell");
   const loginScreen = document.getElementById("login-screen");
   const LOGIN_ERRORS = {
-    notallowed: "Tài khoản Google này chưa được bật trong Accounts nên chưa vào được dashboard. Nhờ admin bật địa chỉ này.",
+    notallowed: "Tài khoản Google này chưa được bật trong mục Kho tài khoản. Nhờ quản trị viên bật địa chỉ này.",
     expired: "Phiên đăng nhập Google đã hết hạn. Bấm đăng nhập lại.", cancelled: "Bạn đã huỷ đăng nhập Google.",
     failed: "Đăng nhập Google không thành công. Thử lại.", config: "Dashboard chưa cấu hình đăng nhập Google.",
   };
@@ -1910,7 +2166,7 @@
     document.getElementById("account-name").textContent = user.name || user.email;
     document.getElementById("account-mail").textContent = user.email || "Tài khoản quản trị";
     const role = document.getElementById("account-role");
-    role.textContent = user.role === "admin" ? "Admin" : "Staff";
+    role.textContent = user.role === "admin" ? "Quản trị viên" : "Nhân viên";
     role.className = `chip ${user.role === "admin" ? "accent" : ""}`;
     document.getElementById("avatar-btn").setAttribute("aria-label", `Tài khoản: ${user.name || user.email}`);
     document.querySelectorAll("#nav a").forEach((a) => { a.parentElement.hidden = blocked(a.dataset.page); });
@@ -1946,7 +2202,7 @@
     // Warm the other pages once the first one is on screen (only those this account may open).
     const staffOff = new Set(["/api/recipients", "/api/jobs"]);
     const warm = () => ["/api/periods", "/api/overview?period=latest", "/api/report?week=" + ((periodsCache && periodsCache.latest) || ""), "/api/sources",
-      "/api/articles", "/api/recipients", "/api/schedules", "/api/runs", "/api/pipeline", ...Object.keys(PAGES).filter((p) => !blocked(p)).map((p) => `/api/bottlenecks?page=${p}`)]
+      "/api/articles", "/api/recipients", "/api/schedules", "/api/runs", ...Object.keys(PAGES).filter((p) => !blocked(p)).map((p) => `/api/bottlenecks?page=${p}`)]
       .filter((p) => !(me && me.role === "staff" && staffOff.has(p))).forEach((p) => { if (!p.endsWith("=")) api(p).catch(() => {}); });
     (window.requestIdleCallback || ((f) => setTimeout(f, 400)))(warm);
   }

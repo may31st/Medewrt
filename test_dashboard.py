@@ -1,6 +1,10 @@
 """Dashboard rebuilt 20/11/2026: data joins and the guards on manual runs (no process is started, no email sent)."""
 import json
 import unittest
+from contextlib import nullcontext
+from email import policy
+from email.message import EmailMessage
+from email.parser import BytesParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -11,6 +15,93 @@ import dashboard_server as S
 
 requires_weekly_reports = unittest.skipUnless(D.week_folders(), "Cần báo cáo tuần cục bộ")
 requires_local_items = unittest.skipUnless((D.ROOT / "data" / "items.jsonl").is_file(), "Cần dữ liệu thu thập cục bộ")
+
+
+class ReportEmail(unittest.TestCase):
+    week = "2026-11-16"
+
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.folder = root / self.week
+        self.folder.mkdir()
+        self.enterContext(mock.patch.object(D, "week_folder", return_value=(self.folder, "official")))
+        self.path = self.folder / "BC53.eml"
+        self.write_original()
+
+    def write_original(self, attachment=b"Excel ban dau", html=True):
+        message = EmailMessage()
+        message["Subject"] = "Báo cáo tuần"
+        message.set_content("Nội dung tự động")
+        if html:
+            message.add_alternative("<p>Nội dung tự động</p>", subtype="html")
+        message.add_attachment(attachment, maintype="application", subtype="octet-stream", filename="BC53.xlsx")
+        self.path.write_bytes(message.as_bytes())
+
+    def save(self, subject, body, p=None):
+        return D.save_email(self.week, subject, body, (p or D.email_preview(self.week))["revision"])
+
+    def message(self):
+        import report_email
+        return BytesParser(policy=policy.default).parsebytes(report_email.read(self.folder))
+
+    def test_edits_survive_reload_and_match_both_mime_parts_with_same_attachment(self):
+        original = self.path.read_bytes()
+        body = "Dòng mới\n\n<b>Văn bản</b> https://example.test/tin?a=1&b=2"
+        saved = self.save("Tiêu đề mới", body)
+        self.assertEqual(saved, D.email_preview(self.week))
+        self.assertEqual(saved["body"], body)
+        self.assertEqual(self.path.read_bytes(), original)
+        message = self.message()
+        self.assertEqual(str(message["Subject"]), "Tiêu đề mới")
+        self.assertEqual(message.get_body(("plain",)).get_content().strip(), body)
+        html = message.get_body(("html",)).get_content()
+        self.assertIn("&lt;b&gt;Văn bản&lt;/b&gt;", html)
+        self.assertIn('href="https://example.test/tin?a=1&amp;b=2"', html)
+        self.assertNotIn("Nội dung tự động", html)
+        self.assertEqual(next(message.iter_attachments()).get_payload(decode=True), b"Excel ban dau")
+
+    def test_subject_only_preserves_html_and_edited_body_survives_report_rebuild(self):
+        self.save("Tiêu đề mới", "Nội dung tự động")
+        self.assertEqual(self.message().get_body(("html",)).get_content().strip(), "<p>Nội dung tự động</p>")
+        self.save("Tiêu đề mới", "Nội dung chỉnh sửa")
+        self.write_original(b"Excel moi")
+        message = self.message()
+        self.assertEqual(message.get_body(("plain",)).get_content().strip(), "Nội dung chỉnh sửa")
+        self.assertEqual(next(message.iter_attachments()).get_payload(decode=True), b"Excel moi")
+
+    def test_old_plain_email_stays_plain(self):
+        self.write_original(html=False)
+        self.save("Tiêu đề mới", "Nội dung mới")
+        message = self.message()
+        self.assertIsNone(message.get_body(("html",)))
+        self.assertEqual(message.get_body(("plain",)).get_content().strip(), "Nội dung mới")
+
+    def test_stale_or_invalid_edits_never_overwrite_saved_email(self):
+        old = D.email_preview(self.week)
+        saved = self.save("Tiêu đề mới", "Nội dung mới", old)
+        with self.assertRaisesRegex(ValueError, "thay đổi"):
+            self.save("Tiêu đề khác", "Nội dung khác", old)
+        with self.assertRaisesRegex(ValueError, "Tiêu đề"):
+            self.save("Tiêu đề\nDòng khác", "Nội dung hợp lệ", saved)
+        with self.assertRaisesRegex(ValueError, "Nội dung"):
+            self.save("Tiêu đề hợp lệ", "\n \t", saved)
+        self.assertEqual(D.email_preview(self.week), saved)
+
+    def test_weekly_send_uses_edited_email_with_mock_delivery(self):
+        import weekly_report as report
+        self.save("Tiêu đề gửi", "Nội dung gửi")
+        (self.folder / "manifest.json").write_text("{}", encoding="utf-8")
+        (self.folder / "decisions.json").write_text("[]", encoding="utf-8")
+        with (mock.patch.object(report, "OUT", self.folder.parent),
+              mock.patch("sys.argv", ["weekly_report.py", "send", "--week", self.week]),
+              mock.patch.object(report.telemetry, "configure"),
+              mock.patch.object(report.telemetry, "run", return_value=nullcontext()),
+              mock.patch("report_operations.deliver", return_value={}) as deliver):
+            report.main()
+        self.assertEqual(deliver.call_args.args[0], "weekly-" + self.week)
+        outgoing = BytesParser(policy=policy.default).parsebytes(deliver.call_args.args[1])
+        self.assertEqual(str(outgoing["Subject"]), "Tiêu đề gửi")
+        self.assertEqual(outgoing.get_body(("plain",)).get_content().strip(), "Nội dung gửi")
 
 
 class Data(unittest.TestCase):
@@ -187,25 +278,114 @@ class Trending(unittest.TestCase):
         for r in t["themes"]:
             self.assertEqual(r["count"] > 0, bool(r["top"]))
 
-    @requires_weekly_reports
-    def test_profile_keeps_only_cited_input_stories(self):
-        country = D.country_trends()["countries"][0]["name"]
-        items, _ = D._profile_inputs(country)
-        good = items[0]["id"][:10]
-        answer = {"overview": "x", "gaps": "y", "sections": [{"name": D.PROFILE_SECTIONS[0], "points": [
-            {"text": "có nguồn", "sources": [good, "khongcoid00"]}, {"text": "không nguồn", "sources": ["khongcoid00"]}]}]}
-        fake = mock.MagicMock()
-        fake.return_value.ask.return_value = answer
-        fake.return_value.calls = []
-        with mock.patch("luna.Luna", fake), mock.patch.object(D, "_save_profile") as save:
-            try:
-                D.build_country_profile(country)
-            except Exception:  # noqa: BLE001 - only the saved entry matters here
-                pass
-        entry = save.call_args[0][1]
-        points = entry["sections"][0]["points"]
-        self.assertEqual([p["text"] for p in points], ["có nguồn"])
-        self.assertEqual(points[0]["sources"], [items[0]["id"]])
+class CountryCatalog(unittest.TestCase):
+    country = "Nước thử"
+    policy = D.PROFILE_SECTIONS[1]
+
+    def setUp(self):
+        tmp = self.enterContext(TemporaryDirectory())
+        self.enterContext(mock.patch.object(D, "PROFILE_PATH", Path(tmp) / "profiles.json"))
+        self.stories = [
+            self.story("old-a", "2026-09-07", "Seoul", "Đang áp dụng"),
+            self.story("old-b", "2026-09-07", "Busan", "Đang áp dụng"),
+            self.story("old-product", "2026-09-07", "Hãng A", "Đã công bố", product=True),
+        ]
+        self.enterContext(mock.patch.object(D, "_all_stories", return_value=self.stories))
+        self.enterContext(mock.patch("luna.Luna", side_effect=AssertionError("Hồ sơ phải xử lý cục bộ")))
+
+    def story(self, key, week, scope, state, *, product=False):
+        title = "Máy hút sữa MomPlus" if product else "Chương trình Hỗ trợ Mẹ"
+        name = "Tên sản phẩm" if product else "Tên chương trình"
+        qualifier = "Nhà sản xuất" if product else "Địa phương"
+        specs = f"{name}: {title}\n{qualifier}: {scope}\nTrạng thái: {state}" if scope else ""
+        return dict(id=key, country=self.country, week=week, published=week, score=1, title=title,
+                    summary=f"{title} thuộc {scope}. Nội dung được ghi nhận là {state}.",
+                    themes=["pump"] if product else ["policy"], specifications=specs, scopes=[],
+                    dimension=D.DIMENSIONS[2 if product else 3], rank=1, url=f"https://example.test/{key}")
+
+    def build(self, review=None):
+        return D.build_country_profile(self.country, review=review)["profile"]
+
+    def points(self, profile):
+        return next(sec["points"] for sec in profile["sections"] if sec["name"] == self.policy)
+
+    def test_backfill_groups_old_reports_and_preserves_scope(self):
+        profile = self.build()
+        self.assertEqual({p["context"] for p in self.points(profile)}, {"Địa phương: Seoul", "Địa phương: Busan"})
+        self.assertEqual(set(profile["refs"]), {"old-a", "old-b", "old-product"})
+        self.assertEqual(profile["inputs"], 3)
+        self.assertEqual(profile["cost_usd"], 0)
+        self.assertFalse(profile["stale"])
+
+    def test_new_evidence_updates_one_program_retains_history_and_avoids_repeat_writes(self):
+        initial = self.build()
+        self.stories.extend([
+            self.story("same-a", "2026-09-14", "Seoul", "Đang áp dụng"),
+            self.story("change-a", "2026-09-21", "Seoul", "Đã bãi bỏ"),
+            self.story("new-c", "2026-09-21", "Jeju", "Thí điểm"),
+        ])
+        profile = self.build()
+        by_context = {p["context"]: p for p in self.points(profile)}
+        seoul = by_context["Địa phương: Seoul"]
+        self.assertEqual(seoul["status"], "Đã bãi bỏ")
+        self.assertEqual(seoul["history"][0]["sources"], ["old-a", "same-a"])
+        self.assertEqual(seoul["history"][0]["changed_at"], "2026-09-07")
+        self.assertEqual(seoul["last_seen"], "2026-09-21")
+        self.assertEqual(by_context["Địa phương: Busan"], next(p for p in self.points(initial) if p["context"].endswith("Busan")))
+        self.assertEqual(by_context["Địa phương: Jeju"]["status"], "Thí điểm")
+        with mock.patch.object(D, "_save_profile", wraps=D._save_profile) as save:
+            self.assertEqual(self.build(), profile)
+            save.assert_not_called()
+
+    def test_ambiguous_source_is_queued_and_can_be_added_separately(self):
+        self.build()
+        ambiguous = self.story("unclear", "2026-10-05", "", "Đề xuất")
+        self.stories.append(ambiguous)
+        profile = self.build()
+        candidate = next(row for row in profile["pending"] if row["sources"] == ["unclear"])
+        self.assertEqual(len(self.points(profile)), 2)
+        confirmed = self.build({"id": candidate["id"], "action": "add", "section": self.policy,
+                                "name": "Chương trình Hỗ trợ Mẹ", "context": "Incheon"})
+        self.assertEqual(len(self.points(confirmed)), 3)
+        self.assertFalse(confirmed["pending"])
+        self.assertEqual(self.build(), confirmed)
+
+    def test_proposal_does_not_replace_an_existing_policy(self):
+        initial = self.build()
+        self.stories.append(self.story("proposal", "2026-10-05", "Seoul", "Đề xuất"))
+        profile = self.build()
+        self.assertEqual(self.points(profile), self.points(initial))
+        self.assertEqual(profile["pending"][0]["sources"], ["proposal"])
+
+    def test_reviewed_change_keeps_previous_source_and_adds_new_source(self):
+        initial = self.build()
+        seoul = next(p for p in self.points(initial) if p["context"].endswith("Seoul"))
+        self.stories.append(self.story("unclear", "2026-10-05", "", "Đã sửa đổi"))
+        candidate = self.build()["pending"][0]
+        with self.assertRaisesRegex(ValueError, "mục đã có"):
+            self.build({"id": candidate["id"], "action": "update", "target": "unknown"})
+        profile = self.build({"id": candidate["id"], "action": "update", "target": seoul["id"],
+                              "status": "Đã sửa đổi"})
+        changed = next(p for p in self.points(profile) if p["id"] == seoul["id"])
+        self.assertEqual(changed["history"][0]["sources"], ["old-a"])
+        self.assertEqual(changed["sources"], ["unclear"])
+        self.assertEqual(changed["status"], "Đã sửa đổi")
+        self.assertFalse(profile["pending"])
+        self.assertIn("old-a", profile["refs"])
+
+    def test_duplicate_url_does_not_add_source_or_change_recorded_date(self):
+        initial = self.build()
+        duplicate = self.story("same-url", "2026-10-05", "Seoul", "Đang áp dụng")
+        self.stories.append(dict(duplicate, url=self.stories[0]["url"]))
+        updated = self.build()
+        self.assertEqual(self.points(updated), self.points(initial))
+
+    def test_existing_profile_items_keep_text_and_sources_during_migration(self):
+        prior = {"text": "Hồ sơ ghi nhận chính sách cũ.", "sources": ["old-a"]}
+        D._save_profile(self.country, {"sections": [{"name": self.policy, "points": [prior]}]})
+        profile = self.build()
+        saved = next(p for p in self.points(profile) if p["text"] == prior["text"])
+        self.assertEqual(saved["sources"], prior["sources"])
 
 
 class CollectionTimeline(unittest.TestCase):

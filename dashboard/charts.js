@@ -3,6 +3,67 @@
    for anyone who wants the numbers. Colours come from CSS tokens --s1..--s5 (validated set, light and dark). */
 (function () {
   const NS = "http://www.w3.org/2000/svg";
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const motionDuration = 420;
+  let pageMotion = true;
+  const pendingMotion = new WeakMap();
+  const activeMotion = new Set();
+  const motionObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      motionObserver.unobserve(entry.target);
+      const play = pendingMotion.get(entry.target);
+      pendingMotion.delete(entry.target);
+      if (!reducedMotion.matches && entry.target.isConnected) play?.();
+    }
+  });
+
+  function playWhenVisible(target, play) {
+    if (!target.isConnected || reducedMotion.matches) return;
+    pendingMotion.set(target, play);
+    motionObserver.observe(target);
+  }
+
+  function animate(target, frames, timing) {
+    const effect = target.animate(frames, { duration: motionDuration, ...timing });
+    activeMotion.add(effect);
+    effect.finished.then(() => activeMotion.delete(effect), () => activeMotion.delete(effect));
+  }
+
+  function resetMotion(animatePage = pageMotion) {
+    pageMotion = animatePage;
+    motionObserver.disconnect();
+    for (const effect of activeMotion) effect.cancel();
+    activeMotion.clear();
+  }
+
+  reducedMotion.addEventListener("change", () => {
+    if (reducedMotion.matches) resetMotion();
+  });
+
+  function revealKpis(view) {
+    const stagger = [[0, 7], [48, 5], [87, 4], [119, 3]];
+    view.querySelectorAll(".kpis > .kpi").forEach((card, index) => {
+      const [delay, distance] = stagger[Math.min(index, stagger.length - 1)];
+      playWhenVisible(card, () => animate(card, [
+        { opacity: .78, transform: `translateY(${distance}px)` },
+        { opacity: 1, transform: "translateY(0)" },
+      ], { delay, easing: "cubic-bezier(.23, 1, .32, 1)", fill: "backwards" }));
+    });
+  }
+
+  function revealChart(host, motion = pageMotion) {
+    if (!motion) return;
+    playWhenVisible(host, () => {
+      for (const mark of host.querySelectorAll(".chart-marks, .hbar-fill, .dot-plot-point, .share-bar")) {
+        const box = mark.matches(".chart-marks") ? " view-box" : "";
+        animate(mark, [
+          { clipPath: `inset(0 100% 0 0)${box}` },
+          { clipPath: `inset(0 0 0 0)${box}` },
+        ], { easing: "linear" });
+      }
+    });
+  }
   const fmt = new Intl.NumberFormat("vi-VN");
   const valueLabel = (value, format = fmt.format) => value == null ? "—" : format(value);
   const el = (tag, attrs = {}, parent) => {
@@ -74,7 +135,7 @@
   }
 
   /* Frame: figure with plot area, legend, table toggle, source line. draw(width) returns an svg. */
-  function frame(host, { names, slots, tableHeaders, tableRows, summary, source, height, draw }) {
+  function frame(host, { names, slots, tableHeaders, tableRows, summary, source, height, draw, motion }) {
     host.replaceChildren();
     host.classList.add("chart");
     if (names && names.length > 1) host.append(legend(names, slots));
@@ -83,25 +144,31 @@
     plot.setAttribute("aria-label", summary);
     host.append(plot);
     const foot = h("div", "chart-foot");
-    const toggle = h("button", "linkish", "Xem bảng số liệu");
-    toggle.type = "button";
-    toggle.setAttribute("aria-expanded", "false");
-    const tbl = table(tableHeaders, tableRows);
-    tbl.hidden = true;
-    toggle.addEventListener("click", () => {
-      tbl.hidden = !tbl.hidden;
-      toggle.setAttribute("aria-expanded", String(!tbl.hidden));
-      toggle.textContent = tbl.hidden ? "Xem bảng số liệu" : "Ẩn bảng số liệu";
-    });
     if (source) foot.append(h("span", "source", source));
-    foot.append(toggle);
-    host.append(foot, tbl);
+    if (tableRows) {
+      const toggle = h("button", "linkish", "Xem bảng số liệu");
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", "false");
+      const tbl = table(tableHeaders, tableRows);
+      tbl.hidden = true;
+      toggle.addEventListener("click", () => {
+        tbl.hidden = !tbl.hidden;
+        toggle.setAttribute("aria-expanded", String(!tbl.hidden));
+        toggle.textContent = tbl.hidden ? "Xem bảng số liệu" : "Ẩn bảng số liệu";
+      });
+      foot.append(toggle);
+      host.append(foot, tbl);
+    } else if (source) {
+      host.append(foot);
+    }
     let last = 0;
     const render = () => {
       const width = Math.round(plot.clientWidth);
       if (!width || width === last) return;
+      const firstDraw = last === 0;
       last = width;
       plot.replaceChildren(draw(width, height));
+      if (firstDraw) revealChart(plot, motion);
     };
     new ResizeObserver(render).observe(plot);
     requestAnimationFrame(render);
@@ -118,11 +185,11 @@
   }
 
   /* Line: labels on x, 1-3 series. opts.breaks = indices after which the line breaks (a gap in time). */
-  function line(host, { labels, labelHeader = "Tuần", series, tickLabels, highlight = [], breaks = [], source, summary, format, height = 240, onPick, canPick = () => true, endLabels = false }) {
+  function line(host, { labels, labelHeader = "Tuần", series, tickLabels, highlight = [], breaks = [], source, summary, format, height = 240, onPick, canPick = () => true, endLabels = false, motion }) {
     const names = series.map((s) => s.name);
     const slot = (si) => (series[si].slot != null ? series[si].slot : si);
     frame(host, {
-      names, slots: series.map((_, si) => slot(si)), source, height, summary,
+      names, slots: series.map((_, si) => slot(si)), source, height, summary, motion,
       tableHeaders: [labelHeader, ...names],
       tableRows: labels.map((l, i) => [tickLabels ? tickLabels[i] : l, ...series.map((s) => valueLabel(s.values[i]))]),
       draw(width) {
@@ -149,15 +216,16 @@
           const gx = (x(i) + x(i + 1)) / 2;
           el("line", { x1: gx, x2: gx, y1: top, y2: top + ph, class: "gap" }, svg);
         });
+        const marks = el("g", { class: "chart-marks" }, svg);
         series.forEach((s, si) => {
           let d = "";
           s.values.forEach((v, i) => {
             if (v != null) d += `${s.values[i - 1] == null || breaks.includes(i - 1) ? "M" : "L"}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
           });
-          el("path", { d, class: "series-line", stroke: color(slot(si)) }, svg);
+          el("path", { d, class: "series-line", stroke: color(slot(si)) }, marks);
           s.values.forEach((v, i) => {
             const lonely = (s.values[i - 1] == null || breaks.includes(i - 1)) && (s.values[i + 1] == null || breaks.includes(i));
-            if (v != null && (lonely || highlight.includes(i))) el("circle", { cx: x(i), cy: y(v), r: 4, fill: color(slot(si)), class: "dot" }, svg);
+            if (v != null && (lonely || highlight.includes(i))) el("circle", { cx: x(i), cy: y(v), r: 4, fill: color(slot(si)), class: "dot" }, marks);
           });
         });
         if (endLabels && n) {
@@ -169,7 +237,7 @@
           ends.forEach((e) => {
             const t = el("text", { x: x(n - 1) + 9, y: e.y + 4, class: "end-label" }, svg);
             t.textContent = (format || fmt.format)(e.v);
-            el("circle", { cx: x(n - 1), cy: y(e.v), r: 4, fill: color(slot(e.si)), class: "dot" }, svg);
+            el("circle", { cx: x(n - 1), cy: y(e.v), r: 4, fill: color(slot(e.si)), class: "dot" }, marks);
           });
         }
         const cross = el("line", { y1: top, y2: top + ph, class: "cross", visibility: "hidden" }, svg);
@@ -193,13 +261,13 @@
   }
 
   /* Columns: labels on x; series grouped side by side, or stacked when opts.stacked. */
-  function columns(host, { labels, labelHeader = "", series, stacked = false, source, summary, height = 240, onPick, canPick = () => true, format, highlight = [] }) {
+  function columns(host, { labels, labelHeader = "", series, stacked = false, source, summary, height = 240, onPick, canPick = () => true, format, highlight = [], showTable = true, motion }) {
     const names = series.map((s) => s.name);
     const slot = (si) => (series[si].slot != null ? series[si].slot : si);
     frame(host, {
-      names, slots: series.map((_, si) => slot(si)), source, height, summary,
+      names, slots: series.map((_, si) => slot(si)), source, height, summary, motion,
       tableHeaders: [labelHeader, ...names],
-      tableRows: labels.map((l, i) => [l, ...series.map((s) => valueLabel(s.values[i]))]),
+      tableRows: showTable ? labels.map((l, i) => [l, ...series.map((s) => valueLabel(s.values[i]))]) : null,
       draw(width) {
         const left = 44, right = 8, top = 14, bottom = 34;
         const svg = el("svg", { width, height, viewBox: `0 0 ${width} ${height}` });
@@ -212,9 +280,13 @@
         const gap = Math.min(2, groupW / (2 * series.length));
         const barW = stacked ? groupW : (groupW - gap * (series.length - 1)) / series.length;
         const every = Math.ceil(n / Math.max(2, Math.floor(w / 92)));
+        const marks = el("g", { class: "chart-marks" }, svg);
         labels.forEach((l, i) => {
           const cx = left + slotW * i + slotW / 2;
-          if (highlight.includes(i)) el("rect", { x: left + slotW * i + 2, y: top, width: slotW - 4, height: ph, class: "band", rx: 6 }, svg);
+          if (highlight.includes(i)) {
+            const band = el("rect", { x: left + slotW * i + 2, y: top, width: slotW - 4, height: ph, class: "band", rx: 6 });
+            svg.insertBefore(band, marks);
+          }
           let base = top + ph;
           series.forEach((s, si) => {
             const v = s.values[i] || 0, bh = (v / max) * ph;
@@ -223,7 +295,7 @@
             if (bh > 0) {
               const r = Math.min(4, barW / 2, bh);
               const top4 = !stacked || si === series.length - 1 || series.slice(si + 1).every((t) => !t.values[i]);
-              el("path", { d: roundedTop(bx, by, barW, bh - (stacked && si < series.length - 1 && bh > 2 ? 2 : 0), top4 ? r : 0), fill: color(slot(si)), class: "bar" }, svg);
+              el("path", { d: roundedTop(bx, by, barW, bh - (stacked && si < series.length - 1 && bh > 2 ? 2 : 0), top4 ? r : 0), fill: color(slot(si)), class: "bar" }, marks);
             }
             if (stacked) base -= bh;
           });
@@ -284,6 +356,7 @@
       li.append(body); list.append(li);
     });
     host.append(list);
+    revealChart(list);
     const foot = h("div", "chart-foot");
     if (source) foot.append(h("span", "source", source));
     host.append(foot);
@@ -297,6 +370,7 @@
     const size = 168, r = 70, stroke = 24, c = 2 * Math.PI * r;
     const svg = el("svg", { width: size, height: size, viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": summary });
     el("circle", { cx: size / 2, cy: size / 2, r, class: "donut-track", "stroke-width": stroke, fill: "none" }, svg);
+    const marks = el("g", { class: "chart-marks" }, svg);
     let offset = 0;
     items.forEach((d, i) => {
       if (!d.value) return;
@@ -306,7 +380,7 @@
         cx: size / 2, cy: size / 2, r, fill: "none", stroke: color(i), "stroke-width": stroke,
         "stroke-dasharray": `${Math.max(0, len - gap)} ${c}`, "stroke-dashoffset": -offset,
         transform: `rotate(-90 ${size / 2} ${size / 2})`, class: "donut-seg" + (onPick ? " pick" : ""),
-      }, svg);
+      }, marks);
       seg.addEventListener("pointermove", (e) => showTip(e, d.name, [{ name: "Số tin", value: fmt.format(d.value) }, { name: "Tỷ trọng", value: pct(d.value, total) }]));
       seg.addEventListener("pointerleave", hideTip);
       if (onPick) seg.addEventListener("click", () => onPick(d));
@@ -329,6 +403,7 @@
     });
     wrap.append(keys);
     host.append(wrap);
+    revealChart(svg);
     const foot = h("div", "chart-foot");
     if (source) foot.append(h("span", "source", source));
     host.append(foot);
@@ -370,6 +445,7 @@
     foot.append(h("span", null, `${fmt.format(total)} tin`));
     if (source) foot.append(h("span", "source", source));
     host.append(list, axis, foot);
+    revealChart(list);
   }
 
   /* Shares: several breakdowns of the same total as 100% bars stacked in one card.
@@ -413,10 +489,11 @@
       wrap.append(sec);
     });
     host.append(wrap);
+    revealChart(wrap);
     const foot = h("div", "chart-foot");
     if (source) foot.append(h("span", "source", source));
     host.append(foot);
   }
 
-  window.Charts = { line, columns, bars, donut, dotPlot, shares, hideTip };
+  window.Charts = { line, columns, bars, donut, dotPlot, shares, hideTip, resetMotion, revealKpis };
 })();
