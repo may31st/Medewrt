@@ -391,9 +391,20 @@ def run_export(bot, row):
     if o.get("export"):
         from openpyxl import load_workbook
         book = load_workbook(C.export_path(o["export"]["file"]), read_only=True)
-        titles = [r for r in book["Tin"].iter_rows(min_row=2, values_only=True)]
-        by_key = {(s["week"], int(s["rank"])): s["id"] for s in stories}
-        got = {by_key.get((r[0], int(r[1]))) for r in titles}
+        try:
+            rows = book["Tin"].values
+            header = next(rows)
+            week_col, rank_col = header.index("Tuần"), header.index("Hạng")
+            by_key = {(s["week"], int(s["rank"])): s["id"] for s in stories}
+            for values in rows:
+                week = values[week_col]
+                if week is None:
+                    break
+                if isinstance(week, datetime):
+                    week = week.date().isoformat()
+                got.add(by_key.get((week, int(values[rank_col]))))
+        finally:
+            book.close()
     return dict(id=row["id"], ok=o.get("intent") == "export" and got == expect, intent=o.get("intent"), expected=len(expect),
                 got=len(got), missing=len(expect - got), extra=len(got - expect), interpreted=o.get("interpreted"))
 

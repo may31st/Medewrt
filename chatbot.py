@@ -47,6 +47,7 @@ EXCERPT_CHARS = 3500         # giống baseline.evidence_for: đúng phần mô 
 MEMBER_EXCERPTS = 3          # số bài cùng sự kiện đưa thêm vào khi hỏi về một tin
 SEARCH_K, BRIEF_K = 10, 25   # số tin đưa cho Luna
 EXPORT_CAP = 500
+EXPORT_LAYOUT = 7
 MAX_MESSAGE = 600
 DAILY_CAP = 400              # số câu hỏi mỗi ngày (trần chi phí; Day 25: per-app budget)
 VARIANTS = {
@@ -766,9 +767,11 @@ class Chatbot:
             hit = db.execute("select v from cache where k=?", (key,)).fetchone() if self.use_cache else None
             if hit:
                 out = json.loads(hit["v"])
-                out.update(cached=True, elapsed_ms=round((time.monotonic() - started) * 1000), cost_usd=0)
-                self._log(message, out)
-                return out
+                export = out.get("export")
+                if not export or export.get("layout") == EXPORT_LAYOUT:
+                    out.update(cached=True, elapsed_ms=round((time.monotonic() - started) * 1000), cost_usd=0)
+                    self._log(message, out)
+                    return out
             if self._today_count() >= DAILY_CAP:
                 raise ChatError("Đã chạm trần số câu hỏi hôm nay. Thử lại ngày mai.")
             out = self._answer(db, message, item_id, state or {}, history)
@@ -1024,54 +1027,129 @@ def stats(matched, stories, start, end, intent):
 
 
 def export_xlsx(rows, interpreted, cov, message):
-    """File Excel 3 sheet: Tổng quan, Tin, Nguồn. Chỉ gồm tin đã vào báo cáo MediReport."""
-    from openpyxl import Workbook
-    from openpyxl.styles import Font
+    from io import BytesIO
+
+    from baseline_report import save_atomic
+
     EXPORTS.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    name = f"BC53-tong-hop-{stamp}-{hashlib.sha256(message.encode()).hexdigest()[:6]}.xlsx"
+    created_at = datetime.now(timezone(timedelta(hours=7))).replace(tzinfo=None)
+    name = f"MediReport-tong-hop-{created_at:%Y%m%d-%H%M%S}-{hashlib.sha256(message.encode()).hexdigest()[:6]}.xlsx"
+    payload = BytesIO()
+    build_export_workbook(rows, interpreted, cov, message, created_at).save(payload)
+    save_atomic(EXPORTS / name, payload.getvalue())
+    return dict(file=name, rows=len(rows), layout=EXPORT_LAYOUT)
+
+
+def build_export_workbook(rows, interpreted, cov, message, created_at):
+    """Định dạng Excel của Kite theo báo cáo tuần, giữ nguồn ngay cạnh tin."""
+    from textwrap import wrap
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    from baseline_report import append_text
+    from weekly_report import BAND, NAVY, _print_setup, _style_header, scope_cell, write_list_sheet
+
     wb = Workbook()
-    ws = wb.active
-    ws.title = "Tổng quan"
-    for row in [("Yêu cầu", message), ("Thời gian", interpreted["period"]),
-                ("Quốc gia", ", ".join(interpreted["countries"]) or "Tất cả"), ("Phạm vi", ", ".join(interpreted["scopes"]) or "Tất cả"),
-                ("Chiều thông tin", ", ".join(interpreted["dimensions"]) or "Tất cả"),
-                ("Chủ đề", ", ".join(interpreted["themes"]) or "—"), ("Từ khóa", ", ".join(interpreted["keywords"]) or "—"),
-                ("Độ phủ dữ liệu", cov["note"]), ("Ghi chú", "Chỉ gồm tin đã vào báo cáo MediReport; tóm tắt do AI viết từ nguồn, cần đối chiếu link gốc trước khi dùng."),
-                ("Tạo lúc", datetime.now().strftime("%d/%m/%Y %H:%M"))]:
-        ws.append(row)
-    for c in ws["A"]:
-        c.font = Font(bold=True)
-    ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 20, 110
+    wb.properties.subject = interpreted.get("query") or _export_topic(message)
+    overview = wb.active
+    overview.title = "Tổng quan"
+    overview.sheet_view.showGridLines = False
+    overview.column_dimensions["A"].width, overview.column_dimensions["B"].width = 24, 82
+    append_text(overview, ["TỔNG QUAN KẾT QUẢ KITE"])
+    overview.merge_cells("A1:B1")
+    overview["A1"].font = Font(name="Calibri", size=14, bold=True, color=NAVY)
+    overview["A1"].alignment = Alignment(vertical="center")
+    overview.row_dimensions[1].height = 30
+    overview.append(["Thông tin", "Chi tiết"])
+    _style_header(overview[2])
+    overview.row_dimensions[2].height = 24
+    band = PatternFill("solid", fgColor=BAND)
+    note = "Tóm tắt do AI tổng hợp từ các tin đã vào báo cáo MediReport. Đối chiếu bài gốc trước khi sử dụng."
+    if any(len(row.get("links") or []) > 1 for row in rows):
+        note += " Bấm vào ô có nhiều link để tới danh sách mở từng link."
+    values = [
+        ("Yêu cầu", message), ("Số tin trong file", len(rows)), ("Thời gian", interpreted["period"]),
+        ("Quốc gia", ", ".join(interpreted["countries"]) or "Tất cả"),
+        ("Phạm vi", ", ".join(interpreted["scopes"]) or "Tất cả"),
+        ("Chiều thông tin", ", ".join(interpreted["dimensions"]) or "Tất cả"),
+        ("Chủ đề", ", ".join(interpreted["themes"]) or "—"),
+        ("Từ khóa", ", ".join(interpreted["keywords"]) or "—"),
+        ("Độ phủ dữ liệu", cov["note"]),
+        ("Tạo lúc", created_at),
+        ("Ghi chú", note),
+    ]
+    for label, value in values:
+        append_text(overview, [label, value])
+        index = overview.max_row
+        for cell in overview[index]:
+            cell.font = Font(name="Calibri", size=11, bold=cell.column == 1)
+            cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            if index % 2:
+                cell.fill = band
+        if isinstance(value, datetime):
+            overview.cell(index, 2).number_format = "dd/mm/yyyy hh:mm"
+        overview.row_dimensions[index].height = max(22, 15 * len(wrap(str(value), width=74)) + 6)
+    _print_setup(overview, "MediReport · Tổng quan kết quả Kite", landscape=False)
+
+    columns = [
+        ("Hạng", "rank", 8, "int"), ("Tiêu đề", "title", 36, "wrap"),
+        ("Chiều thông tin", "dimension", 23, "center"), ("Quốc gia", "country", 16, "center"),
+        ("Phạm vi", "scopes", 21, "center"), ("Tóm tắt tiếng Việt", "summary", 58, "wrap"),
+        ("Ngày đăng", "published", 18, "date"), ("Tuần", "week", 13, "date"),
+        ("Link gốc", "url", 16, "link"), ("Cần kiểm tra", "check", 39, "wrap"),
+        ("Link cùng nội dung", "links", 20, "related"),
+    ]
+    display_rows = []
+    for row in rows:
+        scopes = row.get("scopes") or []
+        display = dict(row, scopes=scope_cell([key for key, label in SCOPE_VI.items() if label in scopes]),
+                       check="\n".join(row.get("check") or []))
+        display_rows.append(display)
+
     sheet = wb.create_sheet("Tin")
-    head = ("Tuần", "Hạng", "Tiêu đề", "Tóm tắt tiếng Việt", "Chiều thông tin", "Phạm vi", "Quốc gia", "Ngày đăng", "Link gốc",
-            "Link cùng nội dung", "Cần kiểm tra")
-    sheet.append(head)
-    for s in rows:
-        sheet.append((s["week"], s["rank"], s["title"], s.get("summary"), s.get("dimension"), ", ".join(s.get("scopes") or []),
-                      s.get("country"), s.get("published") or MISSING, s.get("url"), "\n".join(s.get("links") or []),
-                      "\n".join(s.get("check") or [])))
-    for c in sheet[1]:
-        c.font = Font(bold=True)
-    for col, width in zip("ABCDEFGHIJK", (11, 6, 45, 80, 20, 22, 14, 12, 40, 40, 30)):
-        sheet.column_dimensions[col].width = width
-    src = wb.create_sheet("Nguồn")
-    src.append(("Tiêu đề", "Link"))
-    for s in rows:
-        for u in [s.get("url"), *(s.get("links") or [])]:
-            if u:
-                src.append((s["title"], u))
-    wb.save(EXPORTS / name)
-    return dict(file=name, rows=len(rows))
+    write_list_sheet(sheet, display_rows, interpreted["period"], columns=columns,
+                     filter_columns=("dimension", "country", "scopes"))
+    sheet.sheet_view.showGridLines = False
+    wb.active = sheet
+    return wb
+
+
 
 
 def export_path(name):
-    if not re.fullmatch(r"BC53-tong-hop-\d{8}-\d{6}-[0-9a-f]{6}\.xlsx", name or ""):
+    if not re.fullmatch(r"(?:BC53|MediReport)-tong-hop-\d{8}-\d{6}-[0-9a-f]{6}\.xlsx", name or ""):
         raise FileNotFoundError(name)
     path = EXPORTS / name
     if not path.exists():
         raise FileNotFoundError(name)
     return path
+
+
+def _export_topic(message):
+    return re.sub(r"^\s*(?:xuất|tải|tạo)\s+(?:(?:file|tệp)\s+)?excel\b[\s:,-]*"
+                  r"(?:(?:các\s+)?tin\b\s*(?:về\b\s*)?)?", "", message, flags=re.IGNORECASE).strip()
+
+
+def export_download_name(storage_name, payload):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    with BytesIO(payload) as stream:
+        book = load_workbook(stream, read_only=True, data_only=True)
+        try:
+            topic = book.properties.subject
+            if not topic and "Tổng quan" in book:
+                request = next((value for label, value in book["Tổng quan"].iter_rows(
+                    max_col=2, values_only=True) if label == "Yêu cầu"), "")
+                topic = _export_topic(str(request or ""))
+        finally:
+            book.close()
+    topic = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', " ", topic or "")
+    topic = " ".join(topic.split())[:100].rstrip(" .") or "Tổng hợp"
+    day = storage_name.split("-")[3]
+    return f"MediReport_{topic}_{day[:4]}-{day[4:6]}-{day[6:]}.xlsx"
 
 
 if __name__ == "__main__":

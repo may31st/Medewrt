@@ -4,7 +4,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -195,13 +195,71 @@ class Bot(unittest.TestCase):
         luna = FakeLuna(chat_route=route(intent="export", countries=["KR"]))
         o = self.bot(luna).ask("Xuất Excel tin Hàn Quốc")
         self.assertEqual(o["export"]["rows"], 1)
+        self.assertRegex(o["export"]["file"], r"^MediReport-tong-hop-\d{8}-\d{6}-[0-9a-f]{6}\.xlsx$")
+        from io import BytesIO
+        path = C.export_path(o["export"]["file"])
+        suffix = path.name.split("-")[3]
+        requested_on = datetime.strptime(suffix, "%Y%m%d").date()
+        self.assertEqual(C.export_download_name(path.name, path.read_bytes()),
+                         f"MediReport_Hàn Quốc_{requested_on}.xlsx")
         from openpyxl import load_workbook
         book = load_workbook(C.export_path(o["export"]["file"]))
-        self.assertEqual(book.sheetnames, ["Tổng quan", "Tin", "Nguồn"])
-        self.assertEqual(book["Tin"].max_row, 2)
+        self.assertEqual(book.sheetnames, ["Tổng quan", "Tin"])
+        news = book["Tin"]
+        self.assertEqual(news.max_row, 2)
+        self.assertEqual(news.freeze_panes, "C2")
+        headers = [c.value for c in news[1]]
+        table, = news.tables.values()
+        self.assertEqual(table.ref, news.dimensions)
+        hidden = {c.colId for c in table.autoFilter.filterColumn if c.hiddenButton}
+        self.assertEqual({h for i, h in enumerate(headers) if i not in hidden},
+                         {"Chiều thông tin", "Quốc gia", "Phạm vi"})
+        cells = dict(zip(headers, news[2]))
+        self.assertEqual(cells["Quốc gia"].value, "Hàn Quốc")
+        self.assertEqual(cells["Ngày đăng"].value, datetime(2026, 11, 16))
+        self.assertEqual(cells["Ngày đăng"].number_format, "dd/mm/yyyy")
+        self.assertEqual(cells["Link gốc"].value, "Mở link")
+        self.assertEqual(cells["Link gốc"].hyperlink.target, STORIES[0]["url"])
         for bad in ("../.env", "BC53.xlsx", "BC53-tong-hop-20261126-000000-zzzzzz.xlsx"):
             with self.assertRaises(FileNotFoundError):
                 C.export_path(bad)
+
+    def test_export_preserves_related_links_and_wraps_long_text(self):
+        from openpyxl import load_workbook
+
+        first = "https://example.org/" + "a" * 500
+        second = "https://example.org/related"
+        row = dict(STORIES[0], scopes=["Chăm sóc sau sinh", "Ở cữ"],
+                   links=[first, second], check=["Cần đối chiếu nguồn. " * 24],
+                   title="=Tiêu đề lưu dưới dạng văn bản", published="")
+        single = dict(STORIES[1], links=[second])
+        filters = dict(period="4 tuần gần nhất", countries=[], scopes=[], dimensions=[], themes=[], keywords=[])
+        export = C.export_xlsx([row, single, STORIES[2]], filters, {"note": "3 tin khớp."}, "Xuất Excel")
+        news = load_workbook(C.export_path(export["file"]))["Tin"]
+        cells = {header.value: cell for header, cell in zip(news[1], news[2])}
+        self.assertEqual(cells["Phạm vi"].value, "Cả hai")
+        self.assertEqual(cells["Ngày đăng"].value, C.MISSING)
+        self.assertEqual(cells["Tiêu đề"].value, row["title"])
+        self.assertEqual(cells["Tiêu đề"].data_type, "s")
+        self.assertEqual([h for h in cells if h.startswith("Link cùng nội dung")], ["Link cùng nội dung"])
+        related = cells["Link cùng nội dung"]
+        self.assertEqual(related.value, "• Mở link 2\n• Mở link 3")
+        self.assertTrue(related.alignment.wrap_text)
+        _, location = related.hyperlink.location.split("!")
+        group_row = news[location].row
+        self.assertEqual(news.cell(group_row, 1).value, row["title"])
+        self.assertEqual(news[location].hyperlink.location, "'Tin'!C2")
+        self.assertEqual(
+            [(news[f"B{group_row + i}"].value, news[f"B{group_row + i}"].hyperlink.target) for i in (1, 2)],
+            [("Mở link 2", first), ("Mở link 3", second)],
+        )
+        self.assertEqual(news.cell(3, related.column).value, "Mở link 2")
+        self.assertEqual(news.cell(3, related.column).hyperlink.target, second)
+        self.assertIsNone(news.cell(4, related.column).hyperlink)
+        table, = news.tables.values()
+        self.assertEqual(table.ref, "A1:K4")
+        self.assertEqual(cells["Cần kiểm tra"].value, row["check"][0])
+        self.assertTrue(cells["Cần kiểm tra"].alignment.wrap_text)
 
     def test_message_guards(self):
         with self.assertRaises(C.ChatError):
