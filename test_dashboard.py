@@ -1,7 +1,8 @@
 """Dashboard rebuilt 20/11/2026: data joins and the guards on manual runs (no process is started, no email sent)."""
 import json
+import sqlite3
 import unittest
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
@@ -15,6 +16,74 @@ import dashboard_server as S
 
 requires_weekly_reports = unittest.skipUnless(D.week_folders(), "Cần báo cáo tuần cục bộ")
 requires_local_items = unittest.skipUnless((D.ROOT / "data" / "items.jsonl").is_file(), "Cần dữ liệu thu thập cục bộ")
+
+
+class RunHistory(unittest.TestCase):
+    def test_latest_week_shows_full_collection_and_can_select_retry_or_older_week(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(mock.patch.object(D, "ROOT", root))
+        self.enterContext(mock.patch.object(D, "_cache", {}))
+        self.enterContext(mock.patch.object(D, "weeks", return_value=[]))
+        logs = root / "data" / "logs"
+        logs.mkdir(parents=True)
+        (root / "sources.json").write_text("{}", encoding="utf-8")
+        (logs / "weekly-2026-11-25.log").write_text(
+            "START window=2026-11-16..2026-11-22 2026-11-25T10:00:00+07:00\n"
+            "COLLECT exit=0\nDONE export_exit=0 2026-11-25T10:20:00+07:00\n", encoding="utf-8")
+        (logs / "collection-recovery-2026-11-30.log").write_text(
+            "START window=2026-11-23..2026-11-29 2026-11-30T07:15:00+07:00\n"
+            'MEASURE {"key":"collect","week":"2026-11-23","started":"2026-11-30T07:16:00+07:00",'
+            '"finished":"2026-11-30T07:25:00+07:00","ms":540000,"exit":1}\n'
+            "DONE exit=1 2026-11-30T07:33:00+07:00\n", encoding="utf-8")
+        retry_start = "2026-11-30T10:05:00+07:00"
+        (logs / "collection-retry-13-2026-11-30.log").write_text(
+            f"START scope=routes window=2026-11-23..2026-11-29 {retry_start}\n"
+            "DONE exit=1 2026-11-30T10:06:00+07:00\n", encoding="utf-8")
+        with closing(sqlite3.connect(root / "data" / "collection.sqlite3")) as db, db:
+            db.execute("CREATE TABLE runs(source_id, status, found, added, duration_ms, detail, observed_at)")
+            db.executemany("INSERT INTO runs VALUES ('RSS-test','ok',?, ?, 1000, '',?)",
+                           [(10, 8, "2026-11-25T03:05:00+00:00"),
+                            (20, 15, "2026-11-30T00:20:00+00:00"),
+                            (99, 99, "2026-11-30T00:26:00+00:00"),
+                            (3, 2, "2026-11-30T03:05:45+00:00")])
+
+        latest = D.run_history_view()
+        self.assertEqual(latest["weeks"], ["2026-11-23", "2026-11-16"])
+        self.assertEqual(latest["week"], "2026-11-23")
+        self.assertEqual(latest["profile"]["run"]["added"], 15)
+        self.assertEqual(latest["profile"]["run"]["collection_minutes"], 9)
+        self.assertEqual(latest["profile"]["run"]["steps"]["collect"], 1)
+        self.assertEqual(D.run_history_view("2026-11-23", retry_start)["profile"]["run"]["added"], 2)
+        self.assertEqual(D.run_history_view("2026-11-16")["profile"]["run"]["added"], 8)
+        self.assertEqual(D.collection_profile(report_week="2026-11-23")["run"]["added"], 15)
+        self.assertIsNone(D.run_history_view(all_weeks=True)["week"])
+
+    def test_model_cost_follows_report_period_even_when_built_later(self):
+        costs = [dict(monday="2026-11-23", built_at="2026-11-30T02:57:51+00:00", jev=0.192797, luna=0.456148)]
+        with mock.patch.object(D, "run_history", return_value=dict(runs=[], costs=costs)), \
+             mock.patch.object(D, "weeks", return_value=[dict(monday="2026-11-23")]):
+            view = D.run_history_view()
+        self.assertEqual(view["week"], "2026-11-23")
+        self.assertEqual(view["costs"], costs)
+
+    def test_pipeline_uses_selected_build_and_snapshot_measurement(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        snapshot = root / "items.jsonl"
+        snapshot.touch()
+        snapshot.with_suffix(".manifest.json").write_text('{"snapshot_at":"2026-11-30T00:31:00+00:00"}', encoding="utf-8")
+        cut = dict(key="snapshot", started="2026-11-30T00:30:00+00:00", finished="2026-11-30T00:32:00+00:00",
+                   ms=120000, exit=0)
+        first = dict(key="send", started="2026-11-30T03:00:00+00:00", finished="2026-11-30T03:00:05+00:00",
+                     ms=5000, exit=0, sent=5)
+        resend = dict(first, started="2026-11-30T04:00:00+00:00", finished="2026-11-30T04:00:10+00:00", ms=10000)
+        with mock.patch.object(D, "ROOT", root), mock.patch.object(D, "run_history", return_value=dict(runs=[
+            dict(report_week="2026-11-16", measurements=dict(snapshot=dict(cut, ms=1000))),
+            dict(report_week="2026-11-23", measurements=dict(send=resend)),
+            dict(report_week="2026-11-23", measurements=dict(snapshot=cut, send=first)),
+        ])), mock.patch("delivery.delivery_history", return_value=["2026-11-30T03:00:01+00:00"]):
+            timing = D._pipeline_timing("2026-11-23", dict(stage_ms=dict(screen=2000, export=300)), None, snapshot)
+        self.assertEqual(timing["stages"], {"snapshot": "2 phút 00 giây", "screen": "2 giây",
+                                            "deliver": "Xuất 300 ms · Gửi 5 giây"})
 
 
 class ReportEmail(unittest.TestCase):

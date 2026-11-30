@@ -82,7 +82,7 @@
      any write (POST) clears the cache. Jobs are never cached. */
   const cache = new Map();
   const TTL = { "/api/jobs": 0, "/api/email": 0, "/api/schedules": 30000, "/api/chat-history": 0, "/api/subscriptions": 0, "/api/blocklist": 0,
-    "/api/subscriptions/runs": 0, "/api/subscriptions/notifications": 15000, "/api/pipeline": 0 };
+    "/api/subscriptions/runs": 0, "/api/subscriptions/notifications": 15000, "/api/pipeline": 0, "/api/runs": 0 };
   async function fetchJson(path, options) {
     const res = await fetch(path, options);
     let body = null;
@@ -279,17 +279,18 @@
 
   /* ---------- period control (shared by Overview and Report) ---------- */
   function periodControl(current, info, onChange, showRebuilt = true) {
-    const mode = !current || current === "latest" ? "latest" : current.split(":")[0];
+    const latestWeek = info.latest || info.weeks[0]?.monday;
+    const selected = !current || current === "latest" ? `week:${latestWeek || ""}` : current;
+    const mode = selected.split(":")[0];
     const wrap = h("div", { class: "head-tools" });
     const seg = h("div", { class: "segmented", role: "group", "aria-label": "Kỳ dữ liệu" });
-    const options = [["latest", "Tuần mới nhất"], ["week", "Theo tuần"], ["month", "Theo tháng"], ["all", "Toàn bộ"]];
+    const options = [["week", "Theo tuần"], ["month", "Theo tháng"], ["all", "Toàn bộ"]];
     for (const [key, label] of options) {
       seg.append(h("button", {
         type: "button", "aria-pressed": String(mode === key),
         onclick: () => {
-          if (key === "latest") onChange("latest");
-          else if (key === "all") onChange("all");
-          else if (key === "week") onChange(`week:${info.latest || info.weeks[0].monday}`);
+          if (key === "all") onChange("all");
+          else if (key === "week") onChange("latest");
           else onChange(`month:${info.months[0]}`);
         },
       }, label));
@@ -297,7 +298,7 @@
     wrap.append(seg);
     if (mode === "week") {
       const sel = h("select", { "aria-label": "Chọn tuần", onchange: (e) => onChange(`week:${e.target.value}`) },
-        info.weeks.map((w) => h("option", { value: w.monday, selected: current === `week:${w.monday}` },
+        info.weeks.map((w) => h("option", { value: w.monday, selected: selected === `week:${w.monday}` },
           `${vnDate(w.monday)} – ${vnDate(w.sunday)}${showRebuilt && w.kind === "rebuilt" ? " · dựng lại" : ""}`)));
       wrap.append(sel);
     }
@@ -316,6 +317,9 @@
       : h("span", { class: "chip warn", title: "Dựng lại từ dữ liệu thu thập bổ sung, không phải lượt chạy tuần thật" }, "Dựng lại từ dữ liệu lịch sử");
   }
   function periodToReport(period, filter) { return Object.assign({ period: period || "latest" }, filter || {}); }
+  const reportScopeLabels = {
+    "Chỉ ở cữ": "Ở cữ", "Chỉ chăm sóc sau sinh": "Chăm sóc sau sinh", "Cả hai": "Cả hai", "Chưa rõ": "Chưa rõ",
+  };
 
   /* ---------- evidence popover ---------- */
   let openPop = null;
@@ -451,7 +455,8 @@
       summary: "Tỷ trọng tin theo chiều thông tin và theo phạm vi",
       groups: [
         { label: "Chiều thông tin", items: o.dimensions, onPick: pick("dimension") },
-        { label: "Phạm vi", items: o.scopes, onPick: (d) => go("report", periodToReport(period, { scope_kind: d.name })) },
+        { label: "Phạm vi", items: o.scopes.map((d) => ({ ...d, scopeKind: d.name, name: reportScopeLabels[d.name] || d.name })),
+          onPick: (d) => go("report", periodToReport(period, { scope_kind: d.scopeKind })) },
       ],
     }));
     const ctry = chartCard("Quốc gia nhiều tin nhất", o.unknown_country ? `${num(o.unknown_country)} tin chưa rõ quốc gia không nằm trong biểu đồ.` : "Top 10 quốc gia.", (box) =>
@@ -589,7 +594,8 @@
     }).filter(([, value]) => value).map(([key, value]) => [key, [value]])) };
     const watch = query.size ? h("button", { type: "button", class: "button", onclick: () =>
       go("subscriptions", { new: "1", seed: JSON.stringify(seed), week: single?.meta.monday }) }, "Tạo lịch từ bộ lọc này") : null;
-    const tab = single ? params.tab || "list" : "list";
+    const isAdmin = me.role === "admin";
+    const tab = single && (params.tab !== "scope-review" || isAdmin) ? params.tab || "list" : "list";
     const setParams = (patch) => go("report", Object.assign({}, params, patch));
     const label = single ? `Tuần ${vnDate(single.meta.monday)} – ${vnDate(single.meta.sunday)}` : `${bundles.length} tuần · ${period === "all" ? "toàn bộ" : "tháng " + period.slice(6)}`;
     const kinds = [...new Set(bundles.map((b) => b.meta.kind))];
@@ -601,12 +607,58 @@
       single ? h("dl", { class: "facts report-facts" }, [
         ["Tin trong báo cáo", num(single.meta.in_file)], ["Tin đã sàng lọc", num(single.meta.stories)], ["Bài thu được", num(single.meta.collected)],
       ].map(([k, v]) => h("div", null, h("dt", { text: k }), h("dd", { text: v })))) : null,
-      single ? h("div", { class: "tabs", role: "tablist" }, [["list", "Danh sách tin"], ["funnel", "Phễu sàng lọc"], ["compare", "So sánh xếp hạng"], ["email", "Email"]].map(([k, l]) =>
+      single ? h("div", { class: "tabs", role: "tablist" }, [["list", "Danh sách tin"], ["funnel", "Phễu sàng lọc"], ["compare", "So sánh xếp hạng"], ["email", "Email"], ...(isAdmin ? [["scope-review", "Rà phạm vi"]] : [])].map(([k, l]) =>
         h("button", { role: "tab", type: "button", "aria-selected": String(tab === k), onclick: () => setParams({ tab: k === "list" ? null : k }) }, l))) : null);
     if (tab === "funnel") { const f = funnel(single); evidence(f[0]); return [head, f]; }
     if (tab === "compare") return [head, compare(single)];
     if (tab === "email") return [head, await emailView(single)];
+    if (tab === "scope-review") return [head, await scopeReview(single.meta.monday)];
     return [head, evidence(storyList(stories, filtered, params, setParams, !single))];
+  }
+
+  async function scopeReview(week) {
+    const panel = sheet();
+    const labels = { exclude: "Đề xuất loại", keep: "Đề xuất giữ", pending: "Cần rà thêm" };
+    const statuses = { exclude: "Đã duyệt loại", keep: "Đã duyệt giữ", pending: "Cần rà thêm" };
+    const url = "/api/scope-review";
+    async function render(message = "") {
+      const { items } = await api(url + "?week=" + encodeURIComponent(week));
+      const feedback = h("p", { role: "status", text: message });
+      const entries = items.map((item) => ({
+        item,
+        select: h("input", { type: "checkbox", "aria-label": `Chọn tin ${item.rank}` }),
+      }));
+      const selectAll = h("button", { class: "button", type: "button", onclick: () => {
+        for (const entry of entries) entry.select.checked = entry.item.proposal === "exclude" && !entry.item.decision;
+      } }, "Chọn đề xuất loại chưa duyệt");
+      const actions = [["keep", "Duyệt giữ"], ["exclude", "Duyệt loại"], ["pending", "Để rà thêm"]].map(([decision, label]) =>
+        h("button", { class: "button", type: "button", onclick: async () => {
+          const ids = entries.filter((entry) => entry.select.checked).map((entry) => entry.item.id);
+          if (!ids.length) { feedback.textContent = "Hãy chọn ít nhất một tin."; return; }
+          if (decision === "exclude" && !await confirmBox("Duyệt loại các tin đã chọn?",
+            [h("p", { text: `Lưu quyết định rà soát cho ${ids.length} tin.` })], "Duyệt loại")) return;
+          actions.forEach((button) => { button.disabled = true; });
+          try {
+            const result = await post(url, { week, ids, decision });
+            await render(`Đã lưu quyết định cho ${result.saved} tin.`);
+          } catch (error) {
+            feedback.textContent = error.message;
+            actions.forEach((button) => { button.disabled = false; });
+          }
+        } }, label));
+      panel.replaceChildren(h("h2", { text: "Rà phạm vi" }), feedback,
+        items.length ? h("p", { class: "muted", text: `${items.filter((item) => !item.decision).length} tin chờ duyệt · Quyết định lưu riêng cho kỳ này.` }) :
+          h("p", { text: "Kỳ này chưa có danh sách rà phạm vi." }),
+        items.length ? h("div", { class: "filters" }, selectAll, actions) : null,
+        entries.map(({ item, select }) => h("section", { class: "sheet" },
+          h("label", null, select, h("strong", { text: ` ${item.rank}. ${item.title}` })),
+          h("p", { text: [labels[item.proposal], statuses[item.decision], item.reason].filter(Boolean).join(" · ") }),
+          item.excerpt ? h("details", null, h("summary", { text: "Đoạn nguồn" }), h("p", { text: item.excerpt })) :
+            h("p", { class: "muted", text: "Chưa có đoạn nguồn dùng để rà." }),
+          item.url ? h("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", text: "Mở nguồn gốc" }) : null)));
+    }
+    await render();
+    return panel;
   }
 
   function storyList(stories, filtered, params, setParams, multi) {
@@ -622,15 +674,23 @@
     const searchBox = h("form", { class: "search", onsubmit: (e) => { e.preventDefault(); setParams({ q: e.target.q.value || null, page: null }); } },
       icon("search"), h("input", { name: "q", type: "search", value: params.q || "", placeholder: "Tìm trong tiêu đề, tóm tắt, link…", "aria-label": "Tìm tin trong báo cáo" }));
     const active = ["dimension", "country", "scope", "scope_kind", "group", "q", "flag", "theme", "follow"].some((k) => params[k]);
+    const scopeOptions = Object.entries(reportScopeLabels);
+    if (params.scope && !params.scope_kind && !reportScopeLabels[params.scope]) {
+      scopeOptions.unshift([params.scope, `Có phạm vi ${params.scope}`]);
+    }
+    const scopePicker = h("select", { "aria-label": "Phạm vi", onchange: (e) =>
+      setParams({ scope_kind: e.target.value || null, scope: null, page: null }) },
+    h("option", { value: "" }, "Phạm vi"),
+    scopeOptions.map(([value, text]) => h("option", { value, selected: (params.scope_kind || params.scope) === value }, text)));
     return sheet(
       h("div", { class: "filters" }, searchBox,
         select("dimension", "Chiều thông tin", uniq((s) => s.dimension)),
-        select("scope", "Phạm vi", ["Ở cữ", "Chăm sóc sau sinh", "Cả hai"]),
+        scopePicker,
         select("country", "Quốc gia", uniq((s) => s.country).map((country) => [country, countryLabel(country)])),
         select("group", "Nhóm nguồn", uniq((s) => s.groups)),
         h("label", { class: "chip" }, h("input", { type: "checkbox", checked: !!params.flag, onchange: (e) => setParams({ flag: e.target.checked ? "1" : null, page: null }) }), "Chỉ tin cần kiểm tra")),
       h("div", { class: "result-line" }, h("span", null, `${num(filtered.length)} / ${num(stories.length)} tin`,
-        params.scope_kind ? ` · phạm vi: ${params.scope_kind}` : "", params.theme ? ` · chủ đề: ${THEME_LABEL[params.theme] || params.theme}` : ""),
+        params.theme ? ` · chủ đề: ${THEME_LABEL[params.theme] || params.theme}` : ""),
         active ? h("button", { type: "button", class: "linkish", onclick: () => go("report", { period: params.period, tab: params.tab }) }, "Bỏ mọi bộ lọc") : null),
       filtered.length ? h("div", { class: "table-scroll" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, h("th", { class: "num", text: "#" }), h("th", { text: "Tin" }), multi ? h("th", { text: "Tuần" }) : null,
@@ -674,16 +734,28 @@
 
   function compare(b) {
     const keys = Object.keys(b.compare);
-    const names = { SJF: "S · chính thức", J3BF: "J3b · chạy song song", R2F: keys.includes("SJF") ? "R2F · đối chiếu" : "R2F · chính thức",
+    const names = { SJF: "S · chính thức", A: "A · chạy song song", J3BF: "J3b · chạy song song", R2F: keys.includes("SJF") ? "R2F · đối chiếu" : "R2F · chính thức",
       RDF: "RDF · công thức D (đã bỏ)", RAF: "RAF · công thức A (đã bỏ)", R2: "R2 · điểm gốc" };
-    const shown = keys.includes("SJF") ? ["SJF", "J3BF", "R2F"].filter((k) => keys.includes(k))
+    const shown = keys.includes("SJF") ? ["SJF", "A", "J3BF", "R2F"].filter((k) => keys.includes(k))
       : keys.includes("R2F") ? ["R2F", "RDF", "RAF"].filter((k) => keys.includes(k)) : ["R2"];
-    return sheet(h("div", { class: "section-head" }, h("h2", { text: "So sánh xếp hạng (top 10)" }),
-      h("p", { text: keys.includes("SJF") ? "S gửi đi (từ 25/11/2026); J3b chạy song song 4 tuần; R2F giữ để đối chiếu."
+    return sheet(h("div", { class: "section-head" }, h("h2", { text: keys.length === 1 && keys[0] === "SJF" ? "Xếp hạng SJF (top 10)" : "So sánh xếp hạng (top 10)" }),
+      h("p", { text: keys.includes("A") ? "SJF dùng để gửi báo cáo. A đề xuất " + b.compare.A.filter((s) => s.email).length + " tin email."
+        : keys.length === 1 && keys[0] === "SJF" ? "Kỳ này dùng SJF."
+        : keys.includes("SJF") ? "Kỳ này dùng SJF. Các kết quả J3BF và R2F đã lưu để đối chiếu."
         : keys.includes("R2F") ? "Tuần dựng trước 25/11/2026: R2F gửi đi; D và A chỉ ghi lại để so." : "Tuần này dựng trước khi có R2F, D, A (20/11/2026), chỉ có R2." })),
     h("div", { class: shown.length > 1 ? "grid-3" : "" }, shown.map((k) => h("div", null, h("h3", { text: names[k] || k, style: { marginBottom: "8px" } }),
-      h("ol", { class: "stories" }, b.compare[k].map((s, i) => h("li", null, h("button", { type: "button", class: "story", onclick: () => storyDrawer(b.stories.find((x) => x.id === s.id), b.meta.monday) },
-        h("span", { class: "story-rank", text: String(i + 1) }), h("span", null, h("span", { class: "story-title", text: s.title }), h("span", { class: "story-meta", text: countryLabel(s.country) })), h("span")))))))),
+      h("ol", { class: "stories" }, b.compare[k].map((s, i) => {
+        const story = b.stories.find((x) => x.id === s.id);
+        const timing = { current: "Trong kỳ", planned: "Có mốc dự kiến", late: "Tin đến muộn" };
+        const details = k === "A" ? [s.grade != null ? "Mức " + s.grade : null, timing[s.period],
+          s.email ? "Đề xuất email" : null] : [];
+        const row = [h("span", { class: "story-rank", text: String(i + 1) }),
+          h("span", null, h("span", { class: "story-title", text: s.title }),
+            h("span", { class: "story-meta", text: [countryLabel(s.country), ...details].filter(Boolean).join(" · ") })), h("span")];
+        return h("li", null, story ? h("button", { type: "button", class: "story", onclick: () => storyDrawer(story, b.meta.monday) }, row)
+          : /^https?:\/\//i.test(s.url || "") ? h("a", { class: "story", href: s.url, target: "_blank", rel: "noopener" }, row)
+          : h("div", { class: "story" }, row));
+      }))))),
     h("p", { class: "hint source", style: { marginTop: "12px" }, text: "Nguồn: manifest.json → rankings" }));
   }
 
@@ -1918,12 +1990,11 @@
         h("span", { class: "flow-no", text: String(i + 1) }),
         h("span", null, h("span", { class: "flow-name", text: s.name }),
           h("span", { class: "flow-time tabular", text: d.timing?.stages[s.key] || "Chưa có số đo riêng" }))))));
-    const weekPicker = h("select", { "aria-label": "Chọn tuần", onchange: (e) => go("pipeline", { week: e.target.value }) },
-      h("option", { value: "", selected: !params.week }, "Tuần mới nhất"),
-      d.weeks.map((week) => h("option", { value: week, selected: week === params.week }, "Tuần " + vnDate(week))));
+    const weekPicker = h("select", { "aria-label": "Chọn tuần báo cáo", onchange: (e) => go("pipeline", { week: e.target.value === d.weeks[0] ? null : e.target.value }) },
+      d.weeks.map((week) => h("option", { value: week, selected: week === d.week }, "Tuần " + vnDate(week))));
     const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("pipeline"),
       h("p", { class: "lede", text: `Tám khâu từ thu thập đến gửi email. Kỳ báo cáo từ ${vnDate(d.week)}.` })), h("div", { class: "head-tools" }, weekPicker)), flow,
-      d.timing ? h("p", { class: "hint flow-note", text: `Mốc đo ngày ${vnDate(d.timing.run_date)}. Xem tổng thời gian, gồm chờ và xử lý lỗi, ở khung bên dưới.` }) : null);
+      d.timing ? h("p", { class: "hint flow-note", text: "Thời lượng từng khâu lấy từ bản báo cáo và nhật ký của kỳ đang xem." }) : null);
     const stages = d.stages.map((s, i) => {
       const card = s.card;
       const results = h("dl", { class: "stage-results" }, card.results.map(([label, value]) =>
@@ -1961,46 +2032,49 @@
 
   /* ================= Run history ================= */
   async function history(params) {
-    const all = await api(params.week ? `/api/runs?week=${encodeURIComponent(params.week)}` : "/api/runs");
-    // Week filter (owner 26/11): runs by the week they started in; model cost by the report week.
-    const weekList = [...new Set([...all.runs.map((r) => r.started && mondayOf(r.started)).filter(Boolean), ...all.costs.map((c) => c.monday)])].sort().reverse();
-    const sel = params.week && weekList.includes(params.week) ? params.week : null;
-    const d = sel ? { runs: all.runs.filter((r) => r.started && mondayOf(r.started) === sel), costs: all.costs.filter((c) => c.monday === sel), profile: all.profile } : all;
-    const weekly = d.runs.filter((r) => r.kind === "weekly" && r.minutes != null);
-    const full = weekly.filter((r) => r.steps.collect != null);
-    const latestCost = d.costs[d.costs.length - 1];
-    const total = d.costs.reduce((a, c) => a + c.jev + c.luna, 0);
+    const query = new URLSearchParams();
+    for (const key of ["week", "scope", "started"]) {
+      if (params[key]) query.set(key, params[key]);
+    }
+    const all = await api(query.size ? `/api/runs?${query}` : "/api/runs");
+    const { week: sel, weeks: weekList, costs: costWeeks } = all;
+    const d = sel ? { runs: all.runs.filter((r) => r.report_week === sel), profile: all.profile } : all;
+    const weekly = d.runs.filter((r) => !r.targeted && (r.kind === "weekly" || r.kind === "collection") && r.minutes != null);
+    const collectionRuns = d.runs.filter((r) => r.finished && r.steps.collect != null);
+    const full = collectionRuns.filter((r) => !r.targeted);
+    const latestCost = sel ? costWeeks.find((c) => c.monday === sel) : costWeeks.at(-1);
+    const total = costWeeks.reduce((a, c) => a + c.jev + c.luna, 0);
     const counted = d.runs.filter((r) => r.added != null);
     const added = counted.reduce((a, r) => a + r.added, 0);
     const lastCollect = all.runs.find((r) => r.added != null);
     const picker = h("div", { class: "head-tools" },
       h("div", { class: "segmented", role: "group", "aria-label": "Phạm vi thời gian" },
-        h("button", { type: "button", "aria-pressed": String(!sel), onclick: () => go("history") }, "Tất cả"),
-        h("button", { type: "button", "aria-pressed": String(!!sel), onclick: () => go("history", { week: weekList[0] }) }, "Theo tuần")),
-      sel ? h("select", { "aria-label": "Chọn tuần", onchange: (e) => go("history", { week: e.target.value }) },
-        weekList.map((w) => h("option", { value: w, selected: w === sel }, `Tuần ${vnDate(w)} (${num(all.runs.filter((r) => r.started && mondayOf(r.started) === w).length)} lượt)`))) : null);
+        h("button", { type: "button", "aria-pressed": String(!sel), onclick: () => go("history", { scope: "all" }) }, "Tất cả"),
+        h("button", { type: "button", "aria-pressed": String(!!sel), disabled: !weekList.length, onclick: () => go("history") }, "Theo kỳ")),
+      sel ? h("select", { "aria-label": "Chọn kỳ báo cáo", onchange: (e) => go("history", { week: e.target.value }) },
+        weekList.map((w) => h("option", { value: w, selected: w === sel }, `Kỳ từ ${vnDate(w)} (${num(all.runs.filter((r) => r.report_week === w).length)} lượt)`))) : null);
     const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("history"),
-      h("p", { class: "lede", text: sel ? `Tuần ${vnDate(sel)}: ${num(d.runs.length)} lượt chạy bắt đầu trong tuần này, chi phí mô hình của báo cáo tuần này.`
-        : "Lượt chạy theo lịch và chạy tay ghi trong data/logs, cùng chi phí mô hình mỗi tuần." })), picker),
+      h("p", { class: "lede", text: sel ? `Kỳ báo cáo từ ${vnDate(sel)} · ${num(d.runs.length)} lượt chạy.`
+        : "Lượt chạy theo lịch và chạy tay, cùng chi phí mô hình theo kỳ báo cáo." })), picker),
       h("div", { class: "kpis", style: { marginTop: "20px" } }, [
-        [sel ? "Lượt chạy đầy đủ trong tuần" : "Lượt chạy đầy đủ gần nhất", full[0] ? `${num(full[0].minutes)} phút` : "—"],
-        sel ? ["Tin thu được trong tuần", num(added)]
+        [sel ? "Lượt thu thập đầy đủ của kỳ" : "Lượt thu thập đầy đủ gần nhất", full[0] ? `${num(full[0].collection_minutes)} phút` : "—"],
+        sel ? ["Tin thêm vào kho trong các lượt của kỳ", counted.length ? num(added) : "—"]
           : ["Tin thu được lượt gần nhất", lastCollect ? num(lastCollect.added) : "—"],
-        [sel ? "Chi phí mô hình tuần này" : "Chi phí mô hình tuần mới nhất", latestCost ? `${usd.format(latestCost.jev + latestCost.luna)} USD` : "—"],
-        [sel ? "Tổng lượt chạy trong tuần" : "Tổng chi phí mô hình", sel ? num(d.runs.length) : `${usd.format(total)} USD`],
+        [sel ? "Chi phí mô hình của bản hiện tại" : "Chi phí mô hình của kỳ mới nhất", latestCost ? `${usd.format(latestCost.jev + latestCost.luna)} USD` : "—"],
+        [sel ? "Tổng lượt chạy của kỳ" : "Tổng chi phí các bản hiện tại", sel ? num(d.runs.length) : `${usd.format(total)} USD`],
       ].map(([l, v]) => h("div", { class: "kpi" }, h("div", { class: "kpi-label", text: l }), h("div", { class: "kpi-value tabular", text: v })))));
-    const dur = chartCard("Thời gian mỗi lượt chạy tuần", "Lượt có thu thập mất lâu nhất; lượt chỉ dựng lại báo cáo dưới 2 phút.", (box) => {
+    const dur = chartCard("Thời gian mỗi lượt chạy tuần", "", (box) => {
       const rows = weekly.slice(0, 16).reverse();
       Charts.columns(box, { labels: rows.map((r) => `${shortWeek(r.started.slice(0, 10))} ${r.started.slice(11, 16)}`), series: [{ name: "Phút", values: rows.map((r) => r.minutes) }],
-        source: "Nguồn: data/logs/weekly-*.log", summary: "Số phút mỗi lượt chạy", format: (v) => nf.format(Math.round(v)) });
+        source: "Nguồn: nhật ký chạy tuần và thu thập", summary: "Số phút mỗi lượt chạy", format: (v) => nf.format(Math.round(v)) });
     });
     // The cost chart keeps every week for context and shades the chosen one; a click picks that week.
-    const cost = chartCard("Chi phí mô hình theo tuần (USD)", sel ? "Vùng tô là tuần đang xem. Bấm một điểm để xem tuần đó." : "Chi phí ước tính. Tuần dựng lại thường rẻ hơn vì câu trả lời mô hình lấy từ bộ nhớ đệm.", (box) =>
-      Charts.line(box, { labels: all.costs.map((c) => c.monday), tickLabels: all.costs.map((c) => shortWeek(c.monday)),
-        series: [{ name: "Jev", values: all.costs.map((c) => c.jev) }, { name: "Luna", values: all.costs.map((c) => c.luna) }],
-        highlight: sel ? [all.costs.findIndex((c) => c.monday === sel)].filter((i) => i >= 0) : [],
-        onPick: (i) => go("history", { week: all.costs[i].monday }),
-        breaks: trendBreaks(all.costs.map((c) => c.monday)), source: "Nguồn: manifest.json → cost_usd", summary: "Chi phí mô hình theo tuần", format: (v) => usd.format(v) }));
+    const cost = chartCard("Chi phí mô hình theo kỳ (USD)", "Chi phí Jev và Luna của bản báo cáo hiện tại mỗi kỳ.", (box) =>
+      Charts.line(box, { labels: costWeeks.map((c) => c.monday), tickLabels: costWeeks.map((c) => shortWeek(c.monday)),
+        series: [{ name: "Jev", values: costWeeks.map((c) => c.jev) }, { name: "Luna", values: costWeeks.map((c) => c.luna) }],
+        highlight: sel ? [costWeeks.findIndex((c) => c.monday === sel)].filter((i) => i >= 0) : [],
+        onPick: (i) => go("history", { week: costWeeks[i].monday }),
+        breaks: trendBreaks(costWeeks.map((c) => c.monday)), source: "Nguồn: manifest.json → cost_usd", summary: "Chi phí mô hình theo kỳ báo cáo", format: (v) => usd.format(v) }));
     const stepChip = (k, v) => h("span", { class: `chip ${v === 0 ? "good" : k === "collect" ? "warn" : "bad"}`, style: { marginRight: "4px" }, title: k === "collect" && v ? "Có tuyến lỗi; phần sau vẫn chạy" : null }, `${k} ${v}`);
     const table = sheet(h("div", { class: "section-head" }, h("h2", { text: "Các lượt chạy" }), h("p", { text: "exit 0 là thành công; collect 1 nghĩa là có tuyến lỗi nhưng lượt vẫn chạy tiếp" })),
       h("div", { class: "table-scroll" }, h("table", { class: "data" },
@@ -2011,7 +2085,7 @@
           h("td", null, Object.entries(r.steps).map(([k, v]) => stepChip(k, v))), h("td", { text: r.log })))))));
     const prof = d.profile;
     const platforms = prof ? evidence(sheet(h("div", { class: "section-head" }, h("h2", { text: "Thời gian thu thập theo nền tảng" }),
-      h("p", { text: `Lượt đầy đủ gần nhất: ${vnTime(prof.run.started)} · ${num(prof.run.minutes)} phút, ${num(prof.route_minutes)} phút-tuyến (các tuyến chạy song song)` })),
+      h("p", { text: `${prof.run.targeted ? "Lượt chạy lại" : "Lượt thu đầy đủ"} · ${vnTime(prof.run.started)} · ${num(prof.run.collection_minutes)} phút, ${num(prof.route_minutes)} phút-tuyến` })),
       h("div", { class: "table-scroll" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, ["Nền tảng", "Phút-tuyến", "Tỷ trọng", "Tuyến", "Bài", "Tuyến lỗi", "Lý do lỗi"].map((t, i) => h("th", { class: i >= 1 && i <= 5 ? "num" : null, text: t })))),
         h("tbody", null, prof.platforms.slice(0, 15).map((p) => h("tr", null, h("th", { text: p.name }),
@@ -2035,9 +2109,14 @@
       h("div", { class: "run-timeline-detail" },
         h("p", { text: `Nhóm chạy lần lượt · ${Object.entries(p.groups).map(([g, n]) => `${g} (${num(n)} tuyến)`).join(", ")}` }),
         h("p", { class: "tabular", text: `Khoảng ghi nhận · ${p.segments.map(([a, b]) => `${elapsed(a)}–${elapsed(b)}`).join(", ")}` })));
-    const timeline = !routeRows.length ? null : sheet(
+    const runPicker = collectionRuns.length > 1 ? h("select", { "aria-label": "Chọn lượt thu thập", onchange: (e) =>
+      go("history", { ...(sel ? { week: sel } : { scope: "all" }), started: e.target.value }) },
+    collectionRuns.map((r) => h("option", { value: r.started, selected: r.started === prof?.run.started },
+      `${vnTime(r.started)} · ${r.targeted ? "Chạy lại các tuyến" : "Thu thập đầy đủ"}`))) : null;
+    const timeline = !prof && !collectionRuns.length ? null : sheet(
       h("div", { class: "section-head" }, h("h2", { text: "Diễn biến lượt thu thập" }),
-        h("p", { text: vnTime(prof.run.started) })),
+        runPicker || h("p", { text: vnTime(prof?.run.started) })),
+      !routeRows.length ? h("p", { class: "hint", text: "Chưa có thời gian theo tuyến cho lượt này." }) : [
       h("p", { class: "hint", text: "Đoạn chồng nhau cho thấy các nền tảng được ghi nhận cùng lúc. Bấm vào hàng để xem nhóm tuyến chạy lần lượt." }),
       h("div", { class: "run-timeline-line run-timeline-scale" },
         h("span", { text: "Nền tảng" }),
@@ -2055,8 +2134,8 @@
           details.open = false;
           details.firstElementChild.focus();
         } })) : null,
-      h("p", { class: "hint source", text: "Trục phút:giây từ đầu lượt đến tuyến cuối ghi kết quả. Nhật ký tuyến có thể gồm thời gian chờ ghi kho." }));
-    const empty = sel && !d.runs.length ? sheet(h("div", { class: "empty" }, h("b", { text: "Không có lượt chạy nào bắt đầu trong tuần này" }), "Chọn tuần khác hoặc xem Tất cả.")) : null;
+      h("p", { class: "hint source", text: "Trục phút:giây từ đầu lượt đến tuyến cuối ghi kết quả. Nhật ký tuyến có thể gồm thời gian chờ ghi kho." })]);
+    const empty = sel && !d.runs.length ? sheet(h("div", { class: "empty" }, h("b", { text: "Chưa có nhật ký lượt chạy cho kỳ này" }), "Chọn kỳ khác hoặc xem Tất cả.")) : null;
     return [head, timeline, platforms ? bento(span(8, platforms), stack(4, dur, cost)) : bento(span(6, dur), span(6, cost)), empty || table];
   }
 

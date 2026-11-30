@@ -25,6 +25,7 @@ import telemetry
 import range_report
 import dashboard_auth as auth
 import schedule_admin
+import scope_review_queue
 import chatbot
 import dashboard_data as data
 from delivery import recipient_settings
@@ -360,13 +361,14 @@ class Dashboard(BaseHTTPRequestHandler):
             "/api/periods": data.periods,
             "/api/overview": lambda: data.overview(args.get("period")),
             "/api/report": lambda: filtered_report(args),
+            "/api/scope-review": lambda: scope_review_queue.view(args.get("week")),
             "/api/email": lambda: data.email_preview(args["week"]),
             "/api/sources": data.sources_view,
             "/api/articles": data.articles,
             "/api/recipients": data.recipients_view,
             "/api/blocklist": url_blocklist.view,
             "/api/schedules": data.schedules,
-            "/api/runs": lambda: dict(data.run_history(), profile=data.collection_profile(args.get("week"))),
+            "/api/runs": lambda: data.run_history_view(args.get("week"), args.get("started"), all_weeks=args.get("scope") == "all"),
             "/api/jobs": lambda: dict(jobs_view(), custom=custom_reports()),
             "/api/send-preview": lambda: send_preview(args),
             "/api/pipeline": lambda: data.pipeline(args.get("week"), compact=args.get("compact") == "1"),
@@ -401,6 +403,8 @@ class Dashboard(BaseHTTPRequestHandler):
             user = self.guard(request.path, args.get("page"))
             if not user:
                 return
+            if request.path == "/api/scope-review" and user["role"] != "admin":
+                raise PermissionError("Chỉ quản trị viên được rà phạm vi.")
             if request.path in routes:
                 self.send_json(routes[request.path]())
             elif request.path == "/pipeline-guide":
@@ -452,7 +456,7 @@ class Dashboard(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path not in {"/api/recipients", "/api/blocklist", "/api/blocklist/import", "/api/jobs", "/api/profile", "/api/chat", "/api/chat-history",
-                             "/api/login", "/api/logout", "/api/schedules/change", "/api/subscriptions",
+                             "/api/login", "/api/logout", "/api/schedules/change", "/api/subscriptions", "/api/scope-review",
                              "/api/subscriptions/preview", "/api/subscriptions/test", "/api/email"}:
             self.send_error(404)
             return
@@ -493,6 +497,11 @@ class Dashboard(BaseHTTPRequestHandler):
                 return
             user = self.guard(self.path)
             if not user:
+                return
+            if self.path == "/api/scope-review":
+                if user["role"] != "admin":
+                    raise PermissionError("Chỉ quản trị viên được rà phạm vi.")
+                self.send_json(scope_review_queue.save(body.get("week"), body.get("ids"), body.get("decision")))
                 return
             if self.path == "/api/email":
                 if user["role"] != "admin":

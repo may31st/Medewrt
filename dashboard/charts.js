@@ -433,16 +433,20 @@
       head.append(h("h3", "share-label", g.label), h("span", "share-total", `${fmt.format(total)} ${unit}`));
       sec.append(head);
       const bar = h("div", "share-bar");
-      bar.setAttribute("role", "img");
+      bar.setAttribute("role", g.onPick ? "group" : "img");
       bar.setAttribute("aria-label", `${g.label}: ` + g.items.map((d) => `${d.name} ${pct(d.value, total)}`).join(", "));
       g.items.forEach((d, i) => {
         if (!d.value) return;
-        const seg = h("span", "share-seg" + (g.onPick ? " pick" : ""));
+        const seg = h(g.onPick ? "button" : "span", "share-seg" + (g.onPick ? " pick" : ""));
         seg.style.flexGrow = String(d.value);
         seg.style.background = color(i);
         seg.addEventListener("pointermove", (e) => showTip(e, d.name, [{ name: "Số tin", value: fmt.format(d.value) }, { name: "Tỷ trọng", value: pct(d.value, total) }]));
         seg.addEventListener("pointerleave", hideTip);
-        if (g.onPick) seg.addEventListener("click", () => g.onPick(d));
+        if (g.onPick) {
+          seg.type = "button";
+          seg.setAttribute("aria-label", `Xem ${d.name} · ${fmt.format(d.value)} ${unit}`);
+          seg.addEventListener("click", () => { hideTip(); g.onPick(d); });
+        }
         bar.append(seg);
       });
       sec.append(bar);

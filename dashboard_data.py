@@ -40,7 +40,8 @@ ARTICLE_SCOPES = {"confinement": "Ở cữ", "postpartum_care": "Chăm sóc sau 
 HEADERS = {"Tiêu đề": "title", "Tóm tắt tiếng Việt": "summary", "Chiều thông tin": "dimension", "Phạm vi": "scopes",
            "Quốc gia": "country_cell", "Ngôn ngữ gốc": "language", "Link gốc": "url", "Link cùng nội dung": "links",
            "Ngày đăng": "published", "Ngày thu thập": "observed", "Số nguồn độc lập": "independent",
-           "Điểm xếp hạng": "score", "Thông số sản phẩm": "specifications", "Phản hồi nổi bật": "feedback",
+           "Điểm xếp hạng": "score", "Thông số sản phẩm": "specifications",
+           "Chi tiết sản phẩm và dịch vụ": "specifications", "Phản hồi nổi bật": "feedback",
            "Cần kiểm tra": "check", "Luồng thu thập": "groups", "Mã tin": "item_id", "Căn cứ quốc gia": "country_basis_cell"}
 
 
@@ -276,6 +277,12 @@ def bundle(monday):
         by_id = {s["id"]: s for s in stories}
         compare = {k: [dict(id=i, title=by_id[i]["title"], country=by_id[i]["country"]) for i in rankings[k][:10] if i in by_id]
                    for k in ("SJF", "J3BF", "R2F", "RDF", "RAF", "R2") if k in rankings}
+        if "A" in rankings:
+            email = set((manifest.get("ranking_a") or {}).get("email", ()))
+            compare["A"] = [dict(id=i, title=decisions[i].get("title"), url=decisions[i].get("url"),
+                                 country=country_name(decisions[i].get("country") or decisions[i].get("ranking_a_country")),
+                                 email=i in email, **(decisions[i].get("ranking_a") or {}))
+                            for i in rankings["A"][:10] if i in decisions]
         overview = manifest.get("overview") or {}
         groups = {}
         for name, c in (overview.get("groups") or {}).items():
@@ -293,7 +300,8 @@ def bundle(monday):
                     stories=manifest.get("stories"), in_file=manifest.get("in_file"), routes=manifest.get("routes"),
                     merges=manifest.get("merges"), top_duplicates=manifest.get("top_duplicates"),
                     verified_by=manifest.get("verified_by"), cost_usd=manifest.get("cost_usd"), calls=manifest.get("calls"), luna_classify=manifest.get("luna_classify"),
-                    snapshot=manifest.get("snapshot"), groups=groups, drop_reasons=dict(drop_reasons.most_common()),
+                    snapshot=manifest.get("snapshot"), stage_ms=manifest.get("stage_ms"),
+                    groups=groups, drop_reasons=dict(drop_reasons.most_common()),
                     collected=sum(g["collected"] for g in groups.values()), has_eml=(folder / "BC53.eml").exists())
         return dict(meta=meta, stories=stories, compare=compare)
     return _memo(("bundle", monday), _mtime(*files), build)
@@ -606,7 +614,7 @@ def sources():
             run_status=dict(days=sorted(status_daily), series=[
                 dict(name=name, values=[status_daily[d][key] for d in sorted(status_daily)])
                 for key, name in (("ok", "Thành công"), ("error", "Lỗi"), ("skipped", "Bỏ qua"))]))
-    return _memo("sources", _mtime(ROOT / "sources.json", health_path, db), build)
+    return _memo("sources", _mtime(ROOT / "sources.json", health_path, db, db.with_suffix(".sqlite3-wal")), build)
 
 
 def _local_day(stamp):
@@ -729,12 +737,54 @@ def _parse_ts(value):
     return datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", value))
 
 
-LOG_LINE = re.compile(r"^(START|DONE|COLLECT|REPORT|EXPORT)\b(.*)$")
+def _run_week(stamp):
+    day = date.fromisoformat(_local_day(stamp))
+    return (day - timedelta(days=day.weekday())).isoformat()
+
+
+LOG_LINE = re.compile(r"^(START|DONE|COLLECT|REPORT|BUILD|SEND|EXPORT)\b(.*)$")
+
+
+def _measure(line, week):
+    if not line.startswith("MEASURE "):
+        return None
+    try:
+        row = json.loads(line.removeprefix("MEASURE "))
+        if (row["week"] != week or row["key"] not in ("collect", "snapshot", "send")
+                or not isinstance(row["ms"], int) or row["ms"] < 0 or not isinstance(row["exit"], int)):
+            return None
+        start, end = _parse_ts(row["started"]), _parse_ts(row["finished"])
+        if start.tzinfo is None or end.tzinfo is None or end < start:
+            return None
+        return row
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _report_week(window):
+    week = (window or "").partition("..")[0]
+    try:
+        day = date.fromisoformat(week)
+        if not day.weekday() and window in (week, f"{week}..{day + timedelta(days=6)}"):
+            return day.isoformat()
+    except ValueError:
+        pass
+    return None
+
+
+def _collection_bounds(run):
+    measure = run.get("measurements", {}).get("collect")
+    if measure:
+        return _parse_ts(measure["started"]), _parse_ts(measure["finished"])
+    return _parse_ts(run["started"]), _parse_ts(run["finished"])
 
 
 def run_history():
     logs = ROOT / "data" / "logs"
     paths = sorted(logs.glob("*.log")) if logs.exists() else []
+    manual = ROOT / "data" / "manual_runs"
+    jobs = sorted([*manual.glob("*-build.json"), *manual.glob("*-send.json")])
+    reports = weeks()
 
     def build():
         runs = []
@@ -742,56 +792,100 @@ def run_history():
             kind = path.stem.split("-")[0]
             current = None
             for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-                m = LOG_LINE.match(raw.strip())
+                line = raw.strip()
+                m = LOG_LINE.match(line)
                 if not m:
+                    if current and (measure := _measure(line, current["report_week"])):
+                        current["measurements"][measure["key"]] = measure
+                        current["steps"][measure["key"]] = measure["exit"]
                     continue
                 word, rest = m.groups()
                 stamp = re.search(r"(\d{4}-\d{2}-\d{2}T[\d:.]+[+-]\d{2}:\d{2})", rest)
                 if word == "START":
                     window = re.search(r"window=(\S+)", rest) or re.search(r"week=(\S+)", rest)
+                    window = window.group(1) if window else None
                     current = dict(kind=kind, log=path.name, started=stamp.group(1) if stamp else None,
-                                   window=window.group(1) if window else None, steps={}, finished=None)
+                                   targeted="scope=routes" in rest.split(),
+                                   window=window, report_week=_report_week(window), measurements={}, steps={}, finished=None)
                     runs.append(current)
                 elif current is not None:
                     exit_ = re.search(r"exit=(-?\d+)", rest)
-                    if word in ("COLLECT", "REPORT", "EXPORT") and exit_:
-                        current["steps"][word.lower()] = int(exit_.group(1))
+                    if word != "DONE" and exit_:
+                        step = "report" if word == "BUILD" else word.lower()
+                        current["steps"][step] = int(exit_.group(1))
                     if word == "DONE":
                         current["finished"] = stamp.group(1) if stamp else None
                         if exit_:
-                            current["steps"]["done"] = int(exit_.group(1))
+                            step = "collect" if kind == "collection" else "done"
+                            current["steps"][step] = int(exit_.group(1))
                         e = re.search(r"export_exit=(-?\d+)", rest)
                         if e:
                             current["steps"]["export"] = int(e.group(1))
+        for path in jobs:
+            try:
+                job = read_json(path)
+                if job.get("scope", "week") != "week" or not _report_week(job.get("week")):
+                    continue
+                log = path.with_suffix(".log")
+                lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines() if log.exists() else []
+            except (OSError, ValueError):
+                continue
+            measures = {row["key"]: row for line in lines if (row := _measure(line.strip(), job["week"]))}
+            kind = path.stem.rsplit("-", 1)[-1]
+            step = "send" if kind == "send" else "report"
+            steps = {step: job["exit"]} if job.get("exit") is not None else {}
+            runs.append(dict(kind=kind, log=log.name, started=job.get("started"), finished=job.get("finished"),
+                             targeted=False, window=job["week"], report_week=job["week"], steps=steps, measurements=measures))
         for r in runs:
+            r["run_week"] = _run_week(r["started"]) if r["started"] else None
             if r["started"] and r["finished"]:
                 a, b = (_parse_ts(x) for x in (r["started"], r["finished"]))
                 r["minutes"] = round((b - a).total_seconds() / 60, 1)
             else:
                 r["minutes"] = None
             r["ok"] = r["finished"] is not None and all(v == 0 for k, v in r["steps"].items() if k != "collect")
+            r["collection_minutes"] = None
+            if r["started"] and r["finished"] and "collect" in r["steps"]:
+                start, end = _collection_bounds(r)
+                collect = r["measurements"].get("collect")
+                seconds = collect["ms"] / 1000 if collect else (end - start).total_seconds()
+                r["collection_minutes"] = round(seconds / 60, 1)
         # Items each finished run brought in (owner 26/11): route results logged between its START and DONE.
-        db = ROOT / "data" / "collection.sqlite3"
         if db.exists():
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as c:
                 for r in runs:
                     r["found"] = r["added"] = r["routes"] = None
-                    if not (r["started"] and r["finished"]):
+                    if not (r["started"] and r["finished"] and "collect" in r["steps"]):
                         continue
-                    a, b = (_parse_ts(x).astimezone(timezone.utc).isoformat() for x in (r["started"], r["finished"]))
+                    a, b = (x.astimezone(timezone.utc).isoformat(timespec="seconds") for x in _collection_bounds(r))
                     routes, found, added = c.execute("SELECT COUNT(*), SUM(found), SUM(added) FROM runs WHERE observed_at BETWEEN ? AND ?",
                                                      (a, b)).fetchone()
                     if routes:
                         r.update(routes=routes, found=found or 0, added=added or 0)
-        runs.sort(key=lambda r: r["started"] or "", reverse=True)
+        runs.sort(key=lambda r: _parse_ts(r["started"]) if r["started"] else datetime.min.replace(tzinfo=timezone.utc), reverse=True)
         costs = []
-        for w in sorted(weeks(), key=lambda w: w["monday"]):
+        for w in sorted(reports, key=lambda w: w["monday"]):
             m = bundle(w["monday"])["meta"]
             c = m.get("cost_usd") or {}
-            costs.append(dict(monday=w["monday"], kind=w["kind"], jev=c.get("jev", 0), luna=c.get("luna", 0),
-                              calls=m.get("calls"), built_at=m.get("built_at")))
+            if c.get("jev") is not None and c.get("luna") is not None:
+                costs.append(dict(monday=w["monday"], kind=w["kind"], jev=c["jev"], luna=c["luna"],
+                                  calls=m.get("calls"), built_at=m.get("built_at")))
         return dict(runs=runs, costs=costs)
-    return _memo("runs", _mtime(*paths) + tuple(w["built_at"] or "" for w in weeks()), build)
+    db = ROOT / "data" / "collection.sqlite3"
+    job_logs = [path.with_suffix(".log") for path in jobs]
+    manifests = [ROOT / w["folder"] / "manifest.json" for w in reports]
+    return _memo("runs", _mtime(*paths, *jobs, *job_logs, *manifests, db, db.with_suffix(".sqlite3-wal")), build)
+
+
+def run_history_view(week=None, started=None, *, all_weeks=False):
+    history = run_history()
+    weeks_with_runs = {r["report_week"] for r in history["runs"] if r["report_week"]}
+    available = sorted(weeks_with_runs | {w["monday"] for w in weeks()}, reverse=True)
+    selected = week if week in available else next(iter(available), None)
+    if all_weeks:
+        selected = None
+    return dict(history, weeks=available, week=selected,
+                profile=collection_profile(report_week=selected, started=started, allow_targeted=True))
 
 
 def recipients_view():
@@ -878,30 +972,23 @@ def _collection_timeline(origin, intervals):
     return duration, dict(grouped)
 
 
-def collection_profile(week=None, *, report_week=None):
-    """The latest full collection, restricted to the selected run week when provided."""
+def collection_profile(week=None, *, report_week=None, started=None, allow_targeted=False):
+    """Profile a selected collection or the latest full collection in the requested week."""
     from collect import host_key
 
-    def in_week(stamp):
-        if not week:
-            return True
-        day = date.fromisoformat(_local_day(stamp))
-        return (day - timedelta(days=day.weekday())).isoformat() == week
-
-    windows = None
-    if report_week:
-        sunday = (date.fromisoformat(report_week) + timedelta(days=6)).isoformat()
-        windows = (report_week, f"{report_week}..{sunday}")
-
-    run = next((r for r in run_history()["runs"] if "collect" in r["steps"]
-                and r["started"] and r["finished"] and in_week(r["started"])
-                and (windows is None or r["window"] in windows)), None)
-    if not run:
+    candidates = [r for r in run_history()["runs"] if "collect" in r["steps"]
+                  and r["started"] and r["finished"] and (not week or r["run_week"] == week)
+                  and (not report_week or r["report_week"] == report_week)]
+    if started:
+        run = next((r for r in candidates if r["started"] == started), None)
+    else:
+        run = next((r for r in candidates if not r["targeted"]), candidates[0] if (week or allow_targeted) and candidates else None)
+    db = ROOT / "data" / "collection.sqlite3"
+    if not run or not db.exists():
         return None
     registry = read_json(ROOT / "sources.json")
-    start = _parse_ts(run["started"]).astimezone(timezone.utc).isoformat()
-    end = _parse_ts(run["finished"]).astimezone(timezone.utc).isoformat()
-    db = ROOT / "data" / "collection.sqlite3"
+    origin, finished = _collection_bounds(run)
+    start, end = (stamp.astimezone(timezone.utc).isoformat(timespec="seconds") for stamp in (origin, finished))
     per = defaultdict(lambda: dict(minutes=0.0, routes=0, found=0, errors=0, kinds=Counter()))
     groups = defaultdict(Counter)
     intervals = []
@@ -928,7 +1015,7 @@ def collection_profile(week=None, *, report_week=None):
             if status == "error":
                 p["errors"] += 1
                 p["kinds"][_error_kind(detail)] += 1
-    duration, timeline = _collection_timeline(_parse_ts(run["started"]), intervals)
+    duration, timeline = _collection_timeline(origin, intervals)
     total = sum(p["minutes"] for p in per.values()) or 1
     rows = sorted(({"name": k, "routes": v["routes"], "found": v["found"], "errors": v["errors"],
                     "minutes": round(v["minutes"], 1), "share": round(100 * v["minutes"] / total),
@@ -1695,11 +1782,11 @@ def pipeline(report_week=None, *, compact=False):
              steps=["Đọc sources.json, bỏ tuyến đang tắt hoặc thiếu khóa", "Mỗi tuyến tìm theo từ khóa ở cữ / chăm sóc sau sinh của ngôn ngữ đó",
                     "Chuẩn hóa bản ghi, che danh tính tác giả", "Lưu vào collection.sqlite3 (items, revisions, sightings, runs)",
                     "Tính sức khỏe tuyến vào route_health.json"],
-             results=[("Lượt đầy đủ của kỳ", f"{_vnf(prof['run']['minutes'])} phút" if prof else "—"),
+             results=[("Lượt đầy đủ của kỳ", f"{_vnf(prof['run']['collection_minutes'])} phút" if prof else "—"),
                       ("Bài thêm vào kho", str(prof["run"]["added"]) if prof and prof["run"].get("added") is not None else "—"),
                       ("Bài tìm thấy", str(sum(p["found"] for p in prof["platforms"])) if prof else "—"),
                       ("Tuyến lỗi", str(sum(p["errors"] for p in prof["platforms"])) if prof else "—")],
-             result_source="data/logs/weekly-*.log, collection.sqlite3 → runs",
+             result_source="data/logs/weekly-*.log, data/logs/collection-*.log, collection.sqlite3 → runs",
              bottleneck=first(collect_b),
              compare=[
                  _alt("X: 54 tuyến tìm theo từng ngôn ngữ", "dropped", "62,7 phút-tuyến cho 97 bài; 27 tuyến lỗi vì tài khoản hết lượt (lượt 19/11)", "docs/NoteUpdate.md · 20/11 (rạng sáng, tiếp)"),
@@ -1781,7 +1868,8 @@ def pipeline(report_week=None, *, compact=False):
         dict(key="rank", name="Xếp hạng",
              method="Từ 25/11: S = kỳ vọng mức hữu ích của Jev (0–3) − 0,3 nếu bị gắn cờ, trừ thêm 1 nếu câu J3b < 1,5; hòa thì nhiều nguồn hơn, "
                     "mới hơn. Rồi dọn top 25 như R2F (hạ tin trùng sự kiện, hạ tin bị ẩn tóm tắt, top 5 tối đa 2 tin mỗi nước) và cổng SG: tin có "
-                    "điểm luật âm trên tiêu đề + tóm tắt tiếng Việt không được ở top 5. J3b chạy song song; R2F giữ để đối chiếu.",
+                    "điểm luật âm trên tiêu đề + tóm tắt tiếng Việt không được ở top 5. Báo cáo mới chỉ dùng SJF. "
+                    "Các phương án từng thử được giữ trong lịch sử để đối chiếu.",
              steps=["Jev chấm hữu ích, độ cụ thể, tin tức", "Hỏi thêm câu J3b và tính S, J3b, R2", "Jev hỏi “cùng sự kiện?” trong top 25 và hạ bản trùng",
                     "Áp giới hạn 2 tin mỗi nước trong top 5", "Cổng SG: đẩy tin có điểm luật âm ra khỏi top 5"],
              results=[("Xếp hạng chính thức", m.get("ranking") or "—"), ("Bản trùng bị hạ", str(m.get("top_duplicates") if m.get("top_duplicates") is not None else "—")),
@@ -1828,8 +1916,7 @@ def pipeline(report_week=None, *, compact=False):
             st["bottleneck"] = dict(st["bottleneck"], fix=_fix_for(st["bottleneck"]["where"]))
         if st["key"] == "snapshot":
             st["definitions"] = [dict(d, count=tiers.get(d["key"], 0)) for d in TIER_DEFS]
-    timings = ROOT / "docs" / "benchmarks" / f"{selected}-pipeline-stage-times.json"
-    return dict(week=selected, weeks=official, stages=stages, timing=read_json(timings) if timings.is_file() else None,
+    return dict(week=selected, weeks=official, stages=stages, timing=_pipeline_timing(selected, m, prof, snap),
                 summary=_pipeline_summary(selected, m, prof, hidden, snapshot_count, cost))
 
 
@@ -1913,7 +2000,7 @@ STAGE_DOCS = {
         wrong=["Nhãn do Claude chấm, chưa phải người đọc của Khối Kinh doanh, nên “đúng” theo nhãn chưa chắc đúng theo người đọc.",
                "Chỉ có khoảng 30 nhãn mỗi lần nên chênh vài điểm nDCG có thể là nhiễu.",
                "Độ cụ thể gần như không tương quan với nhãn (−0,03), làm R2 kém hơn dùng riêng điểm hữu ích."],
-        fix=["Chạy RD và RA song song 3 tuần từ 23/11 rồi đổi nếu thắng ít nhất 4/6 tuần.", "Nhờ người đọc gán nhãn 30 tin đầu mỗi tuần.", "Theo dõi bản trùng còn sót ở top 10."]),
+        fix=["Đo các công thức đối chứng bằng benchmark riêng.", "Nhờ người đọc gán nhãn 30 tin đầu mỗi tuần.", "Theo dõi bản trùng còn sót ở top 10."]),
     "deliver": dict(
         basis="Số người nhận từ delivery.sqlite3 (recipients), số lần gửi từ deliveries và send_attempts; lịch từ Windows Task Scheduler.",
         how="weekly_report.py ghi BC53.xlsx và BC53.eml, rồi gửi qua Gmail API (OAuth, chỉ quyền gửi) cho từng người nhận đang bật. "
@@ -1947,7 +2034,8 @@ def _pipeline_apify_cost(spans, accounts):
 
 def _logged_weekly_build_costs(week):
     log_root = ROOT / "data"
-    paths = [*(log_root / "logs").glob("weekly-*.log"), *(log_root / "manual_runs").glob("*.log")]
+    paths = [*(log_root / "logs").glob("weekly-*.log"), *(log_root / "logs").glob("report-*.log"),
+             *(log_root / "manual_runs").glob("*.log")]
     for path in sorted(paths):
         for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             line = raw.strip()
@@ -1967,6 +2055,68 @@ def _pipeline_usd(amount):
     return "Chưa đủ dữ liệu" if amount is None else f"{amount:.6f}".rstrip("0").rstrip(".").replace(".", ",") + " USD"
 
 
+def _stage_duration(ms):
+    if ms < 1000:
+        return f"{ms} ms"
+    seconds = round(ms / 1000, 1)
+    if seconds < 60:
+        return f"{seconds:g}".replace(".", ",") + " giây"
+    minutes, seconds = divmod(round(ms / 1000), 60)
+    return f"{minutes} phút {seconds:02d} giây"
+
+
+def _pipeline_timing(week, meta, profile, snapshot):
+    archive = ROOT / "docs" / "benchmarks" / f"{week}-pipeline-stage-times.json"
+    old = read_json(archive) if archive.is_file() else {}
+    stages = dict(old.get("stages", {}))
+    measures = [m for run in run_history()["runs"] if run["report_week"] == week
+                for m in run["measurements"].values() if m["exit"] == 0]
+    if profile:
+        collect = profile["run"]["measurements"].get("collect")
+        if collect:
+            stages["collect"] = _stage_duration(collect["ms"])
+        else:
+            stages.setdefault("collect", f"{_vnf(profile['run']['collection_minutes'])} phút · nhật ký lượt thu")
+
+    if snapshot.is_file():
+        manifest = snapshot.with_suffix(".manifest.json")
+        stamp = read_json(manifest).get("snapshot_at") if manifest.is_file() else None
+        if stamp:
+            at = _parse_ts(stamp)
+            cut = next((m for m in measures if m["key"] == "snapshot"
+                        and _parse_ts(m["started"]) <= at <= _parse_ts(m["finished"])), None)
+            if cut:
+                stages["snapshot"] = _stage_duration(cut["ms"])
+            else:
+                local = at.astimezone(timezone(timedelta(hours=7)))
+                stages.setdefault("snapshot", f"Mốc bản chốt {local:%H:%M} · chưa đo thời lượng")
+
+    stages_ms = meta.get("stage_ms") or {}
+    for key, label in (("merge", " · đọc bản chốt và gộp"), ("screen", ""), ("write", ""),
+                       ("classify", " · gắn quốc gia"), ("rank", " · xếp hạng chính thức")):
+        if key in stages_ms:
+            stages[key] = _stage_duration(stages_ms[key]) + label
+
+    sends = [m for m in measures if m["key"] == "send" and m.get("sent")]
+    sent = None
+    if sends:
+        from delivery import delivery_history
+        from weekly_report import run_id
+        first = next(iter(delivery_history(run_id=run_id(week))), None)
+        if first:
+            at = _parse_ts(first)
+            sent = next((m for m in sends if _parse_ts(m["started"]) <= at <= _parse_ts(m["finished"])), None)
+    if "export" in stages_ms or sent:
+        parts = []
+        if "export" in stages_ms:
+            parts.append(f"Xuất {_stage_duration(stages_ms['export'])}")
+        if sent:
+            parts.append(f"Gửi {_stage_duration(sent['ms'])}")
+        stages["deliver"] = " · ".join(parts)
+    run_date = _local_day(meta["built_at"]) if meta.get("built_at") else old.get("run_date")
+    return dict(stages=stages, run_date=run_date) if stages else None
+
+
 def _pipeline_elapsed_to_send(week, spans, runs):
     from delivery import delivery_history
     from weekly_report import run_id
@@ -1981,7 +2131,7 @@ def _pipeline_elapsed_to_send(week, spans, runs):
     collection_start = max(starts)
 
     send_windows = [(_parse_ts(run["started"]), _parse_ts(run["finished"]))
-                    for run in runs if run["kind"] == "report" and run["window"] == week
+                    for run in runs if run["kind"] == "report" and _report_week(run["window"]) == week
                     and run["started"] and run["finished"]]
     for path in (ROOT / "data" / "manual_runs").glob("*-send.json"):
         try:
@@ -2008,12 +2158,12 @@ def _pipeline_summary(week, m, prof, hidden, snapshot_count, cost):
     import statistics
 
     runs = run_history()["runs"]
-    rebuild = [r["minutes"] for r in runs if r["minutes"] is not None and r["ok"]
-               and "report" in r["steps"] and "collect" not in r["steps"]]
-    sunday = (date.fromisoformat(week) + timedelta(days=6)).isoformat()
-    spans = [(r["started"], r["finished"]) for r in runs
-             if r["window"] in (week, f"{week}..{sunday}") and r["started"] and r["finished"] and "collect" in r["steps"]]
-    elapsed, elapsed_source = _pipeline_elapsed_to_send(week, spans, runs)
+    rebuild = [r["minutes"] for r in runs if r["report_week"] == week and r["minutes"] is not None and r["ok"]
+               and "report" in r["steps"] and "collect" not in r["steps"] and "send" not in r["steps"]]
+    collections = [(r, tuple(stamp.isoformat() for stamp in _collection_bounds(r))) for r in runs
+                   if r["report_week"] == week and r["started"] and r["finished"] and "collect" in r["steps"]]
+    elapsed, elapsed_source = _pipeline_elapsed_to_send(week, [span for r, span in collections if not r["targeted"]], runs)
+    spans = [span for _, span in collections]
     apify, actors = _pipeline_apify_cost(spans, apify_accounts()) if spans else (None, 0)
     builds = list(_logged_weekly_build_costs(week))
     models = sum((jev + luna for _, jev, luna in builds), Decimal(0)) if builds else None
@@ -2054,8 +2204,8 @@ def _pipeline_summary(week, m, prof, hidden, snapshot_count, cost):
         cost=dict(rows=cost_rows, note="Apify ghi nhận tiền sử dụng. Tiền mô hình tính theo token. Tổng chưa gồm Brave và các lượt thiếu nhật ký."),
         speed=dict(
             rows=[("Từ bắt đầu thu thập đến gửi mail", elapsed, elapsed_source),
-                  ("Toàn lượt thu và chốt của kỳ", f"{_vnf(prof['run']['minutes'])} phút" if prof else "—",
-                   "START → DONE của tác vụ, gồm xuất kho, chốt và bước dựng nếu được chạy"),
+                  ("Lượt thu thập đầy đủ của kỳ", f"{_vnf(prof['run']['collection_minutes'])} phút" if prof else "—",
+                   "Thời lượng thu thập theo nhật ký của kỳ"),
                   ("Dựng lại báo cáo", f"{_vnf(statistics.median(rebuild))} phút" if rebuild else "—", "Trung vị các lượt chỉ dựng có thời gian và trạng thái thành công"),
                   ("Nền tảng tốn nhiều thời gian tuyến nhất", slow_note, "Tỷ trọng theo tổng thời gian của các tuyến")],
             note="Thời gian các tuyến có thể chồng nhau khi chạy song song."),
