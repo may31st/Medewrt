@@ -643,3 +643,78 @@ class ManualRuns(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_dashboard_article_page_filters_before_pagination():
+    def row(i):
+        return dict(title=f'Bài {i}', url=f'https://example.com/{i}', published='2026-11-24', seen=None,
+                    relevance='high', language='vi', country='Việt Nam', groups=['Web'], report=bool(i % 2),
+                    scopes=['Ở cữ'], scope_kind='Chỉ ở cữ')
+    rows = [row(i) for i in range(90)]
+    with mock.patch.object(D, 'articles', return_value={'rows': rows, 'total': 90}):
+        result = D.article_page({'page': '2', 'week': '2026-11-23', 'in_report': '1', 'scope': 'Ở cữ'})
+    assert result['matched'] == 45
+    assert result['page'] == result['pages'] == 2
+    assert result['rows'] == rows[81::2]
+    assert result['country_counts'] == {'Việt Nam': 90}
+
+
+def test_dashboard_report_list_paginates_across_weeks_and_retrieves_detail():
+    def bundle(week):
+        return {'meta': {'monday': week}, 'compare': {}, 'stories': [
+            dict(id=f'{week}-{i}', title=str(i), dimension='Dịch vụ mới', groups=['Web'],
+                 country='Việt Nam', country_code='VN', evidence={'source': 'detail'}) for i in range(30)
+        ]}
+    first, second = '2026-11-16', '2026-11-23'
+    with mock.patch.object(D, 'bundle', side_effect=bundle):
+        page = S.report_list({'weeks': f'{first},{second}', 'page': '2', 'country': 'Việt Nam'})
+        detail = S.report_story({'week': first, 'id': f'{first}-25'})
+    assert page['total'] == page['matched'] == 60
+    assert len(page['rows']) == 25 and page['rows'][5]['week'] == second
+    assert 'evidence' not in page['rows'][0]
+    assert detail['evidence'] == {'source': 'detail'}
+
+
+def test_dashboard_versioned_assets_change_with_content(tmp_path):
+    import dashboard_server as S
+
+    assets = tmp_path / "dashboard"
+    assets.mkdir()
+    html = b'<link href="/style.css"><script src="/app.js"></script><script src="/charts.js"></script>'
+    (assets / "index.html").write_bytes(html)
+    for file in ("style.css", "app.js", "charts.js"):
+        (assets / file).write_bytes(b"first")
+    with mock.patch.object(S, "ROOT", tmp_path):
+        first, policy = S.asset_response("/", {})
+        assert policy == "no-store"
+        import re
+        version = re.search(rb"/app.js\?v=([0-9a-f]+)", first).group(1).decode()
+        assert S.asset_response("/app.js", {"v": version}) == (b"first", "public, max-age=31536000, immutable")
+        assert S.asset_response("/app.js", {}) == (b"first", "no-store")
+        (assets / "app.js").write_bytes(b"second")
+        assert S.asset_response("/app.js", {"v": version}) == (b"second", "no-store")
+        assert S.asset_response("/", {})[0] != first
+
+
+def test_dashboard_trends_include_findings_for_resolved_week():
+    import dashboard_server as S
+
+    with mock.patch.object(S.data, "trends", return_value={"week": "2026-11-23"}) as trends:
+        with mock.patch.object(S.data, "overview", return_value={"findings": [{"text": "A"}], "unused": []}) as overview:
+            assert S.trends_page(None) == {"week": "2026-11-23", "findings": [{"text": "A"}]}
+    trends.assert_called_once_with(None)
+    overview.assert_called_once_with("week:2026-11-23")
+
+
+def test_dashboard_json_gzip_negotiation():
+    import gzip
+    handler = object.__new__(S.Dashboard)
+    handler.respond = mock.Mock()
+    value = {'text': 'ở cữ' * 500}
+    handler.headers = {'Accept-Encoding': 'gzip;q=0, *;q=1'}
+    handler.send_json(value)
+    assert json.loads(handler.respond.call_args.args[0]) == value
+    handler.headers = {'Accept-Encoding': 'br, gzip;q=0.5'}
+    handler.send_json(value)
+    assert json.loads(gzip.decompress(handler.respond.call_args.args[0])) == value
+    assert ('Content-Encoding', 'gzip') in handler.respond.call_args.kwargs['headers']

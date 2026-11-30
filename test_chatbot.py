@@ -182,6 +182,18 @@ class Bot(unittest.TestCase):
         self.assertTrue(o["notice"].startswith(C.MISSING))
         self.assertEqual(o["answer"]["points"], [])
 
+    def test_item_drops_unverified_claim_independently(self):
+        luna = FakeLuna(chat_route=route(intent="item_question"),
+                        chat_item=dict(found=True, quotes=[], points=[
+                            dict(text="Trung tâm thu 1,82 triệu won cho 2 tuần.", source_ids=["S1"]),
+                            dict(text="Trung tâm rẻ nhất Hàn Quốc.", source_ids=["S1"]),
+                        ]),
+                        chat_verify=dict(verdicts=[dict(index=0, verdict="supported"),
+                                                   dict(index=1, verdict="unsupported")]))
+        answer = self.bot(luna).ask("Giá bao nhiêu và có rẻ nhất không?", item_id="a" * 64)
+        self.assertEqual(answer["answer"]["points"], [dict(text="Trung tâm thu 1,82 triệu won cho 2 tuần.", refs=[1])])
+        self.assertEqual(answer["dropped"][0]["reason"], "unsupported")
+
     def test_compare_countries_is_counted_by_code_with_vietnam_coverage(self):
         luna = FakeLuna(chat_route=route(intent="compare_countries", keywords=["tại nhà"]))
         o = self.bot(luna).ask("So sánh số tin chăm sóc sau sinh tại nhà giữa các nước, kể cả Việt Nam")
@@ -243,12 +255,12 @@ class Bot(unittest.TestCase):
         self.assertEqual(cells["Tiêu đề"].data_type, "s")
         self.assertEqual([h for h in cells if h.startswith("Link cùng nội dung")], ["Link cùng nội dung"])
         related = cells["Link cùng nội dung"]
-        self.assertEqual(related.value, "• Mở link 2\n• Mở link 3")
+        self.assertEqual(related.value, "Mở link 2\nLink 3 ở cuối bảng")
         self.assertTrue(related.alignment.wrap_text)
-        _, location = related.hyperlink.location.split("!")
-        group_row = news[location].row
-        self.assertEqual(news.cell(group_row, 1).value, row["title"])
-        self.assertEqual(news[location].hyperlink.location, "'Tin'!C2")
+        self.assertEqual(related.hyperlink.target, first)
+        self.assertFalse(related.hyperlink.location)
+        group_row = next(r for r in range(5, news.max_row + 1) if news.cell(r, 1).value)
+        self.assertEqual(news.cell(group_row, 1).value, f"{row['rank']}. {row['title']}")
         self.assertEqual(
             [(news[f"B{group_row + i}"].value, news[f"B{group_row + i}"].hyperlink.target) for i in (1, 2)],
             [("Mở link 2", first), ("Mở link 3", second)],

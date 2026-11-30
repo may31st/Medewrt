@@ -181,7 +181,7 @@ main { min-width: 0; outline: 0; display: grid; gap: 16px; }
 .icon-text { width: 100%; justify-content: flex-start; }
 .linkish { border: 0; background: none; padding: 0; color: var(--link); cursor: pointer; font-size: .85rem; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 .linkish:hover { color: var(--link-hover); }
-select, input[type="text"], input[type="search"], input[type="email"] { min-height: 38px; border-radius: 11px; border: 1px solid var(--line-2); background: var(--glass-strong); padding: 6px 10px; color: var(--ink); }
+select, input[type="text"], input[type="search"], input[type="email"], input[type="password"] { min-height: 38px; border-radius: 11px; border: 1px solid var(--line-2); background: var(--glass-strong); padding: 6px 10px; color: var(--ink); }
 select { padding-right: 28px; }
 .segmented { display: inline-flex; padding: 3px; gap: 2px; border-radius: 13px; background: var(--sunk); border: 1px solid var(--line); }
 .segmented button { border: 0; background: transparent; min-height: 34px; padding: 5px 13px; border-radius: 10px; cursor: pointer; color: var(--ink-2); font-weight: 560; }

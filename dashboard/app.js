@@ -63,13 +63,6 @@
   const vnDate = (iso) => { if (!iso) return "—"; const d = String(iso).slice(0, 10).split("-"); return `${d[2]}/${d[1]}/${d[0]}`; };
   const shortWeek = (iso) => { const d = String(iso).split("-"); return `${d[2]}/${d[1]}`; };
   const vnTime = (iso) => { if (!iso) return "—"; const t = new Date(iso); return isNaN(t) ? iso : t.toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", year: "numeric" }); };
-  function mondayOf(iso) {
-    if (!iso) return null;
-    const x = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T00:00:00` : iso);
-    if (Number.isNaN(x.getTime())) return null;
-    x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
-    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
-  }
   const host = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url || ""; } };
   function relTime(iso) {
     if (!iso) return "";
@@ -141,7 +134,7 @@
     const [group, name] = PAGES[page];
     document.getElementById("crumb-group").textContent = group;
     document.getElementById("crumb-page").textContent = name;
-    document.title = `${name} · MediReport`;
+    document.title = name;
     closeNav();
     // Keep the current page on screen while the next one loads; only a slow load (> 200 ms) shows a hint.
     const samePage = page === lastPage;
@@ -571,7 +564,7 @@
     const info = await periods();
     const period = params.period || "latest";
     let mondays;
-    if (period === "latest") mondays = [info.latest || info.weeks[0].monday];
+    if (period === "latest") mondays = [info.latest || info.weeks[0]?.monday].filter(Boolean);
     else if (period.startsWith("week:")) mondays = [period.slice(5)];
     else if (period.startsWith("month:")) mondays = info.weeks.filter((w) => w.monday.startsWith(period.slice(6))).map((w) => w.monday);
     else mondays = info.weeks.map((w) => w.monday);
@@ -580,26 +573,26 @@
       if (params[key]) query.set(key, params[key]);
     }
     if (params.follow) query.set("filters", params.follow);
-    const bundles = await Promise.all(mondays.map((m) => api("/api/report?week=" + m + (query.size ? "&" + query : ""))));
-    const single = bundles.length === 1 ? bundles[0] : null;
-    const stories = bundles.flatMap((b) => b.stories.map((s) => Object.assign({ week: b.meta.monday }, s)));
-    const filtered = bundles.flatMap((b) => {
-      const ids = b.matched_ids ? new Set(b.matched_ids) : null;
-      return b.stories.filter((s) => !ids || ids.has(s.id)).map((s) => Object.assign({ week: b.meta.monday }, s));
-    });
+    const isAdmin = me.role === "admin";
+    const tabs = ["list", "funnel", "compare", "email", ...(isAdmin ? ["scope-review"] : [])];
+    const tab = mondays.length === 1 && tabs.includes(params.tab) ? params.tab : "list";
+    const request = new URLSearchParams(query);
+    request.set("weeks", mondays.join(","));
+    if (tab !== "list") request.set("tab", tab);
+    else if (params.page) request.set("page", params.page);
+    const result = await api("/api/report-list?" + request);
+    const single = result.weeks.length === 1 ? { ...result, meta: result.weeks[0] } : null;
     const follow = digestFiltersFromHash(params.follow);
-    const code = params.country && stories.find((s) => s.country === params.country)?.country_code;
+    const code = result.countries?.[params.country];
     const seed = { ...follow, ...Object.fromEntries(Object.entries({
       scopes: params.scope_kind || params.scope, dimensions: params.dimension, source_groups: params.group,
       countries: code, themes: params.theme, keywords: params.q,
     }).filter(([, value]) => value).map(([key, value]) => [key, [value]])) };
     const watch = query.size ? h("button", { type: "button", class: "button", onclick: () =>
       go("subscriptions", { new: "1", seed: JSON.stringify(seed), week: single?.meta.monday }) }, "Tạo lịch từ bộ lọc này") : null;
-    const isAdmin = me.role === "admin";
-    const tab = single && (params.tab !== "scope-review" || isAdmin) ? params.tab || "list" : "list";
     const setParams = (patch) => go("report", Object.assign({}, params, patch));
-    const label = single ? `Tuần ${vnDate(single.meta.monday)} – ${vnDate(single.meta.sunday)}` : `${bundles.length} tuần · ${period === "all" ? "toàn bộ" : "tháng " + period.slice(6)}`;
-    const kinds = [...new Set(bundles.map((b) => b.meta.kind))];
+    const label = single ? `Tuần ${vnDate(single.meta.monday)} – ${vnDate(single.meta.sunday)}` : `${result.weeks.length} tuần · ${period === "all" ? "toàn bộ" : "tháng " + period.slice(6)}`;
+    const kinds = [...new Set(result.weeks.map((week) => week.kind))];
     const head = sheet(h("div", { class: "page-head" },
       h("div", null, pageHeading("report"), h("p", { class: "lede" }, h("strong", { text: label }), kindChip(kinds)),
         single?.meta.ranking_reviewed ? h("p", { class: "muted", text: "Xếp hạng SJF sau rà soát" }) : null),
@@ -615,7 +608,7 @@
     if (tab === "compare") return [head, compare(single)];
     if (tab === "email") return [head, await emailView(single)];
     if (tab === "scope-review") return [head, await scopeReview(single.meta.monday)];
-    return [head, evidence(storyList(stories, filtered, params, setParams, !single))];
+    return [head, evidence(storyList(result, params, setParams, !single))];
   }
 
   async function scopeReview(week) {
@@ -663,10 +656,9 @@
     return panel;
   }
 
-  function storyList(stories, filtered, params, setParams, multi) {
-    const uniq = (f) => [...new Set(stories.map(f).flat())].filter(Boolean).sort((a, b) => a.localeCompare(b, "vi"));
-    const page = Math.max(1, Number(params.page) || 1), per = 25, pages = Math.max(1, Math.ceil(filtered.length / per));
-    const rows = filtered.slice((page - 1) * per, page * per);
+  function storyList(result, params, setParams, multi) {
+    const { rows, page, pages, matched, total } = result;
+    const sort = (values) => [...values].sort((a, b) => a.localeCompare(b, "vi"));
     // values: strings, or [value, shown text] pairs
     const select = (key, label, values) => h("select", { "aria-label": label, onchange: (e) => setParams({ [key]: e.target.value || null, page: null }) },
       h("option", { value: "" }, label), values.map((v) => {
@@ -686,18 +678,18 @@
     scopeOptions.map(([value, text]) => h("option", { value, selected: (params.scope_kind || params.scope) === value }, text)));
     return sheet(
       h("div", { class: "filters" }, searchBox,
-        select("dimension", "Chiều thông tin", uniq((s) => s.dimension)),
+        select("dimension", "Chiều thông tin", sort(result.dimensions)),
         scopePicker,
-        select("country", "Quốc gia", uniq((s) => s.country).map((country) => [country, countryLabel(country)])),
-        select("group", "Nhóm nguồn", uniq((s) => s.groups)),
+        select("country", "Quốc gia", sort(Object.keys(result.countries)).map((country) => [country, countryLabel(country)])),
+        select("group", "Nhóm nguồn", sort(result.groups)),
         h("label", { class: "chip" }, h("input", { type: "checkbox", checked: !!params.flag, onchange: (e) => setParams({ flag: e.target.checked ? "1" : null, page: null }) }), "Chỉ tin cần kiểm tra")),
-      h("div", { class: "result-line" }, h("span", null, `${num(filtered.length)} / ${num(stories.length)} tin`,
+      h("div", { class: "result-line" }, h("span", null, `${num(matched)} / ${num(total)} tin`,
         params.theme ? ` · chủ đề: ${THEME_LABEL[params.theme] || params.theme}` : ""),
         active ? h("button", { type: "button", class: "linkish", onclick: () => go("report", { period: params.period, tab: params.tab }) }, "Bỏ mọi bộ lọc") : null),
-      filtered.length ? h("div", { class: "table-scroll" }, h("table", { class: "data" },
+      rows.length ? h("div", { class: "table-scroll" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, h("th", { class: "num", text: "#" }), h("th", { text: "Tin" }), multi ? h("th", { text: "Tuần" }) : null,
           h("th", { text: "Quốc gia" }), h("th", { text: "Chiều" }), h("th", { text: "Phạm vi" }), h("th", { class: "num", text: "Điểm" }), h("th", null, h("span", { class: "sr", text: "Nguồn" })))),
-        h("tbody", null, rows.map((s) => h("tr", { class: "rowlink", tabindex: "0", onclick: (e) => { if (!e.target.closest("a")) storyDrawer(s, s.week); }, onkeydown: (e) => { if (e.key === "Enter") storyDrawer(s, s.week); } },
+        h("tbody", null, rows.map((s) => h("tr", { class: "rowlink", tabindex: "0", onclick: (e) => { if (!e.target.closest("a")) openStory(s.week, s.id); }, onkeydown: (e) => { if (e.key === "Enter") openStory(s.week, s.id); } },
           h("td", { class: "num", text: String(s.rank) }),
           h("td", null, h("div", { class: "cell-title", text: s.title }), h("div", { class: "cell-sub", text: s.review_pending_summary ? "Tóm tắt đang chờ kiểm chứng" : s.summary }),
             s.check.length ? h("span", { class: "chip warn", style: { marginTop: "6px" } }, `${s.check.length} điểm cần kiểm tra`) : null),
@@ -747,14 +739,14 @@
         : keys.includes("R2F") ? "Tuần dựng trước 25/11/2026: R2F gửi đi; D và A chỉ ghi lại để so." : "Tuần này dựng trước khi có R2F, D, A (20/11/2026), chỉ có R2." })),
     h("div", { class: shown.length > 1 ? "grid-3" : "" }, shown.map((k) => h("div", null, h("h3", { text: names[k] || k, style: { marginBottom: "8px" } }),
       h("ol", { class: "stories" }, b.compare[k].map((s, i) => {
-        const story = b.stories.find((x) => x.id === s.id);
+        const inReport = b.story_ids.includes(s.id);
         const timing = { current: "Trong kỳ", planned: "Có mốc dự kiến", late: "Tin đến muộn" };
         const details = k === "A" ? [s.grade != null ? "Mức " + s.grade : null, timing[s.period],
           s.email ? "Đề xuất email" : null] : [];
         const row = [h("span", { class: "story-rank", text: String(i + 1) }),
           h("span", null, h("span", { class: "story-title", text: s.title }),
             h("span", { class: "story-meta", text: [countryLabel(s.country), ...details].filter(Boolean).join(" · ") })), h("span")];
-        return h("li", null, story ? h("button", { type: "button", class: "story", onclick: () => storyDrawer(story, b.meta.monday) }, row)
+        return h("li", null, inReport ? h("button", { type: "button", class: "story", onclick: () => openStory(b.meta.monday, s.id) }, row)
           : /^https?:\/\//i.test(s.url || "") ? h("a", { class: "story", href: s.url, target: "_blank", rel: "noopener" }, row)
           : h("div", { class: "story" }, row));
       }))))),
@@ -767,12 +759,11 @@
     const email = await api("/api/email?week=" + b.meta.monday);
     let body = email.body;
     const groupLine = /^Số tin theo nhóm:/m;
-    const addScope = b.stories.length > 0 && groupLine.test(body) && !/^Số tin theo phạm vi:/m.test(body);
+    const addScope = Object.keys(b.scope_counts).length > 0 && groupLine.test(body) && !/^Số tin theo phạm vi:/m.test(body);
     if (addScope) {
       const counts = { "Chỉ ở cữ": 0, "Chỉ chăm sóc sau sinh": 0, "Cả hai": 0, "Chưa rõ": 0 };
-      for (const story of b.stories) {
-        const scope = story.scope_kind;
-        counts[Object.hasOwn(counts, scope) ? scope : "Chưa rõ"]++;
+      for (const [scope, count] of Object.entries(b.scope_counts)) {
+        counts[Object.hasOwn(counts, scope) ? scope : "Chưa rõ"] += count;
       }
       const breakdown = Object.entries(counts).filter(([scope, count]) => scope !== "Chưa rõ" || count)
         .map(([scope, count]) => scope + " " + count).join(" · ");
@@ -793,9 +784,13 @@
     complication: "Biến chứng & sức khỏe người mẹ", leave: "Nghỉ thai sản & việc làm" };
   const STATUS = { up: ["good", "Tăng"], new: ["accent", "Mới xuất hiện"], down: ["bad", "Giảm"], steady: ["", "Ổn định"] };
   async function openStory(week, id) {
-    const b = await api(`/api/report?week=${week}`);
-    const s = b.stories.find((x) => x.id === id);
-    if (s) storyDrawer(s, week);
+    const token = renderToken;
+    try {
+      const story = await api("/api/report-story?" + new URLSearchParams({ week, id }));
+      if (token === renderToken) storyDrawer(story, week);
+    } catch (error) {
+      if (token === renderToken) openDrawer("Không tải được chi tiết tin", h("p", { text: error.message }));
+    }
   }
   const storyButton = (s, rank) => h("button", { type: "button", class: "story", onclick: () => openStory(s.week, s.id) },
     h("span", { class: "story-rank", text: rank != null ? String(rank) : String(s.rank) }),
@@ -805,7 +800,6 @@
 
   async function trendsPage(params) {
     const t = await api(`/api/trends${params.week ? `?week=${params.week}` : ""}`);
-    const o = await api(`/api/overview?period=${encodeURIComponent(`week:${t.week}`)}`);
     const baseText = t.base_weeks.length ? `${t.base_weeks.length} tuần có dữ liệu trước đó (${t.base_weeks.map(shortWeek).join(", ")})` : "không có tuần trước để so";
     const head = sheet(h("div", { class: "page-head" },
       h("div", null, pageHeading("trends"),
@@ -814,7 +808,7 @@
         t.weeks.map((w) => h("option", { value: w, selected: w === t.week }, `Tuần ${vnDate(w)}`))))));
     const period = `week:${t.week}`;
     const findings = sheet(h("div", { class: "section-head" }, h("h2", { text: "Nhận định" }), h("p", { text: "Tính từ dữ liệu tuần này, không do AI viết" })),
-      o.findings.length ? h("ol", { class: "findings" }, o.findings.map((f, i) => h("li", null,
+      t.findings.length ? h("ol", { class: "findings" }, t.findings.map((f, i) => h("li", null,
         h("span", { class: "finding-mark", "aria-hidden": "true", text: String(i + 1) }),
         h("div", null, h("p", { text: f.text }),
           h("div", { class: "meta" }, link("report", periodToReport(period, f.filter), "Xem các tin làm bằng chứng →")))))) :
@@ -1166,7 +1160,7 @@
   async function kitePage(params) {
     let item = null;
     if (params.item && params.week) {
-      try { const b = await api(`/api/report?week=${params.week}`); item = b.stories.find((x) => x.id === params.item) || null; } catch { item = null; }
+      try { item = await api("/api/report-story?" + new URLSearchParams({ week: params.week, id: params.item })); } catch { item = null; }
     }
     let history;
     try { history = await api("/api/chat-history"); } catch { /* history is optional: the chat still works */ }
@@ -1243,11 +1237,12 @@
           variant: kite.variant, conversation: kite.conv });
         pending.pending = false; pending.data = o;
         if (o.conversation && kite.log === log) kite.conv = o.conversation;
+        paint();
         try { history = await api("/api/chat-history"); paintHistory(); } catch { /* list refresh is best effort */ }
       } catch (e) {
         log.splice(log.indexOf(pending), 1);
         if (kite.log === log) err.textContent = e.message;
-      } finally { kite.busy = false; sendBtn.disabled = false; paint(); input.focus(); }
+      } finally { kite.busy = false; sendBtn.disabled = false; if (!pending.data) paint(); input.focus(); }
     };
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(input.value); } });
     const form = h("form", { class: "kite-form", onsubmit: (e) => { e.preventDefault(); ask(input.value); } }, input, sendBtn);
@@ -1565,7 +1560,11 @@
 
   /* ================= Articles ================= */
   async function articles(params) {
-    const d = await api("/api/articles");
+    const query = new URLSearchParams({ paged: "1" });
+    for (const key of ["q", "week", "relevance", "group", "language", "country", "in_report", "scope", "page"]) {
+      if (params[key]) query.set(key, params[key]);
+    }
+    const d = await api("/api/articles?" + query);
     const rel = Object.fromEntries(d.relevance.map((x) => [x.name, x.value]));
     const relName = { high: "Cao", medium: "Trung bình", low: "Thấp" };
     const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("articles"),
@@ -1582,19 +1581,8 @@
     }));
     const langs = chartCard("Ngôn ngữ nhiều tin nhất", null, (box) => Charts.bars(box, { items: d.languages, source: "Nguồn: items.jsonl → language", summary: "Tin theo ngôn ngữ", colorIndex: 1, onPick: (x) => go("articles", Object.assign({}, params, { language: x.name, page: null })) }));
 
-    const q = (params.q || "").toLowerCase();
-    const articleWeeks = d.rows.map((r) => mondayOf(r.published || r.seen));
-    const weekList = [...new Set(articleWeeks.filter(Boolean))].sort().reverse();
-    const selectedWeek = weekList.includes(params.week) ? params.week : null;
-    const rows = d.rows.filter((r, i) => (!selectedWeek || articleWeeks[i] === selectedWeek) &&
-      (!q || `${r.title} ${r.url}`.toLowerCase().includes(q)) && (!params.relevance || r.relevance === params.relevance) &&
-      (!params.group || r.groups.includes(params.group)) && (!params.language || r.language === params.language) && (!params.country || r.country === params.country) && (!params.in_report || r.report) &&
-      (!params.scope || (params.scope === "Cả hai" ? r.scope_kind === "Cả hai" : r.scopes.includes(params.scope))));
-    const page = Math.max(1, Number(params.page) || 1), per = 40, pages = Math.max(1, Math.ceil(rows.length / per));
+    const { rows, page, pages, weeks: weekList, selected_week: selectedWeek, country_counts: countryCount } = d;
     const setParams = (p) => go("articles", Object.assign({}, params, p));
-    const groupsAll = [...new Set(d.rows.flatMap((r) => r.groups))].sort();
-    const countryCount = {};
-    d.rows.forEach((r) => { countryCount[r.country] = (countryCount[r.country] || 0) + 1; });
     const countriesAll = Object.keys(countryCount).sort((a, b) => (a === MISSING) - (b === MISSING) || a.localeCompare(b, "vi"));
     const table = sheet(h("div", { class: "section-head" }, h("h2", { text: "Danh sách tin" }), h("p", { text: "Mới thấy gần đây ở trên" })),
       h("div", { class: "filters article-filters" },
@@ -1611,15 +1599,15 @@
         h("select", { "aria-label": "Phạm vi", onchange: (e) => setParams({ scope: e.target.value || null, page: null }) }, h("option", { value: "" }, "Phạm vi"),
           ["Ở cữ", "Chăm sóc sau sinh", "Cả hai"].map((k) => h("option", { value: k, selected: params.scope === k }, k))),
         h("select", { "aria-label": "Nhóm nguồn", onchange: (e) => setParams({ group: e.target.value || null, page: null }) }, h("option", { value: "" }, "Nhóm nguồn"),
-          groupsAll.map((g) => h("option", { value: g, selected: params.group === g }, g))),
+          d.groups.map((g) => h("option", { value: g, selected: params.group === g }, g))),
         h("select", { "aria-label": "Quốc gia", onchange: (e) => setParams({ country: e.target.value || null, page: null }) }, h("option", { value: "" }, "Quốc gia"),
           countriesAll.map((c) => h("option", { value: c, selected: params.country === c }, `${countryLabel(c)} (${nf.format(countryCount[c])})`))),
         h("label", { class: "chip" }, h("input", { type: "checkbox", checked: !!params.in_report, onchange: (e) => setParams({ in_report: e.target.checked ? "1" : null, page: null }) }), "Chỉ tin đã vào báo cáo"),
         params.language ? h("span", { class: "chip accent active-filter" }, `Ngôn ngữ: ${params.language}`, h("button", { type: "button", class: "linkish", onclick: () => setParams({ language: null }) }, "bỏ")) : null),
-      h("div", { class: "result-line" }, h("span", { text: `${num(rows.length)} / ${num(d.total)} tin` })),
+      h("div", { class: "result-line" }, h("span", { text: `${num(d.matched)} / ${num(d.total)} tin` })),
       rows.length ? h("div", { class: "table-scroll" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, ["Tin", "Quốc gia", "Ngôn ngữ", "Mức", "Ngày đăng", "Thấy lần đầu", "Báo cáo"].map((t) => h("th", { text: t })))),
-        h("tbody", null, rows.slice((page - 1) * per, page * per).map((r) => h("tr", { class: "rowlink", tabindex: "0", onclick: (e) => { if (!e.target.closest("a")) articleDrawer(r); }, onkeydown: (e) => { if (e.key === "Enter") articleDrawer(r); } },
+        h("tbody", null, rows.map((r) => h("tr", { class: "rowlink", tabindex: "0", onclick: (e) => { if (!e.target.closest("a")) articleDrawer(r); }, onkeydown: (e) => { if (e.key === "Enter") articleDrawer(r); } },
           h("td", null, h("div", { class: "cell-title", text: r.title }), h("div", { class: "cell-sub", text: `${host(r.url)} · ${r.groups.join(", ")}${r.scopes.length ? " · " + r.scopes.join(", ") : ""}` })),
           h("td", { text: countryLabel(r.country) }), h("td", { text: r.language || "—" }), h("td", null, h("span", { class: `chip ${r.relevance === "high" ? "good" : r.relevance === "medium" ? "warn" : ""}` }, relName[r.relevance] || r.relevance)),
           h("td", { text: vnDate(r.published) }), h("td", { text: vnDate(r.seen) }),
@@ -1763,10 +1751,11 @@
     });
     const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("schedules"),
       h("p", { class: "lede", text: `Lịch tự động thu thập và gửi hàng tuần, đọc lúc ${vnTime(d.read_at)}.` })),
-      h("div", { class: "head-tools" }, me && me.can_edit_schedules ? h("button", { type: "button", class: "button primary",
+      h("div", { class: "head-tools" }, me && me.can_edit_schedules && d.scheduler !== "systemd" ? h("button", { type: "button", class: "button primary",
         disabled: !defaults.length, onclick: () => scheduleForm(defaults) }, "Đổi lịch") : null,
         blocked("runs") ? null : link("runs", {}, h("span", { class: "button" }, "Chạy thủ công →")))));
     if (d.error) return [head, sheet(h("p", { class: "error", text: d.error }))];
+    if (d.notice) return [head, sheet(h("p", { class: "hint", text: d.notice }))];
     const events = [];
     const horizon = Date.now() + 15 * 86400000;
     for (const t of d.tasks) {
@@ -1789,7 +1778,8 @@
         h("time", { datetime: e.at.toISOString(), text: e.at.toLocaleString("vi-VN", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) }),
         h("span", { class: `node ${e.t.kind === "once" ? "once" : ""}` }),
         h("div", null, h("b", { text: e.t.label || e.t.name }), h("div", { class: "hint", text: `${[scheduleNote(e.t), relTime(e.at.toISOString())].filter(Boolean).join(" · ")}` }))))) :
-        h("div", { class: "empty" }, h("b", { text: "Không có lần chạy nào trong 15 ngày" }), "Kiểm tra tác vụ trong Task Scheduler."));
+        h("div", { class: "empty" }, h("b", { text: "Không có lần chạy nào trong 15 ngày" }),
+          d.scheduler === "systemd" ? "Kiểm tra trạng thái lịch trên Lightsail." : "Kiểm tra tác vụ trong Task Scheduler."));
     const table = sheet(h("div", { class: "section-head" }, h("h2", { text: "Lịch đã đăng ký" })),
       h("div", { class: "table-scroll" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, ["Lịch", "Loại", "Lần kế tiếp", "Lần trước", "Kết quả lần trước"].map((t) => h("th", { text: t })))),
@@ -1799,6 +1789,7 @@
           h("td", null, t.next ? [vnTime(t.next), h("div", { class: "cell-sub", text: relTime(t.next) })] : "—"),
           h("td", { text: t.last ? vnTime(t.last) : "—" }),
           h("td", null, h("span", { class: `chip ${t.result === 0 ? "good" : t.result === 267011 || t.result === 267009 ? "" : "bad"}` }, t.result_vi))))))),
+      d.scheduler === "systemd" ? h("p", { class: "hint", text: "Lịch trên Lightsail được quản lý bằng systemd." }) :
       me?.can_edit_schedules ? null : h("p", { class: "hint", style: { marginTop: "12px" },
         text: "Chỉ admin được đổi lịch. Dashboard đọc lịch từ Task Scheduler." }));
     return [head, h("div", { class: "grid-2" }, evidence(timeline), table)];
@@ -2273,22 +2264,14 @@
     errBox.textContent = ""; btn.disabled = true;
     try {
       const r = await post("/api/login", { username: f.username.value.trim(), password: f.password.value });
-      f.reset(); signedIn(r.user); cache.clear(); await render(); warmUp();
+      f.reset(); signedIn(r.user); cache.clear(); await render();
     } catch (err) { errBox.textContent = err.message; f.password.select(); } finally { btn.disabled = false; }
   });
-  function warmUp() {
-    // Warm the other pages once the first one is on screen (only those this account may open).
-    const staffOff = new Set(["/api/recipients", "/api/jobs"]);
-    const warm = () => ["/api/periods", "/api/overview?period=latest", "/api/report?week=" + ((periodsCache && periodsCache.latest) || ""), "/api/sources",
-      "/api/articles", "/api/recipients", "/api/schedules", "/api/runs", ...Object.keys(PAGES).filter((p) => !blocked(p)).map((p) => `/api/bottlenecks?page=${p}`)]
-      .filter((p) => !(me && me.role === "staff" && staffOff.has(p))).forEach((p) => { if (!p.endsWith("=")) api(p).catch(() => {}); });
-    (window.requestIdleCallback || ((f) => setTimeout(f, 400)))(warm);
-  }
 
   window.addEventListener("hashchange", () => { if (/^#\/login/.test(location.hash)) { if (!me) showLogin(); return; } render(); });
   fetch("/api/me").then((r) => r.json().then((b) => (r.ok ? b.user : null))).catch(() => null).then((user) => {
     if (!user) { showLogin(); return; }
     signedIn(user);
-    render().then(warmUp);
+    render();
   });
 })();

@@ -203,7 +203,14 @@ def google_client():
 
 
 def redirect_uri(port):
-    return f"http://localhost:{port}/auth/google/callback"
+    configured = _env().get("BC53_DASHBOARD_OAUTH_REDIRECT_URI")
+    if not configured:
+        return f"http://localhost:{port}/auth/google/callback"
+    url = urllib.parse.urlsplit(configured)
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.path != "/auth/google/callback" or url.query or url.fragment):
+        raise AuthError("Callback Google phải là URL HTTPS của MediReport.")
+    return configured
 
 
 def google_start(port):

@@ -6,6 +6,8 @@ Read-only pages read dashboard_data.py. The only writers are the Gmail recipient
 (collect, build, send); a send must carry the exact list of enabled recipients the confirmation showed.
 """
 import argparse
+import gzip
+import hashlib
 import json
 import os
 import re
@@ -42,6 +44,7 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"), "/style.css": ("style
           **{f"/{n}": (n, "image/webp") for n in ("art.webp", "logo-light.webp", "logo-dark.webp", "toggle-light.webp", "toggle-dark.webp")}}
 ARTIFACTS = {"BC53.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
              "BC53.eml": "message/rfc822"}
+VERSIONED_ASSETS = ("/style.css", "/charts.js", "/app.js")
 JOBS = ROOT / "data" / "manual_runs"
 JOB_KINDS = {
     "build": ("Dựng lại báo cáo", lambda week: [sys.executable, "-X", "utf8", "-B", "weekly_report.py", "build", "--week", week]),
@@ -260,8 +263,7 @@ def chat_history_change(body):
     raise ValueError("Yêu cầu xoá không hợp lệ.")
 
 
-def filtered_report(args):
-    bundle = data.bundle(args["week"])
+def report_filters(args):
     filters = subscriptions.clean_filters(json.loads(args["filters"])) if "filters" in args else {}
     filters.update({field: [args[key]] for key, field in (
         ("dimension", "dimensions"), ("country", "country_names"), ("scope", "scopes"),
@@ -271,9 +273,61 @@ def filtered_report(args):
         filters["text_query"] = args["q"]
     if "flag" in args:
         filters["require_check"] = True
+    return filters
+
+
+def filtered_report(args):
+    bundle = data.bundle(args["week"])
+    filters = report_filters(args)
     if not filters:
         return bundle
     return dict(bundle, matched_ids=[s["id"] for s in bundle["stories"] if matches(s, filters)])
+
+
+def report_list(args):
+    weeks = list(dict.fromkeys(filter(None, args.get("weeks", "").split(","))))
+    bundles = [data.bundle(week) for week in weeks]
+    result = dict(weeks=[bundle["meta"] for bundle in bundles])
+    tab = args.get("tab", "list")
+    if tab != "list" and len(bundles) == 1:
+        bundle = bundles[0]
+        if args.get("country"):
+            result["countries"] = {story["country"]: story["country_code"] for story in bundle["stories"]
+                                   if story["country"] == args["country"]}
+        if tab == "compare":
+            result["compare"] = bundle["compare"]
+            ids = {row["id"] for ranking in bundle["compare"].values() for row in ranking}
+            result["story_ids"] = [story["id"] for story in bundle["stories"] if story["id"] in ids]
+        elif tab == "email":
+            counts = {}
+            for story in bundle["stories"]:
+                scope = story.get("scope_kind") or "Chưa rõ"
+                counts[scope] = counts.get(scope, 0) + 1
+            result["scope_counts"] = counts
+        return result
+
+    filters = report_filters(args)
+    all_stories = [(week, story) for week, bundle in zip(weeks, bundles) for story in bundle["stories"]]
+    matched = [(week, story) for week, story in all_stories if not filters or matches(story, filters)]
+    page = data.page_rows(matched, args.get("page"), 25)
+    fields = ("id", "rank", "title", "summary", "review_pending_summary", "check",
+              "country", "dimension", "scopes", "score", "url")
+    return dict(result, **{
+        **page,
+        "rows": [dict({key: story.get(key) for key in fields}, week=week) for week, story in page["rows"]],
+        "total": len(all_stories),
+        "dimensions": sorted({s["dimension"] for _, s in all_stories if s["dimension"]}),
+        "groups": sorted({group for _, s in all_stories for group in s["groups"]}),
+        "countries": {s["country"]: s["country_code"] for _, s in all_stories if s["country"]},
+    })
+
+
+def report_story(args):
+    matches = (story for story in data.bundle(args["week"])["stories"] if story["id"] == args["id"])
+    story = next(matches, None)
+    if story is None:
+        raise FileNotFoundError("Tin không tồn tại.")
+    return story
 
 
 def pipeline_guide_html(markdown):
@@ -303,19 +357,36 @@ def pipeline_guide_html(markdown):
 
 # ---------------------------------------------------------------- HTTP
 
+def asset_response(path, args):
+    root = ROOT / "dashboard"
+    body = (root / ASSETS[path][0]).read_bytes()
+    if path == "/":
+        for url in VERSIONED_ASSETS:
+            version = hashlib.sha256((root / ASSETS[url][0]).read_bytes()).hexdigest()[:16]
+            body = body.replace(f'"{url}"'.encode(), f'"{url}?v={version}"'.encode())
+    elif path in VERSIONED_ASSETS and args.get("v") == hashlib.sha256(body).hexdigest()[:16]:
+        return body, "public, max-age=31536000, immutable"
+    return body, "no-store"
+
+
+def trends_page(week):
+    trends = data.trends(week)
+    return {**trends, "findings": data.overview(f"week:{trends['week']}")["findings"]}
+
+
 class Dashboard(BaseHTTPRequestHandler):
     server_version = "MediReportDashboard/2"
 
     def log_message(self, *args):
         return
 
-    def respond(self, body, mime, filename=None, status=200, headers=()):
+    def respond(self, body, mime, filename=None, status=200, headers=(), cache_control="no-store"):
         self.send_response(status)
         for name, value in headers:
             self.send_header(name, value)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://lh3.googleusercontent.com; "
                                                     "object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
@@ -325,8 +396,20 @@ class Dashboard(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_json(self, value, status=200, headers=()):
-        self.respond(json.dumps(value, ensure_ascii=False, default=str).encode(), "application/json; charset=utf-8", status=status,
-                     headers=headers)
+        body = json.dumps(value, ensure_ascii=False, default=str).encode()
+        if len(body) >= 1024:
+            headers = (*headers, ("Vary", "Accept-Encoding"))
+            encodings = {}
+            for entry in getattr(self, "headers", {}).get("Accept-Encoding", "").split(","):
+                encoding, _, weight = entry.partition(";")
+                try:
+                    encodings[encoding.strip().lower()] = float(weight.split("=", 1)[1]) if weight else 1
+                except (ValueError, IndexError):
+                    continue
+            if encodings.get("gzip", encodings.get("*", 0)) > 0:
+                body = gzip.compress(body, compresslevel=3, mtime=0)
+                headers = (*headers, ("Content-Encoding", "gzip"))
+        self.respond(body, "application/json; charset=utf-8", status=status, headers=headers)
 
     def redirect(self, location, headers=()):
         self.respond(b"", "text/plain; charset=utf-8", status=303, headers=[("Location", location), *headers])
@@ -361,10 +444,12 @@ class Dashboard(BaseHTTPRequestHandler):
             "/api/periods": data.periods,
             "/api/overview": lambda: data.overview(args.get("period")),
             "/api/report": lambda: filtered_report(args),
+            "/api/report-list": lambda: report_list(args),
+            "/api/report-story": lambda: report_story(args),
             "/api/scope-review": lambda: scope_review_queue.view(args.get("week")),
             "/api/email": lambda: data.email_preview(args["week"]),
             "/api/sources": data.sources_view,
-            "/api/articles": data.articles,
+            "/api/articles": lambda: data.article_page(args) if args.get("paged") == "1" else data.articles(),
             "/api/recipients": data.recipients_view,
             "/api/blocklist": url_blocklist.view,
             "/api/schedules": data.schedules,
@@ -372,7 +457,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/api/jobs": lambda: dict(jobs_view(), custom=custom_reports()),
             "/api/send-preview": lambda: send_preview(args),
             "/api/pipeline": lambda: data.pipeline(args.get("week"), compact=args.get("compact") == "1"),
-            "/api/trends": lambda: data.trends(args.get("week")),
+            "/api/trends": lambda: trends_page(args.get("week")),
             "/api/country-trends": lambda: data.country_trends(args.get("country")),
             "/api/profile": lambda: data.country_profile(args["country"]),
             "/api/bottlenecks": lambda: data.bottlenecks(args.get("page", "overview")),
@@ -383,8 +468,8 @@ class Dashboard(BaseHTTPRequestHandler):
         }
         try:
             if request.path in ASSETS:
-                name, mime = ASSETS[request.path]
-                self.respond((ROOT / "dashboard" / name).read_bytes(), mime)
+                body, cache_control = asset_response(request.path, args)
+                self.respond(body, ASSETS[request.path][1], cache_control=cache_control)
                 return
             if request.path == "/auth/google":
                 try:
@@ -529,6 +614,8 @@ class Dashboard(BaseHTTPRequestHandler):
                 self.send_json(result)
                 return
             if self.path == "/api/schedules/change":
+                if os.name != "nt":
+                    raise ValueError("Lịch trên máy chủ này được quản lý bằng systemd.")
                 self.send_json(schedule_admin.change(body))
                 return
             if self.path == "/api/jobs":

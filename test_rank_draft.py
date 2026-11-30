@@ -24,6 +24,16 @@ class RankingDraftTest(unittest.TestCase):
         verdict.update(scope="out", quote="Headline")
         self.assertIsNone(draft.validate(verdict, "Headline", self.window)["grade"])
 
+    def test_evidenced_planned_year_qualifies_without_a_publication_event_date(self):
+        evidence = "The district plans to increase postpartum subsidies starting in 2027."
+        verdict = dict(scope="in", grade=3, quote="increase postpartum subsidies", timing="unknown",
+                       planned_date="2027", planned_quote="starting in 2027")
+        vote = draft.validate(verdict, evidence, self.window)
+        self.assertEqual((vote["grade"], vote["period"]), (3, "planned"))
+        self.assertEqual(draft.select(["a"], {"a": vote}, {"a": dict(country="KR")}, limit=5), ["a"])
+        wrong_year = draft.validate(dict(verdict, planned_date="2028"), evidence, self.window)
+        self.assertEqual(wrong_year["period"], "unknown")
+
     def test_selection_checks_caps_and_duplicates_during_refill(self):
         keys = ["a", "b", "c", "d", "e", "f", "g"]
         countries = ["KR", "KR", "VN", "KR", "JP", "US", "DE"]

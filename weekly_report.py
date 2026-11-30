@@ -1529,14 +1529,19 @@ def _print_setup(sheet, title, landscape=True):
     sheet.oddFooter.right.size = 8
 
 
+def related_more_label(count):
+    """Second line of a related-links cell when the story has more links than the cell can open."""
+    return f"Link 3–{count + 1} ở cuối bảng" if count > 2 else "Link 3 ở cuối bảng"
+
+
 def _write_related_links(sheet, rows, related_column):
+    """Every hyperlink points to the article itself. Links inside the workbook (`'Sheet'!C413`) were dropped on
+    30/11/2026: Gmail and Google Sheets show them as `#gid=…&range=C413` instead of the label."""
     from textwrap import wrap
 
     from openpyxl.styles import Alignment, Font
-    from openpyxl.worksheet.hyperlink import Hyperlink
 
     link_font = Font(name="Calibri", size=11, color="0563C1", underline="single")
-    return_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF", underline="single")
 
     def article_link(cell, url, label):
         if url.startswith(("http://", "https://")):
@@ -1555,20 +1560,19 @@ def _write_related_links(sheet, rows, related_column):
             article_link(entry, links[0], "Mở link 2")
             continue
 
-        # Put the links outside the table so filtering or sorting keeps each list intact.
+        # The cell opens link 2; the full list sits outside the table so filtering or sorting keeps it intact.
+        article_link(entry, links[0], "Mở link 2")
+        if entry.hyperlink:
+            entry.value = f"Mở link 2\n{related_more_label(len(links))}"
         sheet.append([])
-        append_text(sheet, [row["title"], None, "Về bảng tin"])
+        heading = f"{sheet.cell(index, 1).value}. {row['title']}"
+        append_text(sheet, [heading])
         group_row = sheet.max_row
-        _style_header(sheet[group_row][:3])
+        _style_header(sheet[group_row][:2])
         sheet.merge_cells(start_row=group_row, start_column=1, end_row=group_row, end_column=2)
         sheet.cell(group_row, 1).alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-        sheet.row_dimensions[group_row].height = max(26, 15 * len(wrap(row["title"], width=37)) + 8)
-        back = sheet.cell(group_row, 3)
-        back.hyperlink = Hyperlink(ref=back.coordinate, location=f"'{sheet.title}'!C{index}")
-        back.font = return_font
+        sheet.row_dimensions[group_row].height = max(26, 15 * len(wrap(heading, width=37)) + 8)
         labels = [f"Mở link {number}" for number, _ in enumerate(links, start=2)]
-        entry.value, entry.font = "\n".join(f"• {label}" for label in labels), link_font
-        entry.hyperlink = Hyperlink(ref=entry.coordinate, location=f"'{sheet.title}'!C{group_row}")
         for offset, (url, label) in enumerate(zip(links, labels), 1):
             link_row = group_row + offset
             article_link(sheet.cell(link_row, 2), url, label)

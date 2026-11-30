@@ -59,7 +59,7 @@
         animate(mark, [
           { clipPath: `inset(0 100% 0 0)${box}` },
           { clipPath: `inset(0 0 0 0)${box}` },
-        ], { easing: "linear" });
+        ], { duration: 300, easing: "linear" });
       }
     });
   }
@@ -87,28 +87,48 @@
     return ([1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].find((s) => n <= s) || 10) * p;
   };
 
-  let tip;
-  function tooltip() {
-    if (!tip) { tip = h("div", "chart-tip"); tip.setAttribute("role", "presentation"); document.body.appendChild(tip); }
-    return tip;
+  let tip, tipFrame, pendingTip, activeTip;
+  let tipWidth, tipHeight;
+  function showTip(event, key, title, rows) {
+    pendingTip = { target: event.currentTarget, key, title, rows, x: event.clientX, y: event.clientY };
+    if (tipFrame == null) tipFrame = requestAnimationFrame(drawTip);
   }
-  function showTip(event, title, rows) {
-    const t = tooltip();
-    t.replaceChildren(h("b", null, title));
-    for (const r of rows) {
-      const line = h("div", "tip-row");
-      if (r.color) { const sw = h("i", "sw"); sw.style.background = r.color; line.append(sw); }
-      line.append(h("span", null, r.name), h("strong", null, r.value));
-      t.append(line);
+  function drawTip() {
+    tipFrame = null;
+    const point = pendingTip;
+    if (!point || !point.target.isConnected) return;
+    if (!tip) {
+      tip = h("div", "chart-tip");
+      tip.setAttribute("role", "presentation");
+      document.body.appendChild(tip);
     }
-    t.hidden = false;
-    const pad = 14, w = t.offsetWidth, hh = t.offsetHeight;
-    let x = event.clientX + pad, y = event.clientY + pad;
-    if (x + w > innerWidth - 8) x = event.clientX - w - pad;
-    if (y + hh > innerHeight - 8) y = event.clientY - hh - pad;
-    t.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
+    if (tip.hidden || activeTip?.target !== point.target || activeTip.key !== point.key) {
+      tip.replaceChildren(h("b", null, point.title));
+      for (const row of point.rows()) {
+        const line = h("div", "tip-row");
+        if (row.color) { const sw = h("i", "sw"); sw.style.background = row.color; line.append(sw); }
+        line.append(h("span", null, row.name), h("strong", null, row.value));
+        tip.append(line);
+      }
+      tip.hidden = false;
+      tipWidth = tip.offsetWidth;
+      tipHeight = tip.offsetHeight;
+      activeTip = point;
+    }
+    const pad = 14;
+    let x = point.x + pad, y = point.y + pad;
+    if (x + tipWidth > innerWidth - 8) x = point.x - tipWidth - pad;
+    if (y + tipHeight > innerHeight - 8) y = point.y - tipHeight - pad;
+    tip.style.transform = "translate(" + Math.max(8, x) + "px, " + Math.max(8, y) + "px)";
   }
-  function hideTip() { if (tip) tip.hidden = true; }
+  function hideTip() {
+    if (tipFrame != null) cancelAnimationFrame(tipFrame);
+    tipFrame = pendingTip = activeTip = null;
+    if (tip) tip.hidden = true;
+  }
+
+  window.addEventListener("resize", hideTip);
+  window.addEventListener("scroll", hideTip, { passive: true });
 
   function legend(names, slots) {
     const box = h("div", "legend");
@@ -215,19 +235,24 @@
         }
         const cross = el("line", { y1: top, y2: top + ph, class: "cross", visibility: "hidden" }, svg);
         const hit = el("rect", { x: left, y: top, width: w, height: ph, fill: "transparent" }, svg);
+        let lastIndex = -1;
         hit.addEventListener("pointermove", (e) => {
           const r = svg.getBoundingClientRect();
           const i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left - left) / w) * (n - 1))));
-          cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
-          showTip(e, tickLabels ? tickLabels[i] : labels[i], series.map((s, si) => ({ name: s.name, value: valueLabel(s.values[i], format), color: color(slot(si)) })));
-          hit.style.cursor = onPick && canPick(i) ? "pointer" : "";
+          if (i !== lastIndex) {
+            lastIndex = i;
+            cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+            hit.style.cursor = onPick && canPick(i) ? "pointer" : "";
+          }
+          showTip(e, i, tickLabels ? tickLabels[i] : labels[i], () =>
+            series.map((s, si) => ({ name: s.name, value: valueLabel(s.values[i], format), color: color(slot(si)) })));
         });
         if (onPick) hit.addEventListener("click", (e) => {
           const r = svg.getBoundingClientRect();
           const i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left - left) / w) * (n - 1))));
           if (canPick(i)) onPick(i);
         });
-        hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+        hit.addEventListener("pointerleave", () => { lastIndex = -1; cross.setAttribute("visibility", "hidden"); hideTip(); });
         return svg;
       },
     });
@@ -281,7 +306,7 @@
           }
           const pickable = onPick && canPick(i);
           const hit = el("rect", { x: left + slotW * i, y: top, width: slotW, height: ph, fill: "transparent", class: pickable ? "pick" : "" }, svg);
-          hit.addEventListener("pointermove", (e) => showTip(e, l, series.map((s, si) => ({ name: s.name, value: valueLabel(s.values[i], format), color: color(slot(si)) }))));
+          hit.addEventListener("pointermove", (e) => showTip(e, i, l, () => series.map((s, si) => ({ name: s.name, value: valueLabel(s.values[i], format), color: color(slot(si)) }))));
           hit.addEventListener("pointerleave", hideTip);
           if (pickable) hit.addEventListener("click", () => onPick(i));
         });
@@ -352,7 +377,7 @@
         "stroke-dasharray": `${Math.max(0, len - gap)} ${c}`, "stroke-dashoffset": -offset,
         transform: `rotate(-90 ${size / 2} ${size / 2})`, class: "donut-seg" + (onPick ? " pick" : ""),
       }, marks);
-      seg.addEventListener("pointermove", (e) => showTip(e, d.name, [{ name: "Số tin", value: fmt.format(d.value) }, { name: "Tỷ trọng", value: pct(d.value, total) }]));
+      seg.addEventListener("pointermove", (e) => showTip(e, d.name, d.name, () => [{ name: "Số tin", value: fmt.format(d.value) }, { name: "Tỷ trọng", value: pct(d.value, total) }]));
       seg.addEventListener("pointerleave", hideTip);
       if (onPick) seg.addEventListener("click", () => onPick(d));
       offset += len;
@@ -440,7 +465,7 @@
         const seg = h(g.onPick ? "button" : "span", "share-seg" + (g.onPick ? " pick" : ""));
         seg.style.flexGrow = String(d.value);
         seg.style.background = color(i);
-        seg.addEventListener("pointermove", (e) => showTip(e, d.name, [{ name: "Số tin", value: fmt.format(d.value) }, { name: "Tỷ trọng", value: pct(d.value, total) }]));
+        seg.addEventListener("pointermove", (e) => showTip(e, d.name, d.name, () => [{ name: "Số tin", value: fmt.format(d.value) }, { name: "Tỷ trọng", value: pct(d.value, total) }]));
         seg.addEventListener("pointerleave", hideTip);
         if (g.onPick) {
           seg.type = "button";

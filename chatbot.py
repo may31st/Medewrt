@@ -55,7 +55,7 @@ VARIANTS = {
     "jev": dict(name="Có Jev", rerank="jev", verify="jev"),
 }
 DEFAULT_VARIANT = "jev"  # 26/11 vòng 2: bản jev đạt đủ luật quyết định trên test3 (docs/benchmarks/2026-11-26-kite-jev.md)
-CODE_VERSION = "chat-11"  # đổi khi đổi prompt hay luật lọc: câu trả lời đã lưu đệm của bản cũ không dùng lại
+CODE_VERSION = "chat-12"  # đổi khi đổi prompt hay luật lọc: câu trả lời đã lưu đệm của bản cũ không dùng lại
 SCOPE_VI = {"confinement": "Ở cữ", "postpartum_care": "Chăm sóc sau sinh"}
 REFUSALS = {
     "medical_advice": "Trợ lý chỉ tra cứu tin thị trường, không tư vấn y khoa. Với câu hỏi sức khỏe, hãy hỏi bác sĩ.",
@@ -603,17 +603,20 @@ ANSWER_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["
                  "properties": {"summary": STR, "points": _arr(POINT), "missing": STR}}
 
 ITEM_PROMPT = """
-Trả lời `question` về MỘT tin, chỉ từ `story` (tóm tắt tiếng Việt, thông số, đoạn trích gốc `excerpt`) và `related`
-(các bài cùng sự kiện). Viết tiếng Việt, ngắn, khách quan; không thêm kiến thức ngoài; không khuyến nghị; không tư vấn y khoa.
-- found: true nếu nguồn có thông tin trả lời câu hỏi; false nếu không có (khi đó answer = "" và quotes rỗng).
-- answer: 1–4 câu, giữ nguyên con số, đơn vị, tên riêng.
+Trả lời `question` về MỘT tin, chỉ từ tiêu đề gốc và đoạn trích trong `sources`.
+Viết tiếng Việt, ngắn, khách quan; không thêm kiến thức ngoài; không khuyến nghị; không tư vấn y khoa.
+- found: true nếu nguồn có căn cứ trả lời; false nếu không có, khi đó points và quotes rỗng.
+- points: tối đa 4 ý, mỗi ý có text và source_ids của đúng nguồn hỗ trợ. Mỗi ý chỉ nêu một nhận định.
+  Đưa ngoại lệ có trong nguồn và làm thay đổi câu trả lời lên đầu. Giải thích ngắn thuật ngữ nếu nguồn có căn cứ.
 - quotes: tối đa 3 câu trích NGUYÊN VĂN (chép đúng từng chữ, ngôn ngữ gốc, dưới 200 ký tự) từ excerpt hoặc related chứng
-  minh câu trả lời, kèm translation tiếng Việt. Nếu các nguồn nêu giá trị khác nhau, nêu đủ trong answer.
+  minh câu trả lời, kèm translation tiếng Việt. Nếu các nguồn nêu giá trị khác nhau, nêu riêng từng giá trị với nguồn tương ứng.
 """.strip()
 QUOTE = {"type": "object", "additionalProperties": False, "required": ["quote", "translation"],
          "properties": {"quote": STR, "translation": STR}}
-ITEM_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["found", "answer", "quotes"],
-               "properties": {"found": BOOL, "answer": STR, "quotes": _arr(QUOTE)}}
+ITEM_POINT = {"type": "object", "additionalProperties": False, "required": ["text", "source_ids"],
+              "properties": {"text": STR, "source_ids": _arr(STR)}}
+ITEM_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["found", "points", "quotes"],
+               "properties": {"found": BOOL, "points": _arr(ITEM_POINT), "quotes": _arr(QUOTE)}}
 
 VERIFY_PROMPT = """
 Kiểm từng ý trong `claims` với đúng các nguồn được trích của ý đó (`sources`). Với mỗi ý trả về verdict:
@@ -942,27 +945,53 @@ class Chatbot:
         s = load_story(db, sid)
         if not s:
             return dict(notice="Không tìm thấy tin này trong chỉ mục.")
-        story = dict(_story_for_model(s, with_excerpt=False), excerpt=s.get("excerpt") or "",
-                     feedback=s.get("feedback") or "", original_title=(s.get("evidence") or {}).get("original_title"))
-        data = dict(question=message, story=story, related=[dict(url=m.get("url"), excerpt=m["excerpt"][:1500]) for m in s["members"]])
+        original = (s.get("evidence") or {}).get("original_title")
+        sources = {"S1": dict(excerpt=s.get("excerpt"), evidence={"original_title": original},
+                              url=s.get("url"), id=s["id"])}
+        for member in s["members"]:
+            if member.get("url") and member.get("excerpt"):
+                key = f"S{len(sources) + 1}"
+                sources[key] = dict(excerpt=member["excerpt"][:1500], url=member["url"], id=member.get("id") or sid)
+        source_refs = {key: dict(_ref(index, s), url=source["url"], id=source["id"])
+                       for index, (key, source) in enumerate(sources.items(), 1)}
+        data = dict(question=message, sources=[dict(id=key, text=source_text(source)) for key, source in sources.items()])
         a = self.luna().ask("chat_item", ITEM_PROMPT, data, ITEM_SCHEMA, max_output_tokens=700)
-        text = source_text(s)
+        text = "\n".join(map(source_text, sources.values()))
         quotes = [q for q in a["quotes"][:3] if quote_in(q["quote"], text)]
         dropped = [dict(text=q["quote"], reason="quote_not_in_source") for q in a["quotes"][:3] if q not in quotes]
         ref = _ref(1, s)
         basis = dict(excerpt_chars=len(s.get("excerpt") or ""), basis=s.get("basis"), related=len(s["members"]))
-        if not a["found"] or not a["answer"].strip():
+        points = a.get("points")
+        if points is None:  # compatible with previously cached response shape
+            points = [dict(text=a.get("answer", ""), source_ids=["S1"])]
+        if not a["found"] or not any(p["text"].strip() for p in points):
             return dict(answer=_empty(), refs=[ref], dropped=dropped, source=basis,
                         notice=MISSING + " Bài không đề cập điều này" + (" (chỉ có tiêu đề, chưa có đoạn trích)." if basis["basis"] in ("title", "none") else "."))
-        bad = unsupported_numbers(a["answer"], text)
-        verdict = "unsupported" if bad else verify_claims(self.variant, self.luna(), [(a["answer"], [sid])], {sid: s},
-                                                          jev=self.jev() if VARIANTS[self.variant]["verify"] == "jev" else None)[0]
-        if verdict != "supported":
-            dropped.append(dict(text=a["answer"], reason="number_not_in_source" if bad else verdict, numbers=bad or None))
+        candidates = []
+        for point in points[:4]:
+            claim = point["text"].strip()
+            ids = list(dict.fromkeys(point["source_ids"]))
+            if not claim or not ids or any(key not in sources for key in ids):
+                continue
+            bad = unsupported_numbers(claim, "\n".join(source_text(sources[key]) for key in ids))
+            if bad:
+                dropped.append(dict(text=claim, reason="number_not_in_source", numbers=bad))
+            else:
+                candidates.append((claim, ids))
+        verdicts = verify_claims(self.variant, self.luna(), candidates, sources,
+                                 jev=self.jev() if VARIANTS[self.variant]["verify"] == "jev" else None)
+        supported, used = [], {"S1"}
+        for (claim, ids), verdict in zip(candidates, verdicts):
+            if verdict == "supported":
+                used.update(ids)
+                supported.append(dict(text=claim, refs=[source_refs[key]["n"] for key in ids]))
+            else:
+                dropped.append(dict(text=claim, reason=verdict))
+        if not supported:
             return dict(answer=_empty(), refs=[ref], dropped=dropped, source=basis, quotes=quotes,
                         notice="Câu trả lời không qua kiểm chứng nên bị ẩn. Hãy mở bài gốc để đối chiếu.")
-        return dict(answer=dict(summary="", points=[dict(text=a["answer"].strip(), refs=[1])], missing=""),
-                    quotes=quotes, refs=[ref], dropped=dropped, source=basis)
+        return dict(answer=dict(summary="", points=supported, missing=""),
+                    quotes=quotes, refs=[ref for key, ref in source_refs.items() if key in used], dropped=dropped, source=basis)
 
     # -------------------------------------------------- log
     def _today_count(self):

@@ -26,7 +26,7 @@ import golden
 ROOT = Path(__file__).resolve().parent
 BENCH = ROOT / "data" / "bench"
 CONFIGS = ROOT / "configs"
-RANKINGS = ("SJF", "J3BF", "R2F", "J4F")
+RANKINGS = ("SJF", "J3BF", "R2F", "J4F", "A")
 # Module constants read at call time (a default argument is bound at import, so it cannot be patched here).
 PATCHABLE = {
     "screen.SCOPE_GUARD_ENABLED",
@@ -182,7 +182,8 @@ def run(config, split="dev0", allow_calls=False, version="v1", *, scope_calls=Fa
             folder = out / week
             _, manifest = W.build(date.fromisoformat(week), jev=jev, luna=luna, out_dir=folder, history=set(),
                                   snapshot_dir=snapshot.parent, variant=config["variant"], cache=cache,
-                                  selective_scope=config.get("selective_scope", False))
+                                  selective_scope=config.get("selective_scope", False),
+                                  parallel_a=config.get("parallel_a", False), sjf_only=config.get("sjf_only", False))
             built[week] = folder
     report = score(config["name"], built, version)
     report.update(config=config, split=split, allow_calls=allow_calls, scope_calls=scope_calls,
@@ -228,6 +229,12 @@ def score(name, built, version="v1", ranking_overrides=None):
         week_out = dict(rankings={k: ranking_metrics(manifest["rankings"][k], labels, ideal)
                                   for k in RANKINGS if k in manifest["rankings"]},
                         cost_usd=manifest.get("cost_usd"), in_file=manifest.get("in_file"), merges=manifest.get("merges"))
+        if "A" in week_out["rankings"] and "ranking_a" in manifest:
+            email = manifest["ranking_a"]["email"]
+            measured = ranking_metrics(email, labels, ideal)
+            week_out["rankings"]["A"].update(
+                slots=len(email), email=measured["email"] if not measured["holes"] else None,
+                ndcg5=measured["ndcg5"] if not measured["holes"] else None)
         # screening against scope labels: kept but out = kept wrongly; dropped but in = dropped wrongly
         for i, row in scope.items():
             if row.get("week") != week or i not in by_item:

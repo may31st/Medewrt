@@ -7,6 +7,7 @@ the collection log (data/collection.sqlite3), route health (data/route_health.js
 """
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -23,6 +24,7 @@ from openpyxl import load_workbook
 import countries
 import country_catalog as catalog
 import report_email
+import schedule_linux
 
 ROOT = Path(__file__).resolve().parent
 REPORTS = ROOT / "reports"
@@ -206,13 +208,24 @@ def _report_excel_rows(path):
         last_row = range_boundaries(table.ref)[3] if table else sheet.max_row
         headers = tuple(cell.value for cell in sheet[1])
         rows = [headers]
+        # Since 30/11/2026 a story with several related links opens link 2 from its cell; the whole list follows
+        # the table as one block per story (a heading in column A, then one link per row in column B), in table order.
+        groups = []
+        for r in range(last_row + 1, sheet.max_row + 1):
+            if sheet.cell(r, 1).value:
+                groups.append([])
+            elif groups and (item := sheet.cell(r, 2)).value:
+                groups[-1].append(item.hyperlink.target if item.hyperlink else item.value)
+        groups = iter(groups)
         for cells in sheet.iter_rows(min_row=2, max_row=last_row):
             values = [cell.value for cell in cells]
             for i, (header, cell) in enumerate(zip(headers, cells)):
                 if HEADERS.get(header) not in ("url", "links") or not cell.hyperlink:
                     continue
                 link = cell.hyperlink
-                if link.target:
+                if link.target and HEADERS[header] == "links" and "\n" in str(cell.value or ""):
+                    values[i] = "\n".join(url for url in next(groups, [link.target]) if url)
+                elif link.target:
                     values[i] = link.target
                 elif HEADERS[header] == "links" and link.location:
                     group = sheet[link.location.rsplit("!", 1)[-1]].row
@@ -747,6 +760,50 @@ def articles():
     return _memo("articles", stamp, build)
 
 
+def page_rows(rows, requested, size):
+    pages = max(1, (len(rows) + size - 1) // size)
+    page = min(pages, max(1, int(requested or 1)))
+    return dict(rows=rows[(page - 1) * size:page * size], page=page, pages=pages, matched=len(rows))
+
+
+def article_page(args):
+    result = articles()
+    rows = result["rows"]
+
+    def week_of(row):
+        value = row["published"] or row["seen"]
+        if not value:
+            return None
+        try:
+            day = date.fromisoformat(value)
+        except ValueError:
+            return None
+        return str(day - timedelta(days=day.weekday()))
+
+    weeks = [week_of(row) for row in rows]
+    options = sorted({week for week in weeks if week}, reverse=True)
+    selected = args.get("week") if args.get("week") in options else None
+    query = args.get("q", "").lower()
+    exact = [(key, args[key]) for key in ("relevance", "language", "country") if args.get(key)]
+    group, scope = args.get("group"), args.get("scope")
+    matched = [
+        row for row, week in zip(rows, weeks)
+        if (not selected or week == selected)
+        and (not query or query in f'{row["title"]} {row["url"]}'.lower())
+        and all(row[key] == value for key, value in exact)
+        and (not group or group in row["groups"])
+        and (not args.get("in_report") or row["report"])
+        and (not scope or (row["scope_kind"] == scope if scope == "Cả hai" else scope in row["scopes"]))
+    ]
+    return {
+        **{key: value for key, value in result.items() if key != "rows"},
+        **page_rows(matched, args.get("page"), 40),
+        "weeks": options, "selected_week": selected,
+        "groups": sorted({group for row in rows for group in row["groups"]}),
+        "country_counts": Counter(row["country"] for row in rows),
+    }
+
+
 # ---------------------------------------------------------------- system
 
 TASK_NOTES = {
@@ -759,6 +816,8 @@ RESULT_VI = {0: "Thành công", 267011: "Chưa chạy lần nào", 267009: "Đan
 
 
 def schedules():
+    if os.name != "nt":
+        return schedule_linux.read()
     def build():
         script = ("Get-ScheduledTask -TaskName 'BC53*' | ForEach-Object { $i = $_ | Get-ScheduledTaskInfo; "
                   "[pscustomobject]@{name=$_.TaskName; state=[string]$_.State; "

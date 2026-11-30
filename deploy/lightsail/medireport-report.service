@@ -1,0 +1,11 @@
+[Unit]
+Description=MediReport weekly report delivery
+Wants=network-online.target
+After=network-online.target medireport-cutoff.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/medireport
+ExecStart=/usr/bin/flock -w 1800 /home/ubuntu/medireport/data/weekly-linux.lock /home/ubuntu/medireport-venv/bin/python -X utf8 -B weekly_linux.py send
+TimeoutStartSec=4h

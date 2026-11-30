@@ -184,3 +184,8 @@ def test_span_names_and_keys():
     assert WR.run_id(s) == "range-2026-11-17_2026-11-19" and WR.run_id(_date(2026, 11, 16)) == "weekly-2026-11-16"
     assert WR.snapshot_paths(s, WR.CUSTOM_SNAPSHOTS)[0].name == "items-2026-11-17_2026-11-19.jsonl"
     assert WR._period(s)[1] == "17/11–19/11/2026" and WR.period_word(s) == "kỳ"
+def test_dashboard_google_callback_can_use_public_https(monkeypatch):
+    callback = "https://medireport.example/auth/google/callback"
+    monkeypatch.setattr(A, "_env", lambda: {"BC53_DASHBOARD_OAUTH_REDIRECT_URI": callback})
+    assert A.redirect_uri(8768) == callback
+

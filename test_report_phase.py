@@ -278,8 +278,13 @@ class WeeklyReport(unittest.TestCase):
                 dict(title="Tin có một nguồn", url="https://example.net/main", links="https://example.net/one"),
             ], "09/11–15/11/2026")
             self.assertEqual(sheet["H2"].value, "Mở link")
-            self.assertEqual(sheet["I2"].value, "• Mở link 2\n• Mở link 3")
-            self.assertTrue(sheet["I2"].hyperlink.location)
+            self.assertEqual(sheet["I2"].value, "Mở link 2\nLink 3 ở cuối bảng")
+            self.assertEqual(sheet["I2"].hyperlink.target, "https://example.org/one")
+            self.assertFalse(sheet["I2"].hyperlink.location)
+            self.assertEqual(sheet["A5"].value, "1. Tin có hai nguồn")
+            self.assertEqual([(sheet[f"B{r}"].value, sheet[f"B{r}"].hyperlink.target) for r in (6, 7)],
+                             [("Mở link 2", "https://example.org/one"), ("Mở link 3", "https://example.org/two")])
+            self.assertFalse([c for row in sheet.iter_rows() for c in row if c.hyperlink and c.hyperlink.location])
             self.assertEqual(sheet["I3"].value, "Mở link 2")
             self.assertEqual(sheet["A2"].fill.fgColor.rgb[-6:], "FFFFFF")
             self.assertEqual(sheet["A3"].fill.fgColor.rgb[-6:], W.BAND)
