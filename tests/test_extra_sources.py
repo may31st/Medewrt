@@ -36,7 +36,7 @@ class ExtraSourcesTest(unittest.TestCase):
         import json
         from pathlib import Path
         from extra_sources import TERMS
-        registry = json.loads((Path(__file__).resolve().parent / "sources.json").read_text(encoding="utf-8-sig"))
+        registry = json.loads((Path(__file__).resolve().parents[1] / "sources.json").read_text(encoding="utf-8-sig"))
         langs = {e.get("query_language") for e in registry.values() if e.get("mode") == "youtube_search"}
         self.assertTrue(set(TERMS) <= langs, set(TERMS) - langs)
         # X (20/11/2026): grouped OR queries; every language's two terms must appear in one of them

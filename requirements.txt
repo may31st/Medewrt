@@ -1,0 +1,10 @@
+# MediReport runtime dependencies (Python 3.12). Versions match the Lightsail venv on 30/11/2026.
+# After installing: python -m playwright install chromium
+openpyxl==3.1.5
+numpy==2.5.5
+trafilatura==2.0.0
+lxml_html_clean==0.4.7
+lingua-language-detector==2.1.1
+playwright==1.65.2
+yt-dlp==2026.10.26
+bilibili-api-python==17.4.2

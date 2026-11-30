@@ -38,12 +38,14 @@ tokens.json
 *.docx
 *.pdf
 /slides_mvp_presentation.html
+/archive/
 
 # Internal operational documents
 /docs/*
 !/docs/Baseline Runbook.md
 !/docs/Jev Evaluation Runbook.md
 !/docs/Langfuse.md
+!/docs/research/
 /collection-handoff.md
 /source-coverage.md
 /AGENTS.md

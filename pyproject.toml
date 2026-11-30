@@ -1,0 +1,10 @@
+[project]
+name = "medireport"
+version = "0.1.0"
+description = "MediReport (BC53): weekly Vietnamese market report on confinement and postpartum care"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+norecursedirs = ["data", "reports", "archive", "graphify-out", ".*"]

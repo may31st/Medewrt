@@ -75,7 +75,7 @@ def test_linux_cutoff_publishes_weekly_snapshot_and_builds_without_sending(tmp_p
 def test_lightsail_units_catch_up_and_send_after_cutoff():
     from pathlib import Path
 
-    units = Path(__file__).resolve().parent / "deploy" / "lightsail"
+    units = Path(__file__).resolve().parents[1] / "deploy" / "lightsail"
     for name in ("cutoff", "report"):
         assert "Persistent=true" in (units / f"medireport-{name}.timer").read_text(encoding="utf-8").splitlines()
     report = (units / "medireport-report.service").read_text(encoding="utf-8")

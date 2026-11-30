@@ -74,7 +74,7 @@ class NoWayback(unittest.TestCase):
         import sys
         import tempfile
         from pathlib import Path
-        root = Path(__file__).resolve().parent
+        root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
             registry = Path(tmp) / "sources.json"
             registry.write_text(json.dumps({"W-test": {"mode": "web", "kind": "baseline", "access": "public_unreviewed",
