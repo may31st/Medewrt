@@ -48,9 +48,12 @@ class FakeLuna:
         if stage == "classify":
             return dict(scopes=["postpartum_care"], dimension="services", reason="ok", disposition="keep")
         if stage == "draft":
-            first = data["evidence"].split()[:4]
-            return dict(title_vi="Tiêu đề", summary_vi="Tóm tắt 179 triệu", evidence_quote="“" + " ".join(first) + "”",
-                        specifications="", feedback="")
+            if "source_sentences" in data:
+                evidence = dict(evidence_id=data["source_sentences"][0]["id"] if data["source_sentences"] else "")
+            else:
+                first = data["evidence"].split()[:4]
+                evidence = dict(evidence_quote="“" + " ".join(first) + "”")
+            return dict(title_vi="Tiêu đề", summary_vi="Tóm tắt 179 triệu", specifications="", feedback="", **evidence)
         return dict(supported=True, reason="")
 
 
@@ -110,6 +113,25 @@ class Routing(unittest.TestCase):
 
 
 class NumbersAndStories(unittest.TestCase):
+    def test_values_handle_formats_that_triggered_false_flags(self):
+        for written, source in [
+            ("7 triệu chứng", "7 síntomas"),
+            ("1.000 ngày", "1 000 premiers jours"),
+            ("100.000 ca sinh", "100 000 naissances"),
+            ("1.454 m²", "1천454㎡"),
+            ("khoảng 50 triệu won", "5천만원대"),
+            ("khoảng 50 triệu won", "5000여 만원"),
+            ("40 ngày", "forty-day recovery period"),
+            ("16 bang", "sixteen states"),
+            ("60%", "Sixty percent of facilities"),
+        ]:
+            with self.subTest(written=written, source=source):
+                self.assertEqual(W.unsupported_values(written, source), [])
+        self.assertEqual(W.values("theo 20minutos.es và https://24horas.pt/tin/400"), set())
+        self.assertEqual(W.values("7 triệu chứng"), {7})
+        self.assertEqual(W.unsupported_values("6 tỷ won", "6억원"), ["6e+09"])
+        self.assertEqual(W.unsupported_values("1.454 m²", "1천350㎡"), ["1454"])
+
     def test_values_understand_units(self):
         self.assertEqual(W.unsupported_values("1,79 triệu won", "179만원"), [])
         self.assertEqual(W.unsupported_values("43.000 chữ ký", "43mila firme"), [])
@@ -208,6 +230,8 @@ class WeeklyReport(unittest.TestCase):
             folder, manifest = W.build(monday, jev=FakeJev(), luna=FakeLuna(), out_dir=tmp / "out", snapshot_dir=tmp,
                                        blocklist={"blocked.example"}, history=set(), cache=screen.Cache(tmp / "c.jsonl"),
                                        gated={}, author_country=lambda record: None)
+            self.assertEqual(set(manifest["stage_ms"]), {"merge", "screen", "write", "classify", "rank", "export"})
+            self.assertTrue(all(ms >= 0 for ms in manifest["stage_ms"].values()))
             book = load_workbook(folder / "BC53.xlsx")
             self.assertEqual(book.sheetnames, ["Danh sách tin", "Tổng hợp kỳ"])
             sheet = book["Danh sách tin"]
@@ -314,6 +338,78 @@ class WeeklyReport(unittest.TestCase):
 
 
 class ScriptCheck(unittest.TestCase):
+    def test_reported_number_formats_match_source(self):
+        for claim, source in (
+            ("1,5 vạn", "1.5万至3万元"),
+            ("22.000 và 750.000", "2.2萬元 合計約75萬元"),
+            ("40 ngày", "Kırk gün boyunca"),
+        ):
+            with self.subTest(claim=claim):
+                self.assertEqual(W.unsupported_values(claim, source), [])
+        self.assertEqual(W.unsupported_values("41 ngày", "Kırk gün boyunca"), ["41"])
+        self.assertEqual(W.unsupported_values("40 ngày", "yüz kırk gün boyunca"), ["40"])
+        self.assertEqual(W.unsupported_values("95 và 146", "The study did not state sample sizes."), ["95", "146"])
+
+    def test_preserve_source_brand_and_still_reject_glued_prose(self):
+        source = "Momcozy鲸灵M9穿戴式吸奶器和 dacco诞福的产品"
+        summary = "Bài giới thiệu máy hút sữa Momcozy鲸灵 M9 và thương hiệu dacco诞福."
+        self.assertEqual(W.script_problems(self.draft(summary_vi=summary), source), [])
+        self.assertTrue(W.script_problems(self.draft(summary_vi=summary + " Bài gọi đây là máyc鲸灵."), source))
+
+    def test_code_repair_can_be_followed_by_semantic_repair(self):
+        class Writer:
+            stages = []
+
+            def ask(self, stage, prompt, data, schema):
+                self.stages.append(stage)
+                if stage == "verify":
+                    return dict(supported="dự kiến" in data["draft"]["summary_vi"], reason="Nguồn chỉ nói dự kiến.")
+                fields = dict(title_vi="Trung tâm chăm sóc sau sinh", specifications="", feedback="",
+                              country="", country_evidence="", summary_vi="Trung tâm đã mở cửa.")
+                if "source_sentences" not in data:
+                    return dict(fields, evidence_quote="trích sai")
+                if self.stages.count("verify"):
+                    fields["summary_vi"] = "Trung tâm dự kiến mở cửa."
+                return dict(fields, evidence_id=data["source_sentences"][0]["id"])
+
+        lead = dict(url="https://a.example/x", kind="article",
+                    evidence_excerpt="The care center plans to open.", model_input_allowed=True)
+        writer = Writer()
+        result = W.write_story(writer, dict(lead=lead, members=[lead]))
+        self.assertEqual(result["summary"], "Trung tâm dự kiến mở cửa.")
+        self.assertEqual(writer.stages, ["draft", "draft", "verify", "draft", "verify"])
+        self.assertEqual(result["draft_rewrites"], 2)
+
+    def test_rewrite_copies_known_passage_instead_of_model_quote(self):
+        class Writer:
+            def ask(self, stage, prompt, data, schema):
+                fields = dict(title_vi="Giá trung tâm ở cữ", summary_vi="Giá lưu trú là 420.000 won.",
+                              specifications="", feedback="", country="", country_evidence="")
+                if "previous_draft" not in data:
+                    return dict(fields, evidence_quote="câu không có trong nguồn")
+                self.passage = next(s for s in data["source_sentences"] if "42만원" in s["text"])
+                return dict(fields, evidence_id=self.passage["id"])
+
+        lead = dict(url="https://a.example/x", kind="article", evidence_excerpt="일주일 요금은 42만원이다.",
+                    model_input_allowed=True)
+        writer = Writer()
+        result = W.draft_story(writer, dict(lead=lead, members=[lead]))
+        self.assertEqual(result["quote"], "일주일 요금은 42만원이다.")
+        self.assertEqual(result["quote_url"], lead["url"])
+        self.assertEqual(result["problems"], [])
+        original_ask = writer.ask
+
+        def wrong_id(stage, prompt, data, schema):
+            response = original_ask(stage, prompt, data, schema)
+            if "source_sentences" in data:
+                response["evidence_id"] = "S9999"
+            return response
+
+        writer.ask = wrong_id
+        rejected = W.draft_story(writer, dict(lead=lead, members=[lead]))
+        self.assertIn("Trích dẫn không khớp nguồn", rejected["problems"])
+        self.assertIsNone(rejected["quote_url"])
+
     """Việc 38: the written fields must be Vietnamese; original names kept apart are fine."""
 
     def draft(self, **fields):
@@ -347,8 +443,10 @@ class ScriptCheck(unittest.TestCase):
                 self.calls.append(data)
                 summary = "Sản phụ được chăm sóc tạiศูนย์ tại Bangkok." if len(self.calls) == 1 else \
                     "Sản phụ được chăm sóc tại trung tâm ở Bangkok."
-                return dict(title_vi="Chăm sóc sau sinh", summary_vi=summary, evidence_quote="care center in Bangkok",
-                            specifications="", feedback="", country="", country_evidence="")
+                evidence = (dict(evidence_id=data["source_sentences"][0]["id"]) if "source_sentences" in data
+                            else dict(evidence_quote="care center in Bangkok"))
+                return dict(title_vi="Chăm sóc sau sinh", summary_vi=summary,
+                            specifications="", feedback="", country="", country_evidence="", **evidence)
         lead = dict(url="https://a.example/x", kind="article", evidence_excerpt="A care center in Bangkok opened.",
                     model_input_allowed=True)
         writer = Writer()
@@ -356,6 +454,46 @@ class ScriptCheck(unittest.TestCase):
         self.assertEqual(context["rewrites"], 1)
         self.assertEqual(context["problems"], [])
         self.assertIn("lẫn chữ nước ngoài", writer.calls[1]["rejected_because"][0])
+
+    def test_rewrite_receives_won_conversion_from_the_source(self):
+        class Writer:
+            def ask(self, stage, prompt, data, schema):
+                if "previous_draft" in data:
+                    self.amounts = data["source_amounts"]
+                evidence = (dict(evidence_id=data["source_sentences"][0]["id"]) if "source_sentences" in data
+                            else dict(evidence_quote="예산 6억원"))
+                return dict(title_vi="Hỗ trợ sau sinh",
+                            summary_vi="Huyện dự kiến chi ngân sách 600 triệu won." if "previous_draft" in data
+                            else "Huyện dự kiến chi ngân sách 6 tỷ won.",
+                            specifications="", feedback="", country="", country_evidence="", **evidence)
+        lead = dict(url="https://a.example/x", kind="article",
+                    evidence_excerpt="군은 예산 6억원을 들여 연간 산모 400명을 지원할 계획이다.", model_input_allowed=True)
+        writer = Writer()
+        context = W.draft_story(writer, dict(lead=lead, members=[lead]))
+        self.assertEqual(writer.amounts, [{"source": "Bài gốc", "original": "6억원", "won": 600000000}])
+        self.assertEqual(context["problems"], [])
+
+    def test_semantic_rejection_gets_one_rewrite_and_reverification(self):
+        class Writer:
+            def __init__(self):
+                self.stages = []
+
+            def ask(self, stage, prompt, data, schema):
+                self.stages.append(stage)
+                if stage == "verify":
+                    return dict(supported="dự kiến" in data["draft"]["summary_vi"], reason="Nguồn chỉ nói dự kiến mở.")
+                summary = "Trung tâm dự kiến mở cửa." if "previous_draft" in data else "Trung tâm đã mở cửa."
+                evidence = (dict(evidence_id=data["source_sentences"][0]["id"]) if "source_sentences" in data
+                            else dict(evidence_quote="plans to open"))
+                return dict(title_vi="Trung tâm chăm sóc sau sinh", summary_vi=summary,
+                            specifications="", feedback="", country="", country_evidence="", **evidence)
+        lead = dict(url="https://a.example/x", kind="article",
+                    evidence_excerpt="The care center plans to open.", model_input_allowed=True)
+        writer = Writer()
+        result = W.write_story(writer, dict(lead=lead, members=[lead]))
+        self.assertEqual(result["summary"], "Trung tâm dự kiến mở cửa.")
+        self.assertEqual(writer.stages, ["draft", "verify", "draft", "verify"])
+        self.assertEqual(result["problems"], [])
 
 
 class ExcelCells(unittest.TestCase):

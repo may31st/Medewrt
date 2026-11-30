@@ -1,4 +1,4 @@
-﻿# BC53 weekly cut-off: run on Monday 09:00 for the 10:00 report.
+﻿# BC53 weekly cut-off: run on Monday 06:00 for the 09:30 report.
 # Collects once more, then freezes the snapshot of the previous week (Monday 00:00 – Sunday 23:59:59, Vietnam time).
 #
 # By hand:   powershell -NoProfile -ExecutionPolicy Bypass -File D:\MediNewsReport\run_weekly.ps1
@@ -25,16 +25,17 @@ $backupDir = Join-Path $root "data\backup\weekly"
 New-Item -ItemType Directory -Force $logDir, $weekDir, $backupDir | Out-Null
 $log = Join-Path $logDir "weekly-$($today.ToString('yyyy-MM-dd')).log"
 Add-Content -Path $log -Value "START window=$from..$through $(Get-Date -Format o)" -Encoding utf8
-# Langfuse (telemetry.py, 26/11/2026): one trace per week from collection to the 10:00 send. Each step below runs through
+# Langfuse (telemetry.py, 26/11/2026): one trace per week from collection to the 09:30 send. Each step below runs through
 # `telemetry.py step`, which times it and passes the trace to the command; the command's output still goes to $log.
 # Without Langfuse keys the step just runs the command. Tracing never changes an exit code.
-function Invoke-Step([string]$Name, [string[]]$Command, [switch]$Collect) {
+function Invoke-Step([string]$Name, [string[]]$Command, [switch]$Collect, [string]$Metric = "") {
     $extra = @()
     if ($Collect) { $extra = @("--collect") }
+    if ($Metric) { $extra += @("--metric", $Metric) }
     & python -X utf8 -B telemetry.py step --week $from --name $Name --log $log @extra @Command
     return $LASTEXITCODE
 }
-python -X utf8 -B telemetry.py open --week $from --name "09:00 · Thu thập & dựng báo cáo" --new
+python -X utf8 -B telemetry.py open --week $from --name "06:00 · Thu thập & dựng báo cáo" --new
 
 Copy-Item (Join-Path $root "data\collection.sqlite3") (Join-Path $backupDir "collection-$from.sqlite3") -Force
 # 4 weekly copies (28 days): no backup outlives the 30-day YouTube API storage limit (youtube_retention.py).
@@ -44,7 +45,7 @@ Get-ChildItem $backupDir -Filter "collection-*.sqlite3" | Sort-Object Name -Desc
 if (-not $NoCollect) {
     # Look back 9 days (previous Monday 00:00 to now, plus margin); each route also catches up from its last
     # successful run. Higher limit than the daily run because this is the last pass before the cut-off.
-    $collectExit = Invoke-Step "Thu thập" @("python", "-X", "utf8", "-B", "collect.py", "run", "--days", "9", "--limit", "100") -Collect
+    $collectExit = Invoke-Step "Thu thập" @("python", "-X", "utf8", "-B", "collect.py", "run", "--days", "9", "--limit", "100") -Collect -Metric "collect"
     Add-Content -Path $log -Value "COLLECT exit=$collectExit" -Encoding utf8
 }
 
@@ -64,7 +65,7 @@ if (Test-Path $prevManifest) {
 $snapshot = Join-Path $weekDir "items-${from}_${through}.jsonl"
 $null = Invoke-Step "Xuất kho tin" @("python", "-X", "utf8", "-B", "collect.py", "export")
 $exportExit = Invoke-Step "Cắt tuần (snapshot)" (@("python", "-X", "utf8", "-B", "collect.py", "export", "--window-from", $from,
-    "--window-through", $through) + $cutoffArg + @("--output", $snapshot))
+    "--window-through", $through) + $cutoffArg + @("--output", $snapshot)) -Metric "snapshot"
 $null = Invoke-Step "Sức khỏe tuyến" @("python", "-X", "utf8", "-B", "route_health.py")
 # Source portfolio: topic gate for noisy general feeds, retire dead routes after 28 days (logged, reversible).
 $null = Invoke-Step "Danh mục nguồn" @("python", "-X", "utf8", "-B", "portfolio.py", "--apply")
@@ -72,7 +73,7 @@ $null = Invoke-Step "Danh mục nguồn" @("python", "-X", "utf8", "-B", "portfo
 # (data/audit_calibration.json, agreement >= 0.8, current rubric). No labels needed each week.
 $null = Invoke-Step "Tự kiểm phân phối" @("python", "-X", "utf8", "-B", "auto_audit.py", "weekly", $snapshot)
 # The report itself (weekly_report.py): screening, ranking, Vietnamese summaries, Excel + e-mail in reports\weekly\<Monday>.
-# Sending happens at 10:00 in run_report.ps1; if this step fails, that task builds the report again before sending.
+# Sending happens at 09:30 in run_report.ps1; if this step fails, that task builds the report again before sending.
 if ($exportExit -eq 0) {
     $reportExit = Invoke-Step "Dựng báo cáo" @("python", "-X", "utf8", "-B", "weekly_report.py", "build", "--week", $from)
     Add-Content -Path $log -Value "REPORT exit=$reportExit" -Encoding utf8

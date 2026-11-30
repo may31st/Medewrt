@@ -18,6 +18,11 @@ Nếu nội dung hiện có chưa phân biệt được phạm vi, dùng review 
 ONLY_HASHTAGS = re.compile(r"(?:\s*#[^\s#]+)+\s*")
 SOCIAL_KINDS = {"post", "video"}
 FLAG = "Cần rà phạm vi"
+UNCERTAIN = "Phạm vi chưa chắc"
+
+
+def is_scope_flag(note):
+    return any(note == label or note.startswith(label + ":") for label in (FLAG, UNCERTAIN))
 
 
 def first_route(lead, judged, *, owner_rules=True):
@@ -96,8 +101,8 @@ def screen_kept(jev, luna, stories, cache, workers):
         review.update(score=score, jev_route=route, reason=reason)
         if route == "keep":
             review["status"] = "jev_keep"
-        elif alternate or (route == "drop" and score <= screen.THRESHOLDS_V4["drop"]
-                           and result["evidence"] == "excerpt"):
+        elif alternate or (result["evidence"] == "excerpt" and
+                           (route == "luna" or (route == "drop" and score <= screen.THRESHOLDS_V4["drop"]))):
             reviews.append((story, primary, alternate))
 
     def classify(entry):

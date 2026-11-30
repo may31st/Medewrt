@@ -245,6 +245,23 @@ class MergeStandIn(unittest.TestCase):
 
 
 class BuildV3(unittest.TestCase):
+    def test_luna_reviews_ambiguous_posts_with_excerpt_before_writing(self):
+        from test_report_phase import WeeklyReport
+
+        helper = WeeklyReport("test_empty_week_still_has_an_email")
+        lead = helper.record(1, kind="post", title="Midwife for maternal visits",
+                             evidence_excerpt="The hospital provides home visits after childbirth.")
+        title = helper.record(2, kind="post", title="A maternity clinic", evidence_excerpt="")
+        stories = [dict(item_id=str(i), route="keep", flags=[], lead=r, members=[r])
+                   for i, r in enumerate((lead, title))]
+        jev = ScriptedJev({"scope_confinement": 0.05, "scope_postpartum": 0.4})
+        luna = FakeLuna()
+        W.scope_routing.screen_kept(jev, luna, stories, screen.Cache(None), 1)
+        self.assertEqual(stories[0]["scope_review"]["status"], "luna_keep")
+        self.assertNotIn(W.scope_routing.FLAG, stories[0]["flags"])
+        self.assertEqual(stories[1]["scope_review"]["status"], "pending")
+        self.assertEqual([c["stage"] for c in luna.calls], ["classify"])
+
     def test_selective_scope_checks_an_available_second_source_before_dropping_cluster(self):
         from test_report_phase import WeeklyReport
 
@@ -305,7 +322,7 @@ class BuildV3(unittest.TestCase):
         self.assertEqual(len(scope_jev.calls), 2)
         self.assertEqual(len(scope_asks), 2)
 
-    def build(self, variant, jev):
+    def build(self, variant, jev, **options):
         from test_report_phase import WeeklyReport  # helpers only; imported here so its tests do not run twice
         helper = WeeklyReport("test_empty_week_still_has_an_email")
         tmp = tempfile.TemporaryDirectory()
@@ -315,7 +332,7 @@ class BuildV3(unittest.TestCase):
         luna = FakeLuna()
         out, manifest = W.build(monday, jev=jev, luna=luna, out_dir=folder / "out", snapshot_dir=folder, blocklist=set(),
                                 history=set(), cache=screen.Cache(None), gated={}, author_country=lambda record: None,
-                                variant=variant)
+                                variant=variant, **options)
         decisions = json.loads((out / "decisions.json").read_text(encoding="utf-8"))
         return manifest, decisions, luna
 
@@ -325,6 +342,45 @@ class BuildV3(unittest.TestCase):
         self.assertEqual(manifest["verified_by"], {"jev": 2})
         self.assertNotIn("R5", manifest["rankings"])
         self.assertTrue({"R2", "SJ", "J3B", "R2F", "SJF", "J3BF"} <= set(manifest["rankings"]))
+
+    def test_official_build_uses_only_sjf_and_dedicated_detail(self):
+        detail = ScriptedJev()
+        calls = []
+        call = detail.call
+        detail.call = lambda stage, state, questions: (calls.append(stage), call(stage, state, questions))[1]
+        manifest, _, _ = self.build("v4", ScriptedJev(), sjf_only=True, detail_jev=detail)
+        self.assertEqual(set(manifest["rankings"]), {"SJF"})
+        self.assertEqual(set(manifest["sg_moved"]), {"SJF"})
+        self.assertEqual(calls.count(screen.DETAIL_STAGE), 2)
+        self.assertTrue(set(calls) <= {screen.DETAIL_STAGE, "same_event_vi", "verify"})
+        self.assertEqual(manifest["score_coverage"], {"scored": 2, "total": 2})
+
+    def test_official_build_flags_missing_scores_when_detail_budget_is_exhausted(self):
+        from luna import ModelError
+
+        class ExhaustedDetail(ScriptedJev):
+            def call(self, stage, state, questions):
+                raise ModelError("Đã chạm giới hạn số lần gọi model")
+
+        manifest, decisions, _ = self.build("v4", ScriptedJev(), sjf_only=True, detail_jev=ExhaustedDetail())
+        self.assertEqual(manifest["score_coverage"], {"scored": 0, "total": 2})
+        self.assertTrue(all(any(flag.startswith("Chưa có điểm xếp hạng:") for flag in d["flags"]) for d in decisions))
+        top, note = W._email_selection([{"score": None}, {"score": 1.5}], {"score_coverage": {"scored": 1, "total": 2}})
+        self.assertEqual(top, [{"score": 1.5}])
+        self.assertIn("tạm thời", note)
+
+    def test_conflict_notes_require_quotes_from_their_attributed_urls(self):
+        from unittest.mock import Mock, patch
+
+        a, b = "https://a.example/report", "https://b.example/report"
+        story = {"independent": 2, "members": [{"url": a}, {"url": b}]}
+        model = Mock()
+        model.ask.return_value = dict(a_url=a, b_url=b, a_quote="Gói 10 ngày", b_quote="Gói 12 ngày")
+        with patch.object(W, "evidence_for", side_effect=[("Gói 10 ngày", "excerpt"), ("Gói 12 ngày", "excerpt")]):
+            self.assertEqual(W.conflict_notes(model, story), [f"Nguồn mâu thuẫn: Gói 10 ngày ({a}) | Gói 12 ngày ({b})"])
+        model.ask.return_value["a_quote"] = "Gói 12 ngày"
+        with patch.object(W, "evidence_for", side_effect=[("Gói 10 ngày", "excerpt"), ("Gói 12 ngày", "excerpt")]):
+            self.assertEqual(W.conflict_notes(model, story), [])
 
     def test_v4_manifest_and_questions_asked(self):
         jev = ScriptedJev()
@@ -342,6 +398,39 @@ class BuildV3(unittest.TestCase):
         self.assertEqual(manifest["thresholds"]["owner_rules"], 0.85)
         self.assertEqual(set(manifest["sg_moved"]), {"SJF", "J3BF"})
         self.assertTrue(all(d.get("j3b") is not None for d in decisions if d["route"] == "keep"))
+
+    def test_a_reads_its_labels_in_the_same_detail_call_and_sjf_stays_official(self):
+        class ATrialJev(ScriptedJev):
+            def call(self, stage, state, questions):
+                answers = super().call(stage, state, questions)
+                if "a_usefulness" in questions:
+                    self.asserted_combined = set(screen.DETAIL_V4) <= set(questions)
+                    answers["a_usefulness"] = dict(type="score", score=3, confidence=.96, probabilities={"3": .96})
+                    answers["a_timing"] = dict(type="score", score=3, confidence=.96, probabilities={"3": .96})
+                    answers["a_evidence"] = dict(type="noul", noul=.96)
+                    if self.values.get("old_floor"):
+                        for key in ("usefulness", "usefulness_v3b"):
+                            answers[key] = dict(type="score", score=0, confidence=1, probabilities={"0": 1})
+                return answers
+
+        original, _, _ = self.build("v4", ScriptedJev())
+        jev = ATrialJev()
+        manifest, decisions, _ = self.build("v4", jev, parallel_a=True)
+        self.assertTrue(jev.asserted_combined)
+        self.assertEqual(manifest["official_ranking"], "SJF")
+        self.assertEqual(manifest["rankings"]["SJF"], original["rankings"]["SJF"])
+        self.assertEqual(manifest["ranking_a"]["email"], manifest["rankings"]["A"])
+        self.assertTrue(manifest["rankings"]["A"])
+        self.assertTrue(all(row["ranking_a"]["period"] == "planned" for row in decisions if row["route"] == "keep"))
+        rescued, rows, _ = self.build("v4", ATrialJev({"old_floor": True}), parallel_a=True)
+        self.assertEqual(rescued["rankings"]["SJF"], [])
+        self.assertEqual(set(rescued["ranking_a"]["email"]), {row["item_id"] for row in rows})
+        self.assertTrue(all(row["route"] == "drop" for row in rows))
+
+        fallback = ScriptedJev(fail={"screen_detail_a"})
+        recovered, _, _ = self.build("v4", fallback, parallel_a=True)
+        self.assertEqual(recovered["rankings"]["SJF"], original["rankings"]["SJF"])
+        self.assertEqual(recovered["ranking_a"]["email"], [])
 
     def test_high_keyword_with_low_scope_goes_to_luna_in_v3_only(self):
         low = {"scope_postpartum": 0.4, "scope_confinement": 0.1}

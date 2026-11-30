@@ -1,5 +1,5 @@
-﻿# BC53 weekly report e-mail: run on Monday 10:00, after run_weekly.ps1 (09:00) has frozen last week's snapshot.
-# Builds the report if the 09:00 run did not, then sends it to every enabled recipient once (BRD FR-07):
+﻿# BC53 weekly report e-mail: run on Monday 09:30, after run_weekly.ps1 (06:00) has frozen last week's snapshot.
+# Builds the report if the 06:00 run did not, then sends it to every enabled recipient once (BRD FR-07):
 # a week with no news still sends an e-mail. A re-run never sends twice to the same address (send_attempts).
 #
 # By hand:   powershell -NoProfile -ExecutionPolicy Bypass -File D:\MediNewsReport\run_report.ps1 [-WeekStart 2026-11-09]
@@ -24,7 +24,7 @@ function Invoke-Step([string]$Name, [string[]]$Command) {
     & python -X utf8 -B telemetry.py step --week $from --name $Name --log $log @Command
     return $LASTEXITCODE
 }
-python -X utf8 -B telemetry.py open --week $from --name "10:00 · Gửi email & đánh giá"
+python -X utf8 -B telemetry.py open --week $from --name "09:30 · Gửi email & đánh giá"
 $exitCode = Invoke-Step "Gửi email" @("python", "-X", "utf8", "-B", "weekly_report.py", "send", "--week", $from)
 # Weekly eval (docs/Eval Plan v2 2026-11-25.md): SLIs + golden labelling sheet. Reads only; never blocks or changes the send.
 if (Test-Path (Join-Path $root "reports\weekly\$from\manifest.json")) {

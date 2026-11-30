@@ -261,6 +261,20 @@ class WeeklyRun(unittest.TestCase):
         import sys
         self.assertEqual(telemetry.step("2026-11-16", "x", [sys.executable, "-c", "raise SystemExit(4)"], config={}), 4)
 
+    def test_step_records_local_metric_without_langfuse(self):
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            log = Path(tmp) / "weekly.log"
+            code = telemetry.step("2026-11-23", "Cắt tuần", [sys.executable, "-c", "print('snapshot')"],
+                                  log=log, config={}, metric="snapshot")
+            line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("MEASURE "))
+        result = json.loads(line.removeprefix("MEASURE "))
+        self.assertEqual((code, result["week"], result["key"], result["exit"]), (0, "2026-11-23", "snapshot", 0))
+        self.assertGreaterEqual(result["ms"], 0)
+
     def test_collection_spans_group_runs_by_mode(self):
         import os
         import sqlite3

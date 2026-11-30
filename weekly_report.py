@@ -31,6 +31,7 @@ from tempfile import NamedTemporaryFile
 
 from openpyxl import Workbook
 
+import ranking_a
 import ranking_s
 import scope_routing
 import screen
@@ -80,6 +81,19 @@ country_evidence: đoạn trích nguyên văn ngắn từ evidence chứa chi ti
 # The report draft also names the country the text points to (18/11/2026): no extra model call.
 REPORT_DRAFT = schema(title_vi=STRING, summary_vi=STRING, evidence_quote=STRING, specifications=STRING,
                       feedback=STRING, country=STRING, country_evidence=STRING)
+REPORT_REPAIR = schema(title_vi=STRING, summary_vi=STRING, evidence_id=STRING, specifications=STRING,
+                       feedback=STRING, country=STRING, country_evidence=STRING)
+REPAIR_PROMPT = """
+Sửa bản nháp tiếng Việt dựa hoàn toàn vào các đoạn trong source_sentences. Giữ các ý có căn cứ, bỏ ý không đối chiếu
+được và xử lý lý do bị chặn trong rejected_because. Giữ đúng trạng thái dự kiến hay đã xảy ra, đối tượng, số, đơn vị,
+và mốc thời gian. Đối chiếu source_amounts khi có. Khi nguồn mâu thuẫn, ghi từng giá trị cùng nguồn tương ứng hoặc bỏ
+chi tiết đang tranh chấp. Giữ tên riêng khi cần. Không đưa lời khuyên, khuyến nghị hay thông tin ngoài nguồn.
+evidence_id phải là mã của đúng đoạn hỗ trợ nội dung, hoặc chuỗi rỗng nếu không có. Không tự chép lại đoạn trích.
+specifications, feedback, country và country_evidence dùng cùng quy tắc: để rỗng nếu thiếu căn cứ, country là mã ISO
+hai chữ và country_evidence là nguyên văn từ bài gốc. Nếu chỉ một câu hoặc một chi tiết bị bác, giữ phần còn
+lại có căn cứ. Khi chưa thể kiểm chứng đủ, viết một câu trung tính, chỉ nêu ý chính mà đoạn đã chọn hỗ trợ.
+Đặt tên riêng nguyên dạng của nguồn trong ngoặc hoặc cách khỏi từ tiếng Việt bằng khoảng trắng.
+""".strip()
 VERIFY_PROMPT = """
 Kiểm tra từng khẳng định trong tiêu đề, tóm tắt, thông số và phản hồi. Chỉ chấp nhận nếu mọi khẳng định được
 evidence hoặc other_sources hỗ trợ. Kiểm kỹ số, đơn vị, tên, hiệu quả; phân biệt chủ đề nghiên cứu với kết quả
@@ -391,34 +405,45 @@ def classify_with_luna(luna, story):
     return decision
 
 
-def detail_and_floor(jev, luna, kept, cache, workers=8):
+def detail_and_floor(jev, luna, kept, cache, workers=8, *, a_window=None):
     """screen-v4, second request: the Nouls/Scores used only for kept stories, plus J3b. Then the usefulness floor: a story
     both usefulness questions expect below screen.FLOOR_USEFULNESS is dropped. Stories without Jev answers, or whose
     dimension stays unclear, are classified by Luna as before. Changes the stories in place."""
     def one(story):
-        state, _ = screen.state_for(story["lead"])
+        state, evidence = screen.state_for(story["lead"])
         if state is None or not story.get("answers"):
             return None
+        if a_window and evidence == "excerpt":
+            enriched = dict(state, published_at=story["lead"].get("published_at"), **a_window)
+            try:
+                detail = screen.ask(jev, "screen_detail_a", enriched, screen.DETAIL_V4 | ranking_a.QUESTIONS, cache)
+            except ModelError:
+                pass  # Keep the original detail path available if the experimental questions fail.
+            else:
+                story["a_vote"] = ranking_a.vote(detail, evidence)
+                return {key: detail[key] for key in screen.DETAIL_V4}
         try:
             return screen.ask(jev, screen.DETAIL_STAGE, state, screen.DETAIL_V4, cache)
-        except ModelError:
+        except ModelError as exc:
+            story["jev_error"] = str(exc)
             return None
     with ThreadPoolExecutor(max_workers=workers) as pool:
         details = list(pool.map(one, kept))
     need_luna = []
     for story, detail in zip(kept, details):
         if detail is None:
-            if story.get("answers") is not None:
-                story["jev_error"] = "Jev lỗi ở câu hỏi chi tiết"
             story["answers"] = None  # handled like a kept story without Jev answers
         else:
             story["answers"] = {**story["answers"], **detail}
             story["j3b"] = round(ranking_s.expected(detail["usefulness_v3b"]), 3)
+            rule = max(story["answers"].get(name, 0) for name in screen.OWNER_RULES)
+            soft_excluded = screen.OWNER_RULE_SOFT <= rule < screen.OWNER_RULE_AT and story["j3b"] < screen.OWNER_RULE_SOFT_J3B
             if max(ranking_s.expected(detail["usefulness"]), story["j3b"]) < screen.FLOOR_USEFULNESS:
+                if a_window and not soft_excluded:
+                    story["a_floor_candidate"] = True
                 story.update(route="drop", route_reason="Ít giá trị cho Khối Kinh doanh (Jev: hữu ích < 0,5)")
                 continue
-            rule = max(story["answers"].get(name, 0) for name in screen.OWNER_RULES)
-            if screen.OWNER_RULE_SOFT <= rule < screen.OWNER_RULE_AT and story["j3b"] < screen.OWNER_RULE_SOFT_J3B:
+            if soft_excluded:
                 story.update(route="drop", route_reason="Jev: thuộc trường hợp loại trừ")  # same reason as route_v4
                 continue
         if story.get("luna") is None and (story["answers"] is None or screen.dimension_v3(story["answers"]) is None):
@@ -450,18 +475,46 @@ def contradiction(jev, story, cache=None):
         return None
 
 
+def conflict_notes(luna, story):
+    """Match potentially conflicting facts to attributable evidence before publishing them."""
+    sources = []
+    for record in story["members"]:
+        text, level = evidence_for(record)
+        if level == "excerpt" and text[:2500] not in {source["text"] for source in sources}:
+            sources.append(dict(url=record["url"], text=text[:2500]))
+        if len(sources) == 5:
+            break
+    if story["independent"] < 2 or len(sources) < 2:
+        return []
+    prompt = ("Tìm một mâu thuẫn có thật về cùng chỉ tiêu, đối tượng, đơn vị và thời điểm. "
+              "Nếu có, điền a_url, b_url bằng đúng hai URL đã cho và a_quote, b_quote bằng đoạn nguyên văn ngắn "
+              "chứa từng giá trị. Nếu không thấy mâu thuẫn hoặc thiếu căn cứ, để cả bốn trường rỗng.")
+    try:
+        result = luna.ask("conflict_sources", prompt, sources, schema(a_url=STRING, b_url=STRING, a_quote=STRING, b_quote=STRING))
+    except ModelError:
+        return []
+    evidence = {source["url"]: " ".join(source["text"].split()) for source in sources}
+    a, b = result.get("a_url"), result.get("b_url")
+    quotes = [" ".join((result.get(f"{key}_quote") or "").split()) for key in ("a", "b")]
+    if (a == b or a not in evidence or b not in evidence or quotes[0] == quotes[1]
+            or not all(quote and quote in evidence[url] for quote, url in zip(quotes, (a, b)))):
+        return []
+    return [f"Nguồn mâu thuẫn: {quotes[0]} ({a}) | {quotes[1]} ({b})"]
+
+
 def draft_story(writer, story):
     """Draft with one rewrite if the code checks fail. Returns a context dict; raises ModelError."""
     lead = story["lead"]
     evidence, level = evidence_for(lead)
-    others = []
+    others, other_urls = [], []
     for record in story["members"]:
         if record is not lead:
             text, _ = evidence_for(record)
             if text:
                 others.append(dict(source=registrable_domain(record["url"]), text=text[:1500]))
+                other_urls.append(record["url"])
     data = dict(evidence=evidence, evidence_level=level, kind=lead["kind"], other_sources=others[:3])
-    pool = " ".join((evidence + " " + " ".join(o["text"] for o in others)).split())
+    pool = " ".join((evidence + " " + " ".join(o["text"] for o in data["other_sources"])).split())
 
     def checks(draft):
         problems = []
@@ -475,18 +528,43 @@ def draft_story(writer, story):
         problems += script_problems(draft, pool)
         return quote, problems
 
+    def rewrite(previous, reasons):
+        source_sentences = []
+        amounts = []
+        inputs = [(lead["url"], "Bài gốc", evidence), *(
+            (url, other["source"], other["text"]) for url, other in zip(other_urls, data["other_sources"]))]
+        for url, name, text in inputs:
+            for sentence in re.split(r"\n+|(?<=[.!?])\s+|(?<=[。！？])", text):
+                sentence = " ".join(sentence.split())
+                if sentence:
+                    source_sentences.append(dict(id=f"S{len(source_sentences) + 1}", url=url, source=name, text=sentence))
+            for match in KOREAN_VALUE.finditer(text):
+                if not match["measure"].startswith("원"):
+                    continue
+                original = match.group()
+                amount = korean_value(match["quantity"])
+                item = dict(source=name, original=original, won=int(amount) if amount.is_integer() else amount)
+                if item not in amounts:
+                    amounts.append(item)
+        retry = dict(kind=lead["kind"], evidence_level=level, previous_draft=previous, rejected_because=reasons,
+                     source_amounts=amounts[:20], source_sentences=source_sentences)
+        updated = writer.ask("draft", REPAIR_PROMPT, retry, REPORT_REPAIR)
+        chosen = next((s for s in source_sentences if s["id"] == updated.get("evidence_id")), {})
+        updated = {**updated, "evidence_quote": chosen.get("text", "")}
+        _, problems = checks(updated)
+        return dict(draft=updated, quote=chosen.get("text", ""), quote_url=chosen.get("url"),
+                    problems=problems, rewrites=context["rewrites"] + 1)
+
     draft = writer.ask("draft", DRAFT_PROMPT, data, REPORT_DRAFT)
     quote, problems = checks(draft)
-    first_problems, rewrites = problems, 0
-    if problems:  # one rewrite with the reason; the code checks again
-        retry = dict(data, previous_draft=draft, rejected_because=problems,
-                     rule="Sửa bản nháp: evidence_quote chép nguyên văn từ evidence, mọi con số phải có trong nguồn, "
-                          "viết bằng tiếng Việt; tên gốc chỉ giữ khi cần và tách bằng dấu cách hoặc ngoặc.")
-        draft = writer.ask("draft", DRAFT_PROMPT, retry, REPORT_DRAFT)
-        quote, problems = checks(draft)
-        rewrites = 1
-    return dict(draft=draft, quote=quote, problems=problems, first_problems=first_problems, rewrites=rewrites,
-                evidence=evidence, others=others, pool=pool)
+    context = dict(draft=draft, quote=quote, problems=problems, rewrites=0,
+                   evidence=evidence, others=others, pool=pool, rewrite=rewrite, quote_url=None)
+    if problems:
+        try:
+            context.update(rewrite(draft, problems))
+        except ModelError:
+            pass  # preserve the original check reason if a rewrite is unavailable
+    return context
 
 
 def verify_story(verifier, context):
@@ -501,7 +579,7 @@ def verify_story(verifier, context):
     if checked["supported"] is True:
         return []
     reason = " ".join(checked["reason"].split())
-    return ["Tóm tắt chưa được xác minh: " + (reason[:160] + "…" if len(reason) > 160 else reason)]
+    return ["Tóm tắt chưa được xác minh: " + (reason[:600] + "…" if len(reason) > 600 else reason)]
 
 
 VERIFY_ACCEPT, VERIFY_REJECT = 0.3, 0.7
@@ -530,33 +608,41 @@ def jev_verify(jev, context, cache):
 
 def write_story(luna, story, verifier=None, jev=None, cache=None):
     """Vietnamese title and summary for one story; never raises. `verifier` defaults to the writer.
-    With `jev` (variant v2), Jev checks first and Luna only sees the uncertain band and Jev errors (J1)."""
+    A code-check repair may be followed by one content repair. Jev's routing thresholds still apply."""
     lead = story["lead"]
     try:
         context = draft_story(luna, story)
     except ModelError as exc:
         return dict(title=lead.get("title") or "", summary=MISSING, problems=["Chưa tóm tắt được: " + str(exc)],
                     verified_by="none")
-    draft, problems = context["draft"], list(context["problems"])
-    verified_by, jev_answers = "none", None
-    if not problems:
+    def verify(current):
+        if current["problems"]:
+            return list(current["problems"]), "none", None
         if jev is not None:
-            verdict, jev_answers, problem = jev_verify(jev, context, cache if cache is not None else screen.Cache(None))
+            verdict, answers, problem = jev_verify(jev, current, cache if cache is not None else screen.Cache(None))
             verified_by = "jev" if verdict in ("accept", "reject") else f"luna ({verdict})"
             if problem:
-                problems.append(problem)
-            elif verdict not in ("accept",):
-                problems += verify_story(verifier or luna, context)
+                return [problem], verified_by, answers
+            return ([] if verdict == "accept" else verify_story(verifier or luna, current)), verified_by, answers
+        return verify_story(verifier or luna, current), "luna", None
+
+    problems, verified_by, jev_answers = verify(context)
+    if any(p.startswith("Tóm tắt chưa được xác minh:") for p in problems):
+        try:
+            context.update(context["rewrite"](context["draft"], problems))
+        except ModelError:
+            pass  # preserve the failed verification result
         else:
-            verified_by = "luna"
-            problems += verify_story(verifier or luna, context)
+            problems, verified_by, jev_answers = verify(context)
+    draft = context["draft"]
     result = dict(title=draft["title_vi"] or lead.get("title") or "", summary=draft["summary_vi"] or MISSING,
                   specifications=draft["specifications"], feedback=draft["feedback"], quote=context["quote"],
                   problems=problems, text_country=grounded_country(draft, context["pool"]),
-                  verified_by=verified_by, jev_verify=jev_answers, draft_shown=dict(
+                  draft_evidence=dict(id=draft.get("evidence_id"), url=context["quote_url"], quote=context["quote"]),
+                  verified_by=verified_by, jev_verify=jev_answers, draft_rewrites=context["rewrites"], draft_shown=dict(
                       title_vi=draft["title_vi"], summary_vi=draft["summary_vi"]))
     if problems:  # keep the story, but never show text that failed a check (BRD 3.6: no information beyond the source)
-        result.update(summary=MISSING, specifications="", feedback="")
+        result.update(title=lead.get("title") or MISSING, summary=MISSING, specifications="", feedback="")
     return result
 
 
@@ -669,25 +755,63 @@ class CachedModel:
 
 # ---------- numbers: compare values, not spellings ----------
 
-MULTIPLIERS = {"万": 1e4, "만": 1e4, "億": 1e8, "억": 1e8, "千": 1e3, "천": 1e3, "mila": 1e3, "mil": 1e3, "nghìn": 1e3,
+MULTIPLIERS = {"万": 1e4, "萬": 1e4, "vạn": 1e4, "만": 1e4, "億": 1e8, "억": 1e8, "千": 1e3, "천": 1e3, "mila": 1e3, "mil": 1e3, "nghìn": 1e3,
                "ngàn": 1e3, "k": 1e3, "triệu": 1e6, "million": 1e6, "millions": 1e6, "millones": 1e6, "juta": 1e6,
                "milioni": 1e6, "miljoen": 1e6, "milhões": 1e6, "tỷ": 1e9, "billion": 1e9, "百万": 1e6}
-VALUE = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)*)(?![\d])(?:\s*(" + "|".join(sorted(map(re.escape, MULTIPLIERS), key=len, reverse=True))
+UNITS = [re.escape(u) if u != "triệu" else r"triệu(?!\s+chứng\b)" for u in sorted(MULTIPLIERS, key=len, reverse=True)]
+VALUE = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)*)(?![\d])(?:\s*(" + "|".join(UNITS)
                    + r")(?![a-zà-ỹ]))?", re.I)
+SPACED_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\d.,])")
+DOMAIN = re.compile(r"https?://[^\s<>()]+|(?<![\w@])(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,12}\b", re.I)
+KOREAN_SCALES = {"억": 1e8, "천만": 1e7, "만": 1e4, "천": 1e3}
+KOREAN_NUM = r"\d+(?:[.,]\d+)*"
+KOREAN_SCALE = r"천만|억|만|천"
+KOREAN_VALUE = re.compile(rf"(?<![\d.,])(?P<quantity>(?:{KOREAN_NUM}\s*여?\s*(?:{KOREAN_SCALE})\s*)+"
+                          rf"(?:{KOREAN_NUM}\s*)?)(?P<measure>원대?|㎡|m²)")
+ENGLISH_ONES = dict(zip("one two three four five six seven eight nine".split(), range(1, 10)))
+ENGLISH_TENS = dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20, 100, 10)))
+ENGLISH_NUMBERS = {**ENGLISH_ONES, **ENGLISH_TENS, **dict(zip(
+    "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(), range(10, 20)))}
+ENGLISH_QUANTITY = re.compile(
+    r"\b(" + "|".join(ENGLISH_NUMBERS) + r")(?:[- ](" + "|".join(ENGLISH_ONES) + r"))?"
+    r"(?=[\s-]+(?:percent|days?|weeks?|months?|years?|states?|participants?|people|women|rooms?)\b)", re.I)
+TURKISH_TENS = {"yirmi": 20, "otuz": 30, "kırk": 40, "elli": 50, "altmış": 60,
+                "yetmiş": 70, "seksen": 80, "doksan": 90}
+TURKISH_QUANTITY = re.compile(
+    r"\b(?:(yüz|bin)\s+)?(" + "|".join(TURKISH_TENS) + r")(?=\s+(?:gün|hafta|ay|yıl)\b)", re.I)
+
+
+def decimal_value(raw):
+    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw):
+        return float(re.sub(r"[.,]", "", raw))
+    return float(raw.replace(",", "."))
+
+
+def korean_value(quantity):
+    parts = re.findall(rf"({KOREAN_NUM})\s*여?\s*({KOREAN_SCALE})?", quantity)
+    return sum(decimal_value(raw) * KOREAN_SCALES.get(scale, 1) for raw, scale in parts)
 
 
 def values(text):
     """Absolute values of the numbers in a text: 179만 = 1,79 triệu = 1790000; 43mila = 43.000 = 43000."""
-    out = set()
-    for match in VALUE.finditer(text or ""):
+    text = DOMAIN.sub(" ", text or "")
+    text = SPACED_THOUSANDS.sub(lambda match: re.sub(r"\s", "", match.group()), text)
+    out = {korean_value(m["quantity"]) for m in KOREAN_VALUE.finditer(text)}
+    text = KOREAN_VALUE.sub(" ", text)
+    for match in ENGLISH_QUANTITY.finditer(text):
+        first, second = (part.lower() if part else "" for part in match.groups())
+        if not second or first in ENGLISH_TENS:
+            out.add(float(ENGLISH_NUMBERS[first] + ENGLISH_ONES.get(second, 0)))
+    for match in TURKISH_QUANTITY.finditer(text):
+        word = match[2].replace("I", "ı").lower()
+        if not match[1] and word in TURKISH_TENS:
+            out.add(float(TURKISH_TENS[word]))
+    for match in VALUE.finditer(text):
         raw, unit = match.group(1), (match.group(2) or "").lower()
-        if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw):
-            number = float(re.sub(r"[.,]", "", raw))
-        else:
-            try:
-                number = float(raw.replace(",", "."))
-            except ValueError:
-                continue
+        try:
+            number = decimal_value(raw)
+        except ValueError:
+            continue
         out.add(round(number * MULTIPLIERS.get(unit, 1), 6))
     return out
 
@@ -710,7 +834,8 @@ FOREIGN_SCRIPT = ("Ͱ-ϿЀ-ӿ֐-׿؀-ۿݐ-ݿऀ-ॿ฀-๿"
                   "぀-ヿ㐀-䶿一-鿿가-힯יִ-﷿ﹰ-﻿")
 FOREIGN_CHAR = re.compile(f"[{FOREIGN_SCRIPT}]")
 # A Vietnamese word running straight into another script ("làmพ่อแม่", "Miזם"); a brand such as "熊猫布布Pro" is fine.
-GLUED = re.compile(f"[a-zß-ɏḁ-ỿ][{FOREIGN_SCRIPT}]")
+LATIN_WORD = "A-Za-zÀ-ɏḀ-ỿ"
+GLUED = re.compile(f"[{LATIN_WORD}]+[{FOREIGN_SCRIPT}]+")
 VN_MARKED = set("đĐ") | {chr(c) for c in range(0x00c0, 0x1f00)
                          if chr(c).isalpha() and len(unicodedata.normalize("NFD", chr(c))) > 1}
 
@@ -727,8 +852,11 @@ def script_problems(draft, source=None):
         foreign = FOREIGN_CHAR.findall(text)
         if letters and len(foreign) > 0.4 * len(letters):
             problems.append(f"Phần {name} không viết bằng tiếng Việt")
-        elif GLUED.search(text):
-            problems.append(f"Phần {name} lẫn chữ nước ngoài giữa từ tiếng Việt: " + GLUED.search(text).group())
+        else:
+            for mixed in GLUED.findall(text):
+                if source is None or not re.search(rf"(?<![{LATIN_WORD}]){re.escape(mixed)}", source):
+                    problems.append(f"Phần {name} lẫn chữ nước ngoài giữa từ tiếng Việt: " + mixed)
+                    break
     latin = [c for c in draft.get("summary_vi") or "" if c.isalpha() and not FOREIGN_CHAR.match(c)]
     if len(latin) >= 40 and sum(c in VN_MARKED for c in latin) < 0.05 * len(latin):
         problems.append("Phần tóm tắt không viết bằng tiếng Việt")
@@ -768,7 +896,7 @@ def scopes_of(a):
 
 def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, workers=8, snapshot_dir=WEEKLY,
           cache=None, gated=None, author_country=None, variant=OFFICIAL_VARIANT, shadow_jev=None,
-          selective_scope=True, scope_jev=None):
+          selective_scope=True, scope_jev=None, parallel_a=False, sjf_only=False, detail_jev=None):
     """variant "v1": the report as sent until 19/11/2026. "v2" (docs/Jev Usage Review 2026-11-18.md): Jev also merges
     news stories (J2) and checks summaries before Luna (J1); battery screen-v2 adds the re-rank Nouls (J3, ranking R5,
     used for the file) and the ad-gain Noul (J4). "v3" (official from 19/11/2026, docs/System Upgrade 2026-11-19.md):
@@ -779,13 +907,31 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         raise ValueError("variant phải là " + ", ".join(VARIANTS))
     v2, v3, v4 = variant == "v2", variant in ("v3", "v4"), variant == "v4"  # v4 = v3 with battery screen-v4
     selective_scope = v4 and selective_scope
+    sjf_only = v4 and sjf_only
+    parallel_a = v4 and parallel_a and not sjf_only
+    if sjf_only:
+        shadow_jev = None
+    detail_jev = detail_jev if detail_jev is not None else jev
     jev_checks = v2 or v3  # J1 + J2
     cache = cache if cache is not None else screen.Cache()
     snapshot, manifest_path, extra_path = snapshot_paths(monday, snapshot_dir)
     author_country = AuthorCountry() if author_country is None else author_country
     if not snapshot.exists():
         raise FileNotFoundError(f"Chưa có snapshot tuần {snapshot.name}; chạy run_weekly.ps1 trước")
-    telemetry.stage("Đọc snapshot & gộp tin")  # Langfuse stages of the build (no-op outside telemetry.run)
+    stage_ms = Counter()
+    active_stage = None
+    stage_started = perf_counter()
+
+    def mark(key, name=None, **metadata):
+        nonlocal active_stage, stage_started
+        now = perf_counter()
+        if active_stage:
+            stage_ms[active_stage] += (now - stage_started) * 1000
+        active_stage, stage_started = key, now
+        if name:
+            telemetry.stage(name, **metadata)
+
+    mark("merge", "Đọc snapshot & gộp tin")
     records = read_jsonl(snapshot)
     extra = read_jsonl(extra_path)
     window = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
@@ -824,7 +970,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             for record in story["members"]:
                 outcome[record["url"]] = "drop:published_before"
 
-    telemetry.stage("Sàng lọc", stories=len(fresh_stories), merges=len(merges))
+    mark("screen", "Sàng lọc", stories=len(fresh_stories), merges=len(merges))
     questions = screen.SCREEN_V4 if v4 else screen.QUESTIONS_V3 if v3 else screen.QUESTIONS_V2 if v2 else screen.QUESTIONS
     route_of = screen.route_v4 if v4 else screen.route
     judged = screen.judge_all(jev, [s["lead"] for s in fresh_stories], workers=workers, cache=cache, questions=questions)
@@ -856,11 +1002,18 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
                 if decision.get("disposition") == "review":
                     story["flags"].append("Phạm vi chưa chắc: " + decision.get("reason", ""))
 
+    a_window = {key: window[key] for key in ("window_from", "window_until") if window.get(key)}
+    a_window = a_window if parallel_a and len(a_window) == 2 else None
+    detail_started = perf_counter()
     if v4:
-        detail_and_floor(jev, luna, [s for s in fresh_stories if s["route"] == "keep"], cache, workers)
+        detail_and_floor(detail_jev, luna, [s for s in fresh_stories if s["route"] == "keep"], cache, workers, a_window=a_window)
+    detail_ms = round((perf_counter() - detail_started) * 1000)
+    a_only = []
+    a_scope_calls = a_scope_luna_calls = a_scope_ms = 0
+    a_scope_cost = 0
 
     if selective_scope:
-        telemetry.stage("Cổng phạm vi chọn lọc")
+        mark("screen", "Cổng phạm vi chọn lọc")
         scope_started = perf_counter()
         screened = scope_routing.screen_kept(scope_jev if scope_jev is not None else jev, luna,
                                              [s for s in fresh_stories if s["route"] == "keep"], cache, workers)
@@ -893,10 +1046,10 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             story["flags"].append("Chỉ có tiêu đề")
         if not story["lead"].get("published_at"):
             story["flags"].append("Chưa có ngày đăng")
-        story["scores"] = scores(story, reference)
+        story["scores"] = {} if sjf_only else scores(story, reference)
 
     if v3 and not v4:  # J3b, the usefulness question rewritten twice, in its own request (screening answers stay as they were)
-        telemetry.stage("Chấm J3b", kept=len(kept))
+        mark("rank", "Chấm J3b", kept=len(kept))
         j3b_cache = cache if cache is not None else screen.Cache()
 
         def ask_j3b(story):
@@ -914,31 +1067,49 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             story["j3b"] = value
     if v3:
         for story in kept:
-            story["scores"].update(ranking_s.scores(story) or {})
+            official_scores = ranking_s.scores(story) or {}
+            if sjf_only:
+                if "SJ" in official_scores:
+                    story["scores"]["SJ"] = official_scores["SJ"]
+            else:
+                story["scores"].update(official_scores)
 
-    telemetry.stage("Viết & kiểm chứng tóm tắt", kept=len(kept))
+    mark("write", "Viết & kiểm chứng tóm tắt", kept=len(kept))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        conflicts = list(pool.map(lambda s: contradiction(jev, s, cache), kept))
-        written = list(pool.map(lambda s: write_story(luna, s, jev=jev if jev_checks else None, cache=cache), kept))
+        conflicts = list(pool.map(lambda s: contradiction(detail_jev, s, cache), kept))
+        written = list(pool.map(lambda s: write_story(luna, s, jev=detail_jev if jev_checks else None, cache=cache), kept))
     for story, conflict, text in zip(kept, conflicts, written):
         story["conflict"] = conflict
         if conflict is not None and conflict >= 0.7:
             story["flags"].append("Các nguồn nêu giá trị khác nhau")
         story.update(text)
         story["flags"] += text["problems"]
-    telemetry.stage("Quốc gia", kept=len(kept))
+    mark("classify", "Quốc gia", kept=len(kept))
     with ThreadPoolExecutor(max_workers=4) as pool:
         countries_found = list(pool.map(lambda s: story_country(s, author_country), kept))
     for story, (code, basis) in zip(kept, countries_found):
         story.update(country=code, country_basis=basis)
 
-    telemetry.stage("Xếp hạng", kept=len(kept))
-    rankings = {key: [s["item_id"] for s in order(kept, key)] for key in ("R0", "R1", "R2")}
-    rankings["R3"] = [s["item_id"] for s in diversified(order(kept, "R2"))]
+    mark("rank", "Xếp hạng", kept=len(kept))
+    rankings = {}
+    if not sjf_only:
+        rankings = {key: [s["item_id"] for s in order(kept, key)] for key in ("R0", "R1", "R2")}
+        rankings["R3"] = [s["item_id"] for s in diversified(order(kept, "R2"))]
     by_id = {s["item_id"]: s for s in kept}
     official = OFFICIAL
     duplicates, sg_moved = {}, {}
-    if v3:
+    if sjf_only:
+        fresh = {s["item_id"]: freshness(s["lead"], reference) for s in kept}
+        sj = [s["item_id"] for s in ranking_s.order(kept, "SJ", fresh)]
+        heads = [i for i in sj[:TIDY_TOP] if by_id[i]["scores"].get("SJ") is not None]
+        clusters = same_event_clusters(detail_jev, [by_id[i] for i in sorted(heads)], cache, workers=workers)
+        tidied = tidy_top(sj, by_id, clusters)
+        official = "SJF"
+        scored = [i for i in tidied if "SJ" in by_id[i]["scores"]]
+        unscored = [i for i in tidied if "SJ" not in by_id[i]["scores"]]
+        rankings[official] = ranking_s.gate(scored, by_id) + unscored
+        sg_moved[official] = [i for i in tidied[:ranking_s.EMAIL_TOP] if i not in rankings[official][:ranking_s.EMAIL_TOP]]
+    elif v3:
         fresh = {s["item_id"]: freshness(s["lead"], reference) for s in kept}
         for key in ("SJ", "J3B"):
             rankings[key] = [s["item_id"] for s in ranking_s.order(kept, key, fresh)]
@@ -950,6 +1121,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             rankings[key + "F"] = ranking_s.gate(tidied, by_id)
             sg_moved[key + "F"] = [i for i in tidied[:ranking_s.EMAIL_TOP] if i not in rankings[key + "F"][:ranking_s.EMAIL_TOP]]
         official = "SJF"
+    if v3:
         keeper = {}
         for i in rankings[official]:
             if i in clusters:
@@ -961,30 +1133,80 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     if v2:
         rankings["R5"] = rerank_top(rankings["R2"], by_id)
         official = "R5"
-    scored = 0
-    if v4 and shadow_jev is not None and kept:
-        telemetry.stage("Xếp hạng thử J4F", kept=len(kept))
-        shadow, scored = rank_shadow(shadow_jev, kept, cache, window, reference, workers)
-        if shadow is not None:
-            rankings["J4F"] = shadow
     ranked = [by_id[i] for i in rankings[official]]
 
+    if sjf_only:
+        top_scored = {s["item_id"] for s in ranked[:EMAIL_TOP] if "SJ" in s["scores"]}
+        candidates = [s for s in ranked if s["item_id"] in top_scored or (s["conflict"] or 0) >= 0.7]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            notes = list(pool.map(lambda s: conflict_notes(luna, s), candidates))
+        for story, details in zip(candidates, notes):
+            story["flags"].extend(details)
+            if not details and (story["conflict"] or 0) >= 0.7:
+                story["flags"].append("Chưa xác minh được giá trị mâu thuẫn theo từng nguồn")
+
     if selective_scope:
-        telemetry.stage("Luna rà phạm vi nhóm email")
+        mark("screen", "Luna rà phạm vi nhóm email")
         scope_started = perf_counter()
         scope_queue = scope_routing.review_email(luna, ranked[:EMAIL_TOP], workers)
         scope_seconds += perf_counter() - scope_started
 
-    telemetry.stage("Xuất Excel & email", in_file=len(ranked))
+    if parallel_a:
+        # A may reconsider the old usefulness floor. Keep its scope routing and flags isolated from SJF.
+        a_only = [dict(s, route="keep", flags=list(s["flags"])) for s in fresh_stories
+                  if s.get("a_floor_candidate") and (s.get("a_vote") or {}).get("grade") in (2, 3)]
+        if selective_scope and a_only:
+            started = perf_counter()
+            checker = scope_jev if scope_jev is not None else jev
+            before, before_luna = len(checker.calls), len(luna.calls)
+            scope_routing.screen_kept(checker, luna, a_only, cache, workers)
+            a_scope_calls, a_scope_luna_calls = len(checker.calls) - before, len(luna.calls) - before_luna
+            a_scope_cost = _usd(checker.calls[before:] + luna.calls[before_luna:])
+            a_scope_ms = round((perf_counter() - started) * 1000)
+        a_only = [s for s in a_only if s["route"] == "keep"]
+        for s in a_only:
+            s["country"] = story_country(s, lambda _: None)[0]
+
+    scored = 0
+    if v4 and shadow_jev is not None and kept:
+        mark(None, "Xếp hạng thử J4F", kept=len(kept))
+        shadow, scored = rank_shadow(shadow_jev, kept, cache, window, reference, workers)
+        if shadow is not None:
+            rankings["J4F"] = shadow
+
+    a_email, a_ms = [], 0
+    if parallel_a:
+        started = perf_counter()
+        rankings["A"], a_email = ranking_a.rank(kept + a_only, {},
+                                                freshness={s["item_id"]: freshness(s["lead"], reference)
+                                                           for s in kept + a_only},
+                                                email_limit=EMAIL_TOP, per_country=TIDY_PER_COUNTRY)
+        a_ms = round((perf_counter() - started) * 1000)
+        a_original = {s["item_id"]: s for s in fresh_stories}
+        for story in a_only:
+            a_original[story["item_id"]]["a_country"] = story.get("country")
+
+    mark("export", "Xuất Excel & email", in_file=len(ranked))
     folder = Path(out_dir or OUT / str(monday))
     folder.mkdir(parents=True, exist_ok=True)
+    if sjf_only:
+        for story in ranked:
+            if not story.get("country"):
+                story["flags"].append("Chưa xác định quốc gia")
+            if not story.get("scopes"):
+                story["flags"].append("Chưa xác định phạm vi")
+            if story.get("summary") in (None, "", MISSING) and not story.get("problems"):
+                story["flags"].append("Chưa có tóm tắt")
+            if story["scores"].get(OFFICIAL_SCORE) is None:
+                reason = story.get("jev_error") or "chưa có kết quả chấm chi tiết"
+                story["flags"].append(f"Chưa có điểm xếp hạng: {reason}")
     rows = [row_for(s) for s in ranked]
     if gated is None:
         gated = gated_counts(window.get("window_from", ""), window.get("snapshot_at", "9999"))
     overview = sheet2(records, extra, outcome, ranked, window, gated)
-    jev_calls = jev.calls if shadow_jev is None else jev.calls + shadow_jev.calls
-    if selective_scope and scope_jev is not None and scope_jev is not jev and scope_jev is not shadow_jev:
-        jev_calls = jev_calls + scope_jev.calls
+    clients = {id(client): client for client in (jev, detail_jev, shadow_jev, scope_jev if selective_scope else None)
+               if client is not None}
+    jev_calls = [call for client in clients.values() for call in client.calls]
     manifest = dict(week=str(monday), built_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     snapshot=snapshot.name, snapshot_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(),
                     rubric=SPEC, battery=(screen.BATTERY_V4 if v4 else screen.BATTERY_V3 if v3 else screen.BATTERY_V2 if v2
@@ -992,6 +1214,9 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
                     jev_model=jev.model,
                     official_ranking=official, variant=variant, merges=len(merges), top_duplicates=len(duplicates),
                     verified_by=dict(Counter(s.get("verified_by", "none") for s in kept)),
+                    draft_repair=dict(rewritten=sum(bool(s.get("draft_rewrites")) for s in kept),
+                                      recovered=sum(bool(s.get("draft_rewrites")) and not s.get("problems")
+                                                    and s.get("summary", "").strip() not in ("", MISSING) for s in kept)),
                     jev_errors=sum(1 for c in jev_calls if c.get("status") != "ok"),
                     thresholds=(dict(screen.THRESHOLDS_V4, owner_rules=screen.OWNER_RULE_AT, floor_usefulness=screen.FLOOR_USEFULNESS)
                                 if v4 else screen.THRESHOLDS),
@@ -999,26 +1224,41 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
                     routes=dict(Counter(s["route"] for s in fresh_stories)), luna_classify=len(to_luna),
                     rankings=rankings, cost_usd=dict(jev=_usd(jev_calls), luna=_usd(luna.calls)),
                     calls=dict(jev=len(jev_calls), luna=len(luna.calls)), langfuse=telemetry.status(), overview=overview)
+    if sjf_only:
+        manifest["score_coverage"] = dict(scored=sum(row["score"] is not None for row in rows), total=len(rows))
+        overview["score_coverage"] = manifest["score_coverage"]
     if v4 and shadow_jev is not None:
         manifest["shadow_ranking"] = dict(method="J4F", scored=scored, candidates=len(kept),
                                           calls=len(shadow_jev.calls), cost_usd=_usd(shadow_jev.calls))
+    if parallel_a:
+        manifest["ranking_a"] = dict(email=a_email, candidates=len(kept) + len(a_only),
+                                     labelled=sum((s.get("a_vote") or {}).get("grade") is not None for s in kept + a_only),
+                                     joint_detail_calls=sum(c.get("stage") == "screen_detail_a" for c in jev.calls),
+                                     joint_detail_ms=detail_ms, selection_ms=a_ms,
+                                     additional_scope_jev_calls=a_scope_calls, additional_scope_luna_calls=a_scope_luna_calls,
+                                     additional_scope_ms=a_scope_ms, additional_scope_cost_usd=a_scope_cost)
     if selective_scope:
         manifest["scope_routing"] = scope_routing.summary(fresh_stories, screened, scope_queue, round(scope_seconds * 1000))
     decisions_out = [dict(item_id=s["item_id"], story_id=s["story_id"], url=s["lead"]["url"], route=s["route"],
                           route_reason=s["route_reason"], evidence=s.get("evidence"), answers=s.get("answers"),
-                          scores=s.get("scores"), j3b=s.get("j3b"), flags=s.get("flags"), title=s.get("title") or s["lead"].get("title"),
+                          scores=s.get("scores"), j3b=s.get("j3b"), jev_error=s.get("jev_error"),
+                          flags=s.get("flags"), title=s.get("title") or s["lead"].get("title"),
                           original_title=s["lead"].get("title"), member_ids=s["member_ids"], duplicate_of=s.get("duplicate_of"),
                           country=s.get("country"), country_basis=s.get("country_basis"),
                           country_evidence=(s.get("text_country") or {}).get("evidence"),
                           dimension=s.get("dimension"), scopes=s.get("scopes"),  # 26/11/2026: golden dimension task
                           merged_from=s.get("merged_from"), verified_by=s.get("verified_by"),
                           jev_verify=s.get("jev_verify"), draft_shown=s.get("draft_shown"),
-                          problems=s.get("problems"), scope_review=s.get("scope_review"))
+                          draft_evidence=s.get("draft_evidence"),
+                          problems=s.get("problems"), scope_review=s.get("scope_review"),
+                          **({"ranking_a": s.get("a_vote"), "ranking_a_country": s.get("a_country")} if parallel_a else {}))
                      for s in fresh_stories]
     if merges:
         (folder / "merges.json").write_text(json.dumps(merges, ensure_ascii=False, indent=1), encoding="utf-8")
     (folder / "decisions.json").write_text(json.dumps(decisions_out, ensure_ascii=False, indent=1), encoding="utf-8")
     write_files(folder, monday, rows, overview, manifest)
+    mark(None)
+    manifest["stage_ms"] = {key: round(ms) for key, ms in stage_ms.items()}
     (folder / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     return folder, manifest
 
@@ -1216,7 +1456,7 @@ COLUMNS = (("STT", "stt", 6, "int"), ("Tiêu đề", "title", 42, "wrap"), ("Tó
            ("Link gốc", "url", 16, "link"), ("Link cùng nội dung", "links", 20, "related"),
            ("Ngày đăng", "published", 12, "date"), ("Ngày thu thập", "observed", 12, "date"),
            ("Số nguồn độc lập", "independent", 11, "int"), ("Điểm xếp hạng", "score", 11, "score"),
-           ("Thông số sản phẩm", "specifications", 30, "wrap"), ("Phản hồi nổi bật", "feedback", 30, "wrap"),
+           ("Chi tiết sản phẩm và dịch vụ", "specifications", 30, "wrap"), ("Phản hồi nổi bật", "feedback", 30, "wrap"),
            ("Cần kiểm tra", "check", 36, "wrap"), ("Luồng thu thập", "groups", 22, "center"),
            ("Căn cứ quốc gia", "country_basis", 15, "center"), ("Mã tin", "item_id", 50, "code"))  # 64-char id at 9 pt fits in 50
 DROP_REASONS_VI = {"blocked": "Website bị chặn theo quy định", "seeding": "Seeding (nhiều tài khoản đăng gần giống nhau)",
@@ -1596,6 +1836,18 @@ def _check_note(row):
     return note + (f" (+{len(reasons) - 1} lý do khác)" if len(reasons) > 1 else "")
 
 
+def _email_selection(rows, overview):
+    coverage = overview.get("score_coverage")
+    if coverage is None:
+        return rows[:EMAIL_TOP], ""
+    top = [row for row in rows if row.get("score") is not None][:EMAIL_TOP]
+    if coverage["scored"] < coverage["total"]:
+        return top, (f"Đã chấm điểm {coverage['scored']}/{coverage['total']} tin. "
+                     "Danh sách nổi bật là tạm thời." if top else
+                     "Chưa có tin được chấm điểm để lập danh sách nổi bật.")
+    return top, ""
+
+
 def email_text(monday, rows, overview):
     """Plain-text part (also what the dashboard shows): same content as the HTML table."""
     long_period, _ = _period(monday)
@@ -1605,15 +1857,19 @@ def email_text(monday, rows, overview):
                           f"Kỳ {long_period} không có tin mới đạt yêu cầu. Tin đến muộn sẽ được gộp sang kỳ sau.",
                           "File đính kèm chỉ gồm sheet \"Tổng hợp kỳ\".", *closing])
     head, dims = _overview_line(rows, overview)
-    top = min(EMAIL_TOP, len(rows))
+    selected, score_note = _email_selection(rows, overview)
+    top = len(selected)
     lines = [GREETING, "",
              f"Hệ thống MediReport xin gửi Anh/Chị báo cáo xu hướng thị trường ở cữ và chăm sóc sau sinh kỳ {long_period}.",
-             f"Kỳ này có {head}. Dưới đây là {top} tin có điểm xếp hạng cao nhất; danh sách đầy đủ có trong file đính kèm."]
+             f"Kỳ này có {head}. Danh sách đầy đủ có trong file đính kèm."]
+    if score_note:
+        lines.append(score_note)
     lines.append(_email_scope_line(rows))
     if dims:
         lines.append("Số tin theo nhóm: " + " · ".join(dims) + ".")
-    lines += ["", f"{top} tin điểm cao nhất kỳ này", "-" * 60]
-    for index, row in enumerate(rows[:EMAIL_TOP], 1):
+    if selected:
+        lines += ["", f"{top} tin điểm cao nhất kỳ này", "-" * 60]
+    for index, row in enumerate(selected, 1):
         lines.append(f"{index}. {row['title']}")
         meta = " | ".join(f"{k}: {v}" for k, v in _meta(row))
         if meta:
@@ -1644,7 +1900,8 @@ def email_html(monday, rows, overview):
         preheader = f"Kỳ {long_period}: không có tin mới"
     else:
         head, dims = _overview_line(rows, overview)
-        top = rows[:EMAIL_TOP]
+        top, score_note = _email_selection(rows, overview)
+        score_html = f'<p style="{p}">{escape(score_note)}</p>' if score_note else ""
         trs = []
         for index, row in enumerate(top, 1):
             url = row["url"] if str(row["url"]).startswith(("http://", "https://")) else ""
@@ -1671,18 +1928,20 @@ def email_html(monday, rows, overview):
                      f"{escape(' · '.join(dims))}.</p>" if dims else "")
         th = ("padding:8px;font-size:12px;font-weight:bold;color:#5b6475;text-align:left;"
               "border-bottom:2px solid #1f2a44;")
-        body = (
-            f"{greeting}<p style=\"{p}\">Hệ thống MediReport xin gửi Anh/Chị báo cáo xu hướng thị trường ở cữ và chăm sóc "
-            f"sau sinh kỳ <b>{escape(long_period)}</b>. Kỳ này có <b>{escape(head)}</b>. Dưới đây là {len(top)} tin có "
-            "điểm xếp hạng cao nhất; danh sách đầy đủ có trong file đính kèm.</p>"
-            f"<p style=\"margin:0 0 6px;font-size:13px;color:#5b6475;\">{escape(_email_scope_line(rows))}</p>"
-            f"{dims_html}"
+        top_html = (
             f"<h2 style=\"font-size:16px;color:#1f2a44;margin:20px 0 8px;\">{len(top)} tin điểm cao nhất kỳ này</h2>"
             "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "
             "style=\"border-collapse:collapse;border:1px solid #e3e8f0;\">"
             f"<tr class=\"bc-head\" style=\"background:#f0f3f8;\"><th style=\"{th}text-align:center;\">STT</th>"
             f"<th style=\"{th}\">Nội dung</th><th class=\"bc-meta-h\" style=\"{th}\">Thông tin</th></tr>"
             f"{''.join(trs)}</table>"
+        ) if top else ""
+        body = (
+            f"{greeting}<p style=\"{p}\">Hệ thống MediReport xin gửi Anh/Chị báo cáo xu hướng thị trường ở cữ và chăm sóc "
+            f"sau sinh kỳ <b>{escape(long_period)}</b>. Kỳ này có <b>{escape(head)}</b>. "
+            f"Danh sách đầy đủ có trong file đính kèm.</p>{score_html}"
+            f"<p style=\"margin:0 0 6px;font-size:13px;color:#5b6475;\">{escape(_email_scope_line(rows))}</p>"
+            f"{dims_html}{top_html}"
             f"<p style=\"{p}margin-top:18px;\">File đính kèm <b>{ATTACHMENT}-{monday}.xlsx</b> gồm sheet \"Danh sách tin\" "
             f"({len(rows)} tin, xếp theo điểm từ cao xuống thấp) và sheet \"Tổng hợp kỳ\".</p>{closing}")
         preheader = f"{len(top)} tin nổi bật kỳ {long_period}: {rows[0]['title']}"
@@ -1778,7 +2037,8 @@ def main():
     folder = base / (monday.key if custom else str(monday))
     if args.action == "build" or args.rebuild or not (folder / "manifest.json").exists():
         luna = CachedModel(Luna(env("OPENAI_API_KEY"), max_calls=3000), ROOT / "data" / "luna_cache.jsonl")
-        shadow_jev = scope_jev = None
+        scope_jev = detail_jev = None
+        sjf_only = args.variant == OFFICIAL_VARIANT and not args.backcut
         if args.judge == "luna":
             import screen_luna
             judge = screen_luna.make_judge(env("OPENAI_API_KEY"))
@@ -1788,8 +2048,8 @@ def main():
             judge, cache = Jev(jev_key, max_calls=3000), None
             if args.variant == "v4" and not args.backcut:
                 scope_jev = Jev(jev_key, max_calls=3000)
-            if not custom and args.variant == "v4":
-                shadow_jev = Jev(jev_key, max_calls=3000)
+            if sjf_only:
+                detail_jev = Jev(jev_key, max_calls=3000)
         snapshot_dir = args.snapshot_dir or (CUSTOM_SNAPSHOTS if custom else ROOT / "data" / "weekly-backcut" if args.backcut else WEEKLY)
         telemetry.configure()
         tags = [f"variant:{args.variant}", f"judge:{args.judge}"] + (["backcut"] if args.backcut else [])
@@ -1800,7 +2060,8 @@ def main():
             # A custom period is a look-back over any days, so news already sent in a weekly report stays in it.
             folder, manifest = build(monday, jev=judge, luna=luna, out_dir=folder, cache=cache, variant=args.variant,
                                      snapshot_dir=snapshot_dir, history=set() if custom else None,
-                                     shadow_jev=shadow_jev, scope_jev=scope_jev, selective_scope=scope_jev is not None)
+                                     scope_jev=scope_jev, selective_scope=scope_jev is not None,
+                                     sjf_only=sjf_only, detail_jev=detail_jev)
             trace.output = dict(folder=folder.name, in_file=manifest["in_file"], routes=manifest["routes"],
                                 cost_usd=manifest["cost_usd"], calls=manifest["calls"],
                                 scope_routing=manifest.get("scope_routing"),
@@ -1820,8 +2081,13 @@ def main():
             with telemetry.run("medireport-report-delivery", session_id=f"week-{monday}",
                                metadata=dict(period=str(monday), custom=custom, resend=args.resend)):
                 telemetry.stage("Gửi báo cáo")
+                send_at, send_clock = datetime.now(timezone.utc), perf_counter()
                 states = report_operations.deliver(run_id(monday), report_email.read(folder), ids, resend=args.resend,
                                                    record_published=not custom, sent_now=sent_now)
+                if sent_now and not custom:
+                    print("MEASURE " + json.dumps(dict(key="send", week=str(monday), started=send_at.isoformat(),
+                          finished=datetime.now(timezone.utc).isoformat(), ms=round((perf_counter() - send_clock) * 1000),
+                          exit=0, sent=len(sent_now))), flush=True)
                 telemetry.stage("Kết quả gửi", sent=len(sent_now), failed=sum(st == "failed" for st in states.values()))
         except ValueError as exc:  # no Gmail app password, no recipient, SMTP refused: logged, the files stay ready
             print("SEND FAILED:", exc, file=sys.stderr)

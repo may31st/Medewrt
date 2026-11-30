@@ -74,14 +74,21 @@ def flagged(story):
     return float(bool({"undisclosed_ad", "folk_practice"} & set(story.get("flags_jev") or [])))
 
 
+def adjusted(usefulness, story):
+    score = usefulness - FLAG_PENALTY * flagged(story)
+    j3b = story.get("j3b")
+    return score - (J3B_PENALTY if j3b is not None and j3b < J3B_GATE else 0.0)
+
+
 def scores(story):
     """{'S', 'SJ', 'J3B'} for a kept story with Jev answers; None without answers (those stay at the bottom)."""
     a = story.get("answers")
     if not a:
         return None
-    s = expected(a["usefulness"]) - FLAG_PENALTY * flagged(story)
+    usefulness = expected(a["usefulness"])
+    s = usefulness - FLAG_PENALTY * flagged(story)
     j3b = story.get("j3b")
-    out = dict(S=s, SJ=s - (J3B_PENALTY if j3b is not None and j3b < J3B_GATE else 0.0))
+    out = dict(S=s, SJ=adjusted(usefulness, story))
     out["J3B"] = (j3b if j3b is not None else expected(a["usefulness"])) - FLAG_PENALTY * flagged(story)
     return {k: round(v, 3) for k, v in out.items()}
 

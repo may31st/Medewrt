@@ -26,6 +26,7 @@ import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
+from datetime import datetime, timezone
 from queue import Full, Queue
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -449,7 +450,7 @@ def collection_spans(start_ns, end_ns, database=None, mode_of=None):
     return groups
 
 
-def step(week, name, command, log=None, collect=False, config=None, sender=None):
+def step(week, name, command, log=None, collect=False, config=None, sender=None, metric=None):
     """Run `command` as one step of the week's trace and return its exit code. Tracing never stops the command.
     `config` / `sender` go to configure() (tests)."""
     import subprocess
@@ -464,14 +465,22 @@ def step(week, name, command, log=None, collect=False, config=None, sender=None)
             traced = True
     except Exception:  # noqa: BLE001 - the step must run even when tracing cannot start
         traced = False
-    start = time.time_ns()
-    out = open(log, "ab") if log else None
+    start, clock = time.time_ns(), time.perf_counter()
+    out = open(log, "ab", buffering=0) if log else None
     try:
         code = subprocess.call(command, env=env, stdout=out, stderr=subprocess.STDOUT if out else None)
+        end = time.time_ns()
+        if out and metric:
+            stamp = lambda ns: datetime.fromtimestamp(ns / 10**9, timezone.utc).isoformat()
+            event = dict(key=metric, week=week, started=stamp(start), finished=stamp(end),
+                         ms=round((time.perf_counter() - clock) * 1000), exit=code)
+            try:
+                out.write(("\nMEASURE " + json.dumps(event) + "\n").encode("utf-8"))
+            except OSError:
+                pass
     finally:
         if out:
             out.close()
-    end = time.time_ns()
     if not traced:
         return code
     try:
@@ -522,13 +531,14 @@ def main(argv=None):
     s.add_argument("--name", required=True)
     s.add_argument("--log")
     s.add_argument("--collect", action="store_true", help="add one span per source mode from collection.sqlite3")
+    s.add_argument("--metric", choices=("collect", "snapshot"), help="record local duration for the dashboard")
     s.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.action == "step":
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not command:
             parser.error("step cần một lệnh sau --")
-        return step(args.week, args.name, command, log=args.log, collect=args.collect)
+        return step(args.week, args.name, command, log=args.log, collect=args.collect, metric=args.metric)
     try:
         configure()
         if enabled():
