@@ -9,7 +9,7 @@ Cài Python 3.12 và openpyxl. Mở PowerShell 7 tại thư mục dự án.
 ```powershell
 python -m pip install "openpyxl>=3.1,<4"
 $env:OPENAI_API_KEY = Read-Host "OpenAI API key" -MaskInput
-python -X utf8 -B baseline.py --week-end 2026-11-09 --input data/items.jsonl
+python -X utf8 -B src/baseline.py --week-end 2026-11-09 --input data/items.jsonl
 Remove-Item Env:OPENAI_API_KEY
 ```
 

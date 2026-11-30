@@ -1,8 +1,13 @@
 # MediReport · BC53
 
+[![CI](https://github.com/may31st/Medewrt/actions/workflows/ci.yml/badge.svg)](https://github.com/may31st/Medewrt/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+
 MediReport là hệ thống báo cáo tuần bằng tiếng Việt về thị trường ở cữ và chăm sóc mẹ sau sinh. Mỗi sáng thứ Hai, hệ thống thu thập tin từ hơn 580 tuyến nguồn bằng 27 ngôn ngữ, sàng lọc, tóm tắt có kiểm chứng, xếp hạng và gửi email kèm Excel. Hệ thống có dashboard nội bộ và chatbot tra cứu Kite.
 
 Nguyên tắc thiết kế: **dữ liệu và phép tính do mã đảm nhận, phán đoán do Jev, văn bản do Luna**. Jev (TypeSafe) trả xác suất cho các câu hỏi có kiểu. Luna (OpenAI) viết tiếng Việt và xét những ca Jev chưa chắc. Mọi câu trả lời của mô hình đều được lưu đệm, nên dựng lại một tuần gần như không tốn chi phí.
+
+Đọc thêm: [Kiến trúc](docs/ARCHITECTURE.md) · [Đánh giá và benchmark](docs/EVALUATION.md) · [Triển khai](deploy/lightsail/README.md)
 
 ## Luồng xử lý
 
@@ -17,24 +22,31 @@ Nguyên tắc thiết kế: **dữ liệu và phép tính do mã đảm nhận, 
 
 ## Cấu trúc thư mục
 
-| Đường dẫn | Nội dung |
+```
+├── src/                  Mã nguồn Python (chạy bằng python src/<module>.py từ thư mục gốc)
+├── dashboard/            Giao diện web của dashboard (HTML, JS, CSS, ảnh)
+├── tests/                Bộ kiểm thử pytest
+├── configs/              Cấu hình biến thể cho bench.py, mẫu CSV nhập HKEX
+├── deploy/lightsail/     Unit systemd cho lịch tuần trên Ubuntu
+├── scripts/windows/      Script PowerShell cho Task Scheduler
+├── docs/                 Runbook và khảo sát nguồn (docs/research/)
+├── sources.json          Danh mục tuyến thu thập
+├── pyproject.toml        Thông tin dự án và cấu hình pytest
+└── requirements*.txt     Thư viện chạy và thư viện kiểm thử
+```
+
+Các module trong `src/` theo nhóm:
+
+| Nhóm | Module |
 |---|---|
-| `collect.py`, `*_sources.py`, `x_scweet.py`, `newsletter_imap.py` | Thu thập và bộ chuyển đổi theo nguồn |
-| `record_contract.py`, `raw_store.py`, `language.py`, `countries.py`, `quality.py`, `streams.py`, `relevance.py` | Hợp đồng bản ghi, lưu thô, nhận ngôn ngữ và quốc gia, luồng thị trường/nghiên cứu |
-| `route_health.py`, `portfolio.py`, `collection_audit.py`, `youtube_retention.py`, `history_backfill.py` | Sức khỏe tuyến, danh mục nguồn, giới hạn lưu dữ liệu YouTube, dựng tuần cũ |
-| `weekly_report.py`, `screen.py`, `scope_routing.py`, `ranking_s.py`, `story.py`, `weekly_window.py` | Lõi báo cáo tuần |
-| `jev.py`, `luna.py`, `telemetry.py` | Client mô hình, bộ nhớ đệm và trace Langfuse |
-| `report_email.py`, `report_operations.py`, `delivery.py`, `range_report.py` | Email, gửi Gmail, người nhận, báo cáo theo khoảng ngày |
-| `dashboard_server.py`, `dashboard_data.py`, `dashboard_auth.py`, `dashboard/` | Dashboard nội bộ: máy chủ HTTP chỉ nghe trên loopback, phân quyền admin/staff |
-| `subscriptions.py`, `filters.py`, `scope_review_queue.py`, `url_blocklist.py`, `schedule_admin.py`, `schedule_linux.py` | Lịch cá nhân, bộ lọc, duyệt phạm vi, danh sách chặn, đọc lịch tự động |
-| `chatbot.py`, `chat_history.py` | Chatbot Kite: router, tìm kiếm FTS5/vector, kiểm chứng từng ý |
-| `golden.py`, `bench.py`, `bench_chat.py`, `eval_week.py`, `auto_audit.py`, `blind_sheet.py`, `scope_eval.py`, `rank_draft.py` | Tập golden, benchmark có cổng hồi quy, SLI tuần, tự kiểm, phiếu chấm mù |
-| `baseline.py`, `baseline_report.py`, `screen_luna.py`, `eval_screen.py`, `label_sample.py`, `rank_labels.py`, `rank_shadow_eval.py`, `ranking_a.py` | Đường cũ và công cụ đo, được lõi báo cáo dùng lại |
-| `weekly_linux.py`, `deploy/lightsail/` | Lịch tuần trên Ubuntu: hai timer systemd và script điều phối |
-| `run_weekly.ps1`, `run_report.ps1`, `run_daily.ps1`, `run_personal_digests.ps1`, `gmail_auth.py` | Lịch tuần trên Windows Task Scheduler, lấy token Gmail |
-| `configs/` | Cấu hình biến thể cho `bench.py` |
-| `tests/` | Bộ kiểm thử pytest |
-| `docs/` | Runbook và ghi chú nghiên cứu nguồn (`docs/research/`) |
+| Thu thập | `collect`, `*_sources`, `x_scweet`, `newsletter_imap`, `record_contract`, `raw_store`, `language`, `countries`, `quality`, `streams`, `relevance`, `route_health`, `portfolio`, `collection_audit`, `youtube_retention`, `history_backfill` |
+| Báo cáo tuần | `weekly_report`, `screen`, `scope_routing`, `ranking_s`, `story`, `weekly_window`, `report_email`, `report_operations`, `delivery`, `range_report` |
+| Mô hình | `jev`, `luna`, `telemetry` |
+| Dashboard | `dashboard_server`, `dashboard_data`, `dashboard_auth`, `subscriptions`, `filters`, `scope_review_queue`, `url_blocklist`, `schedule_admin`, `schedule_linux`, `country_catalog` |
+| Kite | `chatbot`, `chat_history` |
+| Đo lường | `golden`, `bench`, `bench_chat`, `eval_week`, `auto_audit`, `blind_sheet`, `scope_eval`, `rank_draft`, `compare_runs` |
+| Đường cũ còn được dùng lại | `baseline`, `baseline_report`, `screen_luna`, `eval_screen`, `label_sample`, `rank_labels`, `rank_shadow_eval`, `ranking_a` |
+| Vận hành | `weekly_linux`, `gmail_auth` |
 
 Thư mục `data/` và `reports/` chứa dữ liệu chạy thật và được git bỏ qua.
 
@@ -46,7 +58,7 @@ Yêu cầu Python 3.12.
 python -m pip install -r requirements-dev.txt
 python -m playwright install chromium
 Copy-Item .env.example .env
-python -X utf8 -B dashboard_auth.py set-admin-password
+python -X utf8 -B src/dashboard_auth.py set-admin-password
 ```
 
 Điền các biến cần dùng vào `.env`. Khóa API chỉ đặt trong `.env`, không commit file này. Các nguồn tùy chọn cần thêm thư viện riêng, ví dụ `Scweet` cho X. Nguồn nào thiếu khóa hoặc thiếu thư viện sẽ được bỏ qua và ghi trạng thái `credentials_required`.
@@ -54,22 +66,21 @@ python -X utf8 -B dashboard_auth.py set-admin-password
 ## Chạy
 
 ```powershell
-python -X utf8 -B collect.py list                                  # các tuyến và trạng thái
-python -X utf8 -B collect.py run --days 9                          # thu thập
-python -X utf8 -B weekly_report.py build --week 2026-11-23         # dựng báo cáo một tuần (ngày thứ Hai)
-python -X utf8 -B weekly_report.py send --week 2026-11-23          # gửi cho người nhận đang bật
-python -X utf8 -B dashboard_server.py --port 8768                  # dashboard tại http://localhost:8768
+python -X utf8 -B src/collect.py list                                  # các tuyến và trạng thái
+python -X utf8 -B src/collect.py run --days 9                          # thu thập
+python -X utf8 -B src/weekly_report.py build --week 2026-11-23         # dựng báo cáo một tuần (ngày thứ Hai)
+python -X utf8 -B src/weekly_report.py send --week 2026-11-23          # gửi cho người nhận đang bật
+python -X utf8 -B src/dashboard_server.py --port 8768                  # dashboard tại http://localhost:8768
 ```
 
 Đọc JSONL bằng `split("\n")`, không dùng `splitlines()`, vì nội dung bài có thể chứa ký tự phân dòng Unicode.
 
 ## Lịch tự động
 
-- **Ubuntu (đang vận hành):** cài các unit trong `deploy/lightsail/` vào `/etc/systemd/system/`, rồi chạy `systemctl daemon-reload` và `systemctl enable --now medireport-cutoff.timer medireport-report.timer`.
-  - Thứ Hai 06:00 (giờ Việt Nam): thu thập, chốt và dựng báo cáo.
-  - Thứ Hai 09:30: gửi email, chỉ khi snapshot tuần đã được chốt.
-  - Hai lượt dùng chung một khóa. Lượt gửi luôn xếp sau lượt chốt. Lượt bị lỡ được chạy bù khi máy khởi động lại.
-- **Windows:** dùng `run_weekly.ps1` và `run_report.ps1` với Task Scheduler.
+- **Ubuntu (đang vận hành):** hai timer systemd trong `deploy/lightsail/`, xem [hướng dẫn triển khai](deploy/lightsail/README.md).
+  - Thứ Hai 06:00 (giờ Việt Nam): thu thập, chốt tuần và dựng báo cáo.
+  - Thứ Hai 09:30: gửi email, chỉ khi tuần đã được chốt.
+- **Windows:** `scripts/windows/run_weekly.ps1` và `scripts/windows/run_report.ps1` với Task Scheduler.
 
 ## Kiểm thử và đo
 
@@ -77,13 +88,14 @@ python -X utf8 -B dashboard_server.py --port 8768                  # dashboard t
 python -X utf8 -B -m pytest -q
 ```
 
-Các bài cần dữ liệu cục bộ sẽ tự bỏ qua khi thiếu dữ liệu. Mọi thay đổi ngưỡng, câu hỏi Jev hoặc công thức xếp hạng được đo bằng `bench.py` trên tập dev, không chỉnh theo tập test.
+Các bài cần dữ liệu cục bộ sẽ tự bỏ qua khi thiếu dữ liệu. GitHub Actions chạy bộ test này mỗi lần push lên `main` và với mọi pull request. Mọi thay đổi ngưỡng, câu hỏi Jev hoặc công thức xếp hạng được đo bằng `src/bench.py` trên tập dev, không chỉnh theo tập test.
 
 ## Tài liệu
 
-- [Baseline Runbook](docs/Baseline%20Runbook.md)
-- [Jev Evaluation Runbook](docs/Jev%20Evaluation%20Runbook.md)
-- [Langfuse](docs/Langfuse.md)
+- [Kiến trúc](docs/ARCHITECTURE.md): luồng dữ liệu, vai trò mô hình, kiểm soát đầu ra, triển khai, bảo mật
+- [Đánh giá và benchmark](docs/EVALUATION.md): tập golden, cổng hồi quy, chỉ số
+- [Triển khai trên Ubuntu](deploy/lightsail/README.md)
+- [Baseline Runbook](docs/Baseline%20Runbook.md), [Jev Evaluation Runbook](docs/Jev%20Evaluation%20Runbook.md), [Langfuse](docs/Langfuse.md)
 - [PRODUCT.md](PRODUCT.md): người dùng và nguyên tắc thiết kế dashboard
 - [docs/research/](docs/research/): khảo sát nguồn và công cụ thu thập
 

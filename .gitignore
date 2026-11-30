@@ -46,6 +46,8 @@ tokens.json
 !/docs/Jev Evaluation Runbook.md
 !/docs/Langfuse.md
 !/docs/research/
+!/docs/ARCHITECTURE.md
+!/docs/EVALUATION.md
 /collection-handoff.md
 /source-coverage.md
 /AGENTS.md

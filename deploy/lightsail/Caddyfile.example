@@ -1,0 +1,16 @@
+# Replace report.example.com with the dashboard domain.
+report.example.com {
+    encode zstd gzip
+    @foreignPost {
+        method POST
+        not header Origin https://report.example.com
+    }
+    respond @foreignPost 403
+
+    reverse_proxy 127.0.0.1:8768 {
+        # The dashboard accepts loopback Host and Origin only.
+        header_up Host localhost:8768
+        header_up Origin ^https://report[.]example[.]com$ http://localhost:8768
+        header_down Set-Cookie ^(mr_session=.*)$ "$1; Secure"
+    }
+}

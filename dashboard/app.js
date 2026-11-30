@@ -1559,6 +1559,7 @@
   }
 
   /* ================= Articles ================= */
+  const relName = { high: "Cao", medium: "Trung bình", low: "Thấp" };
   async function articles(params) {
     const query = new URLSearchParams({ paged: "1" });
     for (const key of ["q", "week", "relevance", "group", "language", "country", "in_report", "scope", "page"]) {
@@ -1566,7 +1567,6 @@
     }
     const d = await api("/api/articles?" + query);
     const rel = Object.fromEntries(d.relevance.map((x) => [x.name, x.value]));
-    const relName = { high: "Cao", medium: "Trung bình", low: "Thấp" };
     const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("articles"),
       h("p", { class: "lede", text: "Kho tin đã thu thập. Mức liên quan là gợi ý từ khóa lúc thu, chưa phải kết quả sàng lọc. Phạm vi lấy theo báo cáo nếu tin đã vào báo cáo; nếu chưa thì là phạm vi của truy vấn đã tìm ra tin." }))),
       h("div", { class: "kpis", style: { marginTop: "20px" } }, [
@@ -1619,7 +1619,7 @@
   }
   function articleDrawer(r) {
     openDrawer(r.title,
-      h("div", { class: "lede" }, h("span", { class: "chip" }, countryLabel(r.country)), h("span", { class: "chip" }, r.language || "?"), h("span", { class: "chip" }, `Mức: ${r.relevance}`)),
+      h("div", { class: "lede" }, h("span", { class: "chip" }, countryLabel(r.country)), h("span", { class: "chip" }, r.language || "?"), h("span", { class: "chip" }, `Mức: ${relName[r.relevance] || r.relevance || "—"}`)),
       r.excerpt ? h("section", null, h("h3", { text: "Trích đoạn lúc thu thập" }), h("p", { class: "quote", text: r.excerpt })) : null,
       h("section", null, h("h3", { text: "Nguồn" }), h("ul", { class: "links" }, h("li", null, h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, icon("link"), r.url))),
         h("dl", { class: "kv", style: { marginTop: "10px" } }, h("dt", { text: "Tuyến thu thập" }), h("dd", { text: r.sources.join(", ") || "—" }),
@@ -1786,7 +1786,8 @@
         h("tbody", null, d.tasks.map((t) => h("tr", null,
           h("td", null, h("div", { class: "cell-title", text: t.label || t.name }), h("div", { class: "cell-sub", text: scheduleNote(t) })),
           h("td", { class: "nowrap", text: t.kind === "weekly" ? "Hằng tuần" : t.kind === "once" ? "Một lần" : "Khác" }),
-          h("td", null, t.next ? [vnTime(t.next), h("div", { class: "cell-sub", text: relTime(t.next) })] : "—"),
+          h("td", null, t.next ? [vnTime(t.next), h("div", { class: "cell-sub", text: relTime(t.next) })]
+            : /^(disabled|Disabled)$/.test(t.state || "") ? h("span", { class: "chip" }, "Đang tắt") : "—"),
           h("td", { text: t.last ? vnTime(t.last) : "—" }),
           h("td", null, h("span", { class: `chip ${t.result === 0 ? "good" : t.result === 267011 || t.result === 267009 ? "" : "bad"}` }, t.result_vi))))))),
       d.scheduler === "systemd" ? h("p", { class: "hint", text: "Lịch trên Lightsail được quản lý bằng systemd." }) :

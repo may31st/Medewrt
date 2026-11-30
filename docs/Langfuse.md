@@ -53,7 +53,7 @@ Không có khóa thì hệ thống chạy như cũ và không gửi gì.
 - **Mỗi bước là một mục con:** thu thập, dọn dữ liệu YouTube, xuất kho, cắt tuần, sức khỏe tuyến, danh mục nguồn, tự kiểm, dựng báo cáo, gửi email, đánh giá tuần. Bước có mã thoát khác 0 hiện mức WARNING; phần có mã thoát khác 0 hiện mức ERROR.
 - **Bước thu thập** có thêm một mục cho mỗi nhóm nguồn (YouTube yt-dlp, Apify, X, RSS…), lấy từ bảng `runs` của `collection.sqlite3`: từ lúc tuyến đầu tiên bắt đầu tới lúc tuyến cuối cùng xong, số tuyến, số lượt lỗi, số bài mới. Không gửi từng tuyến; thời gian từng tuyến xem ở trang Run history.
 - **Dựng báo cáo** (`medireport-weekly-build`) nằm dưới bước của nó, chia thành các khâu: đọc snapshot & gộp tin, sàng lọc, J3b (nếu có), viết & kiểm chứng tóm tắt, quốc gia, xếp hạng, xuất Excel & email. Lượt gọi Jev và Luna nằm dưới khâu đã gọi chúng.
-- **Cách hoạt động:** script PowerShell gọi `python telemetry.py open|step|close`. `step` chạy lệnh, ghi đầu ra vào log như cũ, và truyền `BC53_TRACE_ID` / `BC53_TRACE_PARENT` cho lệnh con. Trạng thái của tuần nằm ở `data/logs/trace-<tuần>.json`.
+- **Cách hoạt động:** script PowerShell gọi `python src/telemetry.py open|step|close`. `step` chạy lệnh, ghi đầu ra vào log như cũ, và truyền `BC53_TRACE_ID` / `BC53_TRACE_PARENT` cho lệnh con. Trạng thái của tuần nằm ở `data/logs/trace-<tuần>.json`.
 - **Không có khóa** (hoặc `BC53_LANGFUSE=0`): `step` chỉ chạy lệnh. Lỗi gửi lên Langfuse không bao giờ đổi mã thoát của bước.
 - **Xem trên Langfuse:** mở trace `medireport-weekly-run` rồi chọn chế độ timeline để thấy khâu nào chậm nhất. Khoảng trống giữa hai phần là thời gian chờ tới lịch 10:00.
 

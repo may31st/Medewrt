@@ -659,6 +659,16 @@ def test_dashboard_article_page_filters_before_pagination():
     assert result['country_counts'] == {'Việt Nam': 90}
 
 
+def test_dashboard_article_weeks_ignore_future_issue_dates():
+    base = dict(title='Bài', url='https://example.com/a', relevance='high', language='en', country='Hoa Kỳ',
+                groups=['Nghiên cứu'], report=False, scopes=[], scope_kind='')
+    rows = [dict(base, published='2027-01-01', seen='2026-11-25'), dict(base, published='2026-11-24', seen='2026-11-25')]
+    with mock.patch.object(D, 'articles', return_value={'rows': rows, 'total': 2}):
+        result = D.article_page({'week': '2026-11-23'})
+    assert result['weeks'] == ['2026-11-23']
+    assert result['matched'] == 2
+
+
 def test_dashboard_report_list_paginates_across_weeks_and_retrieves_detail():
     def bundle(week):
         return {'meta': {'monday': week}, 'compare': {}, 'stories': [
@@ -718,3 +728,34 @@ def test_dashboard_json_gzip_negotiation():
     handler.send_json(value)
     assert json.loads(gzip.decompress(handler.respond.call_args.args[0])) == value
     assert ('Content-Encoding', 'gzip') in handler.respond.call_args.kwargs['headers']
+
+
+def test_windows_disabled_task_has_no_next_run(monkeypatch):
+    import json as _json
+    import subprocess as _subprocess
+    tasks = [dict(name="BC53 weekly cut-off", state="Disabled", next="2026-12-07T06:00:00.0000000+07:00", last=None,
+                  result=0x800710E0, action="-File run_weekly.ps1", triggers="MSFT_TaskWeeklyTrigger|2026-11-30T06:00:00|2"),
+             dict(name="BC53 weekly report", state="Ready", next="2026-12-07T09:30:00.0000000+07:00", last=None,
+                  result=267011, action="-File run_report.ps1", triggers="MSFT_TaskWeeklyTrigger|2026-11-30T09:30:00|2")]
+    monkeypatch.setattr(D.os, "name", "nt")
+    monkeypatch.setattr(D, "_memo_stale", lambda key, stamp, build: build())
+    monkeypatch.setattr(D.subprocess, "run", lambda *a, **k: _subprocess.CompletedProcess(a, 0, _json.dumps(tasks)))
+    by_name = {t["name"]: t for t in D.schedules()["tasks"]}
+    assert by_name["BC53 weekly cut-off"]["next"] is None
+    assert by_name["BC53 weekly cut-off"]["result_vi"] == "Windows từ chối chạy tác vụ"
+    assert by_name["BC53 weekly report"]["next"].startswith("2026-12-07T09:30")
+
+
+def test_windows_once_task_note_names_its_step(monkeypatch):
+    import json as _json
+    import subprocess as _subprocess
+    tasks = [dict(name="BC53 weekly cut-off once 2026-11-30", state="Ready", next=None, last=None, result=0,
+                  action="-File run_weekly.ps1", triggers="MSFT_TaskTimeTrigger|2026-11-30T07:00:00|0"),
+             dict(name="BC53 report once 2026-11-20", state="Ready", next=None, last=None, result=0,
+                  action="-File run_report.ps1 -WeekStart 2026-11-09", triggers="MSFT_TaskTimeTrigger|2026-11-20T10:00:00|0")]
+    monkeypatch.setattr(D.os, "name", "nt")
+    monkeypatch.setattr(D, "_memo_stale", lambda key, stamp, build: build())
+    monkeypatch.setattr(D.subprocess, "run", lambda *a, **k: _subprocess.CompletedProcess(a, 0, _json.dumps(tasks)))
+    notes = {t["name"]: t["note"] for t in D.schedules()["tasks"]}
+    assert notes["BC53 weekly cut-off once 2026-11-30"] == "Thu thập và chốt dữ liệu một lần"
+    assert notes["BC53 report once 2026-11-20"] == "Gửi báo cáo một lần"

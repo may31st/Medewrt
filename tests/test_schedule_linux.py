@@ -44,8 +44,8 @@ def test_linux_send_uses_previous_vietnam_week_without_resending(tmp_path, monke
     (weekly / "items-2026-11-30_2026-12-06.manifest.json").touch()
     now = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
     assert weekly_linux.run("send", now) == 0
-    send = next(args for args in commands if "weekly_report.py" in args)
-    assert send[-4:] == ["weekly_report.py", "send", "--week", "2026-11-30"]
+    send = next(args for args in commands if "src/weekly_report.py" in args)
+    assert send[-4:] == ["src/weekly_report.py", "send", "--week", "2026-11-30"]
 
 
 def test_linux_cutoff_publishes_weekly_snapshot_and_builds_without_sending(tmp_path, monkeypatch):
@@ -68,8 +68,8 @@ def test_linux_cutoff_publishes_weekly_snapshot_and_builds_without_sending(tmp_p
     assert weekly_linux.run("cutoff", now) == 0
     weekly = tmp_path / "data" / "weekly"
     assert (weekly / "items-2026-11-30_2026-12-06.manifest.json").is_file()
-    report = [args[-4:] for args in commands if "weekly_report.py" in args]
-    assert report == [["weekly_report.py", "build", "--week", "2026-11-30"]]
+    report = [args[-4:] for args in commands if "src/weekly_report.py" in args]
+    assert report == [["src/weekly_report.py", "build", "--week", "2026-11-30"]]
 
 
 def test_lightsail_units_catch_up_and_send_after_cutoff():

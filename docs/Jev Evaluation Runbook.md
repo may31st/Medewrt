@@ -17,12 +17,12 @@ Chọn một snapshot đã được phép gửi tới cả hai nhà cung cấp. 
 Set-Location D:\MediNewsReport
 $env:OPENAI_API_KEY = Read-Host "OpenAI API key" -MaskInput
 $env:TYPESAFE_API_KEY = Read-Host "TypeSafe API key" -MaskInput
-python -X utf8 -B baseline.py --week-end 2026-11-09 --profile baseline --input data/approved-eval-snapshot.jsonl --out reports/abc53-a
+python -X utf8 -B src/baseline.py --week-end 2026-11-09 --profile baseline --input data/approved-eval-snapshot.jsonl --out reports/abc53-a
 foreach ($profile in "jev-classify", "jev-verify", "jev") {
-    python -X utf8 -B baseline.py --week-end 2026-11-09 --profile $profile --input reports/abc53-a/input.json --out "reports/abc53-$profile"
+    python -X utf8 -B src/baseline.py --week-end 2026-11-09 --profile $profile --input reports/abc53-a/input.json --out "reports/abc53-$profile"
     if ($LASTEXITCODE -ne 0) { Write-Warning "Kiểm tra lượt chạy $profile" }
 }
-python -X utf8 -B compare_runs.py reports/abc53-a reports/abc53-jev-classify reports/abc53-jev-verify reports/abc53-jev --out reports/abc53-comparison.json
+python -X utf8 -B src/compare_runs.py reports/abc53-a reports/abc53-jev-classify reports/abc53-jev-verify reports/abc53-jev --out reports/abc53-comparison.json
 Remove-Item Env:OPENAI_API_KEY,Env:TYPESAFE_API_KEY
 ```
 

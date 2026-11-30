@@ -80,7 +80,7 @@ class NoWayback(unittest.TestCase):
             registry.write_text(json.dumps({"W-test": {"mode": "web", "kind": "baseline", "access": "public_unreviewed",
                                                        "url": "https://example.invalid/page", "scope": "confinement"}}),
                                 encoding="utf-8")
-            done = subprocess.run([sys.executable, "-X", "utf8", "-B", str(root / "collect.py"), "run", "--registry", str(registry),
+            done = subprocess.run([sys.executable, "-X", "utf8", "-B", str(root / "src" / "collect.py"), "run", "--registry", str(registry),
                                    "--data-dir", str(Path(tmp) / "store"), "--historical-from", "2026-03-01",
                                    "--historical-through", "2026-03-07"], capture_output=True, text=True, encoding="utf-8",
                                   timeout=120)

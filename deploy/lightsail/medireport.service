@@ -1,0 +1,15 @@
+[Unit]
+Description=MediReport dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/medireport
+ExecStart=/home/ubuntu/medireport-venv/bin/python -X utf8 -B src/dashboard_server.py --port 8768
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
