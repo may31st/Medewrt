@@ -1099,11 +1099,10 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     official = OFFICIAL
     duplicates, sg_moved = {}, {}
     if sjf_only:
-        fresh = {s["item_id"]: freshness(s["lead"], reference) for s in kept}
-        sj = [s["item_id"] for s in ranking_s.order(kept, "SJ", fresh)]
+        sj = [s["item_id"] for s in ranking_s.order(kept, "SJ")]
         heads = [i for i in sj[:TIDY_TOP] if by_id[i]["scores"].get("SJ") is not None]
         clusters = same_event_clusters(detail_jev, [by_id[i] for i in sorted(heads)], cache, workers=workers)
-        tidied = tidy_top(sj, by_id, clusters)
+        tidied = tidy_top(sj, by_id, clusters, head=0)
         official = "SJF"
         scored = [i for i in tidied if "SJ" in by_id[i]["scores"]]
         unscored = [i for i in tidied if "SJ" not in by_id[i]["scores"]]

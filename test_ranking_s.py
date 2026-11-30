@@ -31,6 +31,15 @@ class Scores(unittest.TestCase):
         order = [s["item_id"] for s in R.order([a, b, c], "SJ", {"a": 0.2, "c": 0.9})]
         self.assertEqual(order, ["b", "c", "a"])
 
+    def test_sjf_breaks_same_day_ties_by_publication_time_and_falls_back_to_first_seen(self):
+        older, newest, most_sources, unknown = [story(i) for i in ("a", "b", "c", "d")]
+        older["lead"]["published_at"] = "2026-11-23T16:00:00+07:00"
+        newest["lead"]["published_at"] = "2026-11-23T10:00:00Z"
+        most_sources["independent"] = 2
+        most_sources["lead"]["first_seen_at"] = "2026-11-22"
+        order = R.order([older, unknown, newest, most_sources], "SJ")
+        self.assertEqual([s["item_id"] for s in order], ["c", "b", "a", "d"])
+
 
 class Gate(unittest.TestCase):
     def test_rule_score_reads_the_vietnamese_text(self):

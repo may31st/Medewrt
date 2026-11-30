@@ -14,6 +14,25 @@ import dashboard_data as D
 import dashboard_server as S
 
 
+def test_reviewed_sjf_promotes_verified_story_and_retains_duplicate_lead():
+    base = ["repaired", "duplicate", "lead", "unchecked"]
+    released = ["lead", "repaired", "duplicate", "unchecked"]
+    released_inputs = {
+        item: dict(title="Gói chăm sóc sau sinh", summary=D.MISSING if item != "lead" else "Mở trung tâm.",
+                   country=None, evidence="excerpt")
+        for item in base
+    }
+    stories = [
+        dict(id=item, summary=D.MISSING if item == "unchecked" else "Mở trung tâm.", country_code="KR",
+             evidence={"duplicate_of": "lead" if item == "duplicate" else None, "scores": {"SJ": 3 - base.index(item) / 10}})
+        for item in released
+    ]
+    assert D._reviewed_sjf(stories, released_inputs, {"SJ": base, "SJF": released}) == [
+        "repaired", "lead", "duplicate", "unchecked",
+    ]
+    assert D._reviewed_sjf(stories, released_inputs, {"SJ": base, "SJF": base}) is None
+
+
 requires_weekly_reports = unittest.skipUnless(D.week_folders(), "Cần báo cáo tuần cục bộ")
 requires_local_items = unittest.skipUnless((D.ROOT / "data" / "items.jsonl").is_file(), "Cần dữ liệu thu thập cục bộ")
 

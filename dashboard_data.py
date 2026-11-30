@@ -227,13 +227,64 @@ def _report_excel_rows(path):
         book.close()
 
 
+def _apply_report_review(story, reviewed):
+    if not reviewed:
+        return
+    story["check"] = reviewed["check"]
+    if "summary" in reviewed:
+        story["summary"] = reviewed["summary"]
+        story["evidence"]["verified_by"] = reviewed.get("verified_by") or None
+        story["review_pending_summary"] = story["summary"] == MISSING
+    if code := reviewed.get("country_code"):
+        label = country_name(code)
+        story.update(country=label, country_code=code, country_cell=label)
+        story["evidence"]["country_basis"] = reviewed["country_basis"]
+
+
+def _reviewed_sjf(stories, released_inputs, rankings):
+    from ranking_s import gate, order
+    from weekly_report import tidy_top
+
+    base = rankings.get("SJ") or []
+    released = [story["id"] for story in stories]
+    if rankings.get("SJF") != released or len(base) != len(released) or set(base) != set(released):
+        return None
+
+    duplicates = {story["id"]: story["evidence"]["duplicate_of"] for story in stories
+                  if story["evidence"]["duplicate_of"]}
+    if not any(gate(tidy_top(base, released_inputs, duplicates, **options), released_inputs) == released
+               for options in ({}, {"head": 0})):
+        return None
+
+    revised = {story["id"]: dict(released_inputs[story["id"]], summary=story["summary"], country=story["country_code"])
+               for story in stories}
+    # Keep the released lead of a duplicate cluster when a secondary story gains a verified summary.
+    for item in duplicates.keys() & revised.keys():
+        revised[item]["summary"] = MISSING
+    ranking_inputs = [
+        dict(item_id=s["id"], independent=s.get("independent") or 1, scores=s["evidence"].get("scores"),
+             lead=released_inputs[s["id"]].get("lead") or dict(published_at=s.get("published"), first_seen_at=s.get("observed")))
+        for s in stories
+    ]
+    ordered = [s["item_id"] for s in order(ranking_inputs, "SJ")]
+    scored_set = {s["item_id"] for s in ranking_inputs if (s["scores"] or {}).get("SJ") is not None}
+    tidied = tidy_top([item for item in ordered if item in scored_set], revised, duplicates, head=0)
+    return gate(tidied, revised) + [item for item in ordered if item not in scored_set]
+
+
 def bundle(monday):
     """One week's report: manifest summary plus the stories in report order, each joined with its evidence."""
     folder, kind = week_folder(monday)
     files = [folder / n for n in ("manifest.json", "decisions.json", "BC53.xlsx")]
+    review_path = ROOT / "data" / "scope-review" / monday / "reviewed.json"
 
     def build():
         manifest = read_json(files[0])
+        reviews = {}
+        if review_path.is_file():
+            review = read_json(review_path)
+            if review.get("manifest_sha256") == hashlib.sha256(files[0].read_bytes()).hexdigest():
+                reviews = review["items"]
         decisions = {d["item_id"]: d for d in read_json(files[1])}
         records = snapshot_records(manifest)
         registry = read_json(ROOT / "sources.json")
@@ -273,8 +324,21 @@ def bundle(monday):
                               exclusions={k: a.get(k) for k in ("only_pregnancy", "only_birth_or_newborn", "financial_filing",
                                                                  "cosmetic_surgery", "generic_portal", "workplace_rights")
                                           if a.get(k) is not None})))
+        released_inputs = {
+            s["id"]: dict(title=s["title"], summary=s["summary"], country=s["country_code"],
+                          evidence=decisions.get(s["id"], {}).get("evidence"), lead=records.get(s["id"]))
+            for s in stories
+        } if reviews and manifest.get("official_ranking") == "SJF" else {}
+        for story in stories:
+            _apply_report_review(story, reviews.get(story["id"]))
         rankings = manifest.get("rankings") or {}
         by_id = {s["id"]: s for s in stories}
+        revised_sjf = _reviewed_sjf(stories, released_inputs, rankings) if released_inputs else None
+        if revised_sjf:
+            rankings = {**rankings, "SJF": revised_sjf}
+            stories = [by_id[i] for i in revised_sjf]
+            for rank, story in enumerate(stories, 1):
+                story["released_rank"], story["rank"] = story["rank"], rank
         compare = {k: [dict(id=i, title=by_id[i]["title"], country=by_id[i]["country"]) for i in rankings[k][:10] if i in by_id]
                    for k in ("SJF", "J3BF", "R2F", "RDF", "RAF", "R2") if k in rankings}
         if "A" in rankings:
@@ -295,7 +359,7 @@ def bundle(monday):
         drop_reasons = Counter(re.sub(r"^(Luna loại):.*", r"\1", d.get("route_reason") or "?") for d in dropped)
         meta = dict(monday=monday, sunday=str(date.fromisoformat(monday) + timedelta(days=6)), kind=kind,
                     folder=folder.relative_to(ROOT).as_posix(), built_at=manifest.get("built_at"),
-                    variant=manifest.get("variant"), ranking=manifest.get("official_ranking"),
+                    variant=manifest.get("variant"), ranking=manifest.get("official_ranking"), ranking_reviewed=bool(revised_sjf),
                     battery=manifest.get("battery"), rubric=manifest.get("rubric"), jev_model=manifest.get("jev_model"),
                     stories=manifest.get("stories"), in_file=manifest.get("in_file"), routes=manifest.get("routes"),
                     merges=manifest.get("merges"), top_duplicates=manifest.get("top_duplicates"),
@@ -304,7 +368,7 @@ def bundle(monday):
                     groups=groups, drop_reasons=dict(drop_reasons.most_common()),
                     collected=sum(g["collected"] for g in groups.values()), has_eml=(folder / "BC53.eml").exists())
         return dict(meta=meta, stories=stories, compare=compare)
-    return _memo(("bundle", monday), _mtime(*files), build)
+    return _memo(("bundle", monday), _mtime(*files, review_path), build)
 
 
 def email_preview(monday):

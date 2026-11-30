@@ -7,6 +7,7 @@ Ties: more independent sources, then newer. After the order: the R2F tidy rules 
 SG gate: a story whose rule score on the Vietnamese title + summary is negative (empty, research, clinical or personal
 with no service, price or policy content) cannot stay in the email top 5.
 Engagement, freshness and source counts are not weights: measured on labels they did not help (sections 3, 12.4, 13)."""
+from datetime import datetime, timedelta, timezone
 import re
 
 import screen
@@ -106,13 +107,27 @@ def rule_score(story):
             - g["clinical"] - 2 * research - personal - empty)
 
 
-def order(stories, key, freshness):
+def publication_time(record):
+    """Publication timestamp, or first seen when the source did not supply one."""
+    for field in ("published_at", "first_seen_at"):
+        try:
+            value = datetime.fromisoformat(str(record.get(field)).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone(timedelta(hours=7)))
+        return value.timestamp()
+    return float("-inf")
+
+
+def order(stories, key, freshness=None):
     """Highest score first; ties: more independent sources, then newer (`freshness` maps item_id -> 0..1).
     Tried 25/11/2026: S in steps of 0.2 with J3b first inside a step. Better on one Jev answer set, worse on another
     (Momcozy Care Program, label 3, J3b 1.9), so not used (docs/Jev Review 2026-11-25.md section 6)."""
     def tie(s):
         value = (s.get("scores") or {}).get(key)
-        return (value is None, -(value or 0), -s.get("independent", 1), -freshness.get(s["item_id"], 0), s["item_id"])
+        time = publication_time(s.get("lead") or {}) if freshness is None else freshness.get(s["item_id"], 0)
+        return (value is None, -(value or 0), -s.get("independent", 1), -time, s["item_id"])
     return sorted(stories, key=tie)
 
 
