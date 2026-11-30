@@ -259,7 +259,6 @@ select { padding-right: 28px; }
 .legend-item { display: inline-flex; align-items: center; gap: 7px; }
 .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none; }
 .chart-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px; margin-top: 10px; font-size: .8rem; color: var(--ink-3); }
-.chart-table { margin-top: 10px; max-height: 260px; }
 .chart-tip { position: fixed; left: 0; top: 0; z-index: 60; pointer-events: none; min-width: 150px; padding: 9px 11px; border-radius: 11px; background: var(--glass-strong); border: 1px solid var(--line); box-shadow: 0 10px 28px -8px rgba(0,0,0,.25); font-size: .82rem; color: var(--ink-2); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 .chart-tip b { display: block; color: var(--ink); margin-bottom: 4px; }
 .tip-row { display: flex; align-items: center; gap: 7px; }
@@ -311,6 +310,12 @@ table.data tbody tr.rowlink:hover { background: var(--sunk); }
 .article-filters > select { min-inline-size: 7rem; max-inline-size: 13rem; }
 .article-filters > .article-week-filter { flex: none; inline-size: 13rem; }
 .article-filters > .chip { flex: none; white-space: nowrap; }
+@media (max-width: 640px) {
+  .article-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; }
+  .article-filters .search, .article-filters > .article-week-filter { grid-column: 1 / -1; }
+  .article-filters > select { inline-size: 100%; min-inline-size: 0; max-inline-size: none; }
+  .article-filters > .chip { grid-column: 1 / -1; justify-self: start; white-space: normal; }
+}
 .result-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 4px 0 8px; color: var(--ink-3); font-size: .85rem; }
 .pager { display: flex; gap: 6px; align-items: center; justify-content: flex-end; margin-top: 12px; font-size: .85rem; color: var(--ink-3); }
 .active-filter { display: inline-flex; align-items: center; gap: 6px; }
@@ -351,11 +356,6 @@ table.data tbody tr.rowlink:hover { background: var(--sunk); }
 .quote { padding: 12px 14px; border-radius: 12px; background: var(--sunk); color: var(--ink-2); font-size: .9rem; white-space: pre-wrap; }
 .report-email [hidden] { display: none; }
 .report-email-body { margin-top: 12px; font-family: inherit; overflow-wrap: anywhere; }
-.report-email-editor { display: grid; gap: 12px; }
-.report-email-editor label { display: grid; gap: 5px; min-width: 0; font-weight: 600; }
-.report-email-editor :is(input, textarea) { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 11px; background: var(--glass-strong); font-weight: 400; }
-.report-email-editor textarea { resize: vertical; line-height: 1.55; }
-.report-email-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .checks li { padding: 8px 11px; border-radius: 10px; background: var(--warn-soft); color: var(--ink); font-size: .86rem; }
 
@@ -631,6 +631,15 @@ main { gap: 14px; }
 .bento { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
 .bento > * { min-width: 0; display: flex; flex-direction: column; }
 .bento > * > .chart-card { flex: 1; display: flex; flex-direction: column; }
+@media (width > 980px) {
+  /* Let Top 5 set the shared row height, then fit the chart into it. */
+  .bento > .fit-week-trend { contain: size; min-height: 300px; }
+  .bento > .fit-week-trend + .span-4 { align-self: start; }
+  .fit-week-trend .trend-card,
+  .fit-week-trend .trend-card > .chart,
+  .fit-week-trend .chart .plot { flex: 1 1 0; min-height: 0; }
+  .fit-week-trend .trend-card > .chart { display: flex; flex-direction: column; }
+}
 .span-3 { grid-column: span 3; } .span-4 { grid-column: span 4; } .span-5 { grid-column: span 5; }
 .span-6 { grid-column: span 6; } .span-7 { grid-column: span 7; } .span-8 { grid-column: span 8; } .span-12 { grid-column: 1 / -1; }
 /* page bar: title + period control on one compact row */

@@ -69,6 +69,31 @@ class ReportEmail(unittest.TestCase):
         self.assertEqual(message.get_body(("plain",)).get_content().strip(), "Nội dung chỉnh sửa")
         self.assertEqual(next(message.iter_attachments()).get_payload(decode=True), b"Excel moi")
 
+    def test_generated_email_keeps_header_and_table_when_body_is_edited(self):
+        from datetime import date
+        import weekly_report as report
+
+        row = dict(title="Tin gốc", summary="Tóm tắt gốc", url="https://example.test/article")
+        generated = report.compose_email(date.fromisoformat(self.week), [row], {}, b"Excel")
+        self.path.write_bytes(generated.as_bytes())
+        original = D.email_preview(self.week)
+        body = original["body"].removesuffix(report.AUTO_NOTE).rstrip()
+        self.save(original["subject"], body, original)
+        html = self.message().get_body(("html",)).get_content()
+        self.assertIn('class="bc-num"', html)
+        self.assertIn("MEDIREPORT · BÁO CÁO TUẦN", html)
+        self.assertNotIn(report.AUTO_NOTE, html)
+
+        body = body.replace("Tóm tắt gốc", "Tóm tắt đã sửa <b>")
+        self.save(original["subject"], body)
+        outgoing = self.message()
+        html = outgoing.get_body(("html",)).get_content()
+        self.assertIn("MEDIREPORT · BÁO CÁO TUẦN", html)
+        self.assertIn("<table", html)
+        self.assertIn("Tóm tắt đã sửa &lt;b&gt;", html)
+        self.assertNotIn("Tóm tắt gốc", html)
+        self.assertEqual(outgoing.get_body(("plain",)).get_content().strip(), body)
+
     def test_old_plain_email_stays_plain(self):
         self.write_original(html=False)
         self.save("Tiêu đề mới", "Nội dung mới")
@@ -90,6 +115,7 @@ class ReportEmail(unittest.TestCase):
     def test_weekly_send_uses_edited_email_with_mock_delivery(self):
         import weekly_report as report
         self.save("Tiêu đề gửi", "Nội dung gửi")
+        (self.folder / "BC53.xlsx").write_bytes(b"Excel dinh dang moi")
         (self.folder / "manifest.json").write_text("{}", encoding="utf-8")
         (self.folder / "decisions.json").write_text("[]", encoding="utf-8")
         with (mock.patch.object(report, "OUT", self.folder.parent),
@@ -102,6 +128,17 @@ class ReportEmail(unittest.TestCase):
         outgoing = BytesParser(policy=policy.default).parsebytes(deliver.call_args.args[1])
         self.assertEqual(str(outgoing["Subject"]), "Tiêu đề gửi")
         self.assertEqual(outgoing.get_body(("plain",)).get_content().strip(), "Nội dung gửi")
+        self.assertEqual(next(outgoing.iter_attachments()).get_payload(decode=True), b"Excel dinh dang moi")
+
+    def test_unedited_email_uses_current_workbook_without_rewriting_saved_email(self):
+        original = self.path.read_bytes()
+        (self.folder / "BC53.xlsx").write_bytes(b"Excel dinh dang moi")
+
+        message = self.message()
+
+        self.assertEqual(next(message.iter_attachments()).get_payload(decode=True), b"Excel dinh dang moi")
+        self.assertEqual(message.get_body(("html",)).get_content().strip(), "<p>Nội dung tự động</p>")
+        self.assertEqual(self.path.read_bytes(), original)
 
 
 class Data(unittest.TestCase):

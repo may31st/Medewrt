@@ -269,6 +269,9 @@ class WeeklyReport(unittest.TestCase):
         rows = [dict(title=f"Tin <b>{i}</b> & co", summary="Tóm tắt", url=f"https://news{i}.example/a",
                      country="Hàn Quốc", dimension="Dịch vụ mới", scopes="Ở cữ", published="2026-11-12", independent=2,
                      check="Chưa có ngày đăng" if i == 1 else "") for i in range(1, 8)]
+        rows[4]["scopes"] = "Chăm sóc sau sinh"
+        rows[5]["scopes"] = W.BOTH_SCOPES
+        rows[6]["scopes"] = W.MISSING
         message = W.compose_email(date(2026, 11, 9), rows, dict(countries={"Hàn Quốc": 7}, dimensions={"Dịch vụ mới": 7}),
                                   b"xlsx")
         self.assertTrue(str(message["Subject"]).startswith("[MediReport] Báo cáo tuần"))
@@ -279,6 +282,9 @@ class WeeklyReport(unittest.TestCase):
         self.assertIn("12/11/2026", plain)
         self.assertIn("Phạm vi: Ở cữ | Nhóm: Dịch vụ mới", plain)
         self.assertIn("7 tin từ 1 quốc gia", plain)
+        scope = "Số tin theo phạm vi: Chỉ ở cữ 4 · Chỉ chăm sóc sau sinh 1 · Cả hai 1 · Chưa rõ 1."
+        for body in (plain, html):
+            self.assertLess(body.index(scope), body.index("Số tin theo nhóm:"))
         self.assertIn("Cần kiểm tra: Chưa có ngày đăng", plain)
         self.assertIn("Trân trọng", plain)
         self.assertEqual([p.get_filename() for p in message.iter_attachments()], ["MediReport-2026-11-09.xlsx"])

@@ -1,6 +1,5 @@
 /* BC53 charts: small SVG charts drawn at the container's real width (no stretched text).
-   Every chart has a legend when it has >= 2 series, a hover tooltip, and a table view for screen readers and
-   for anyone who wants the numbers. Colours come from CSS tokens --s1..--s5 (validated set, light and dark). */
+   Every chart has a legend when it has >= 2 series, a hover tooltip where available. Colours come from CSS tokens --s1..--s5 (validated set, light and dark). */
 (function () {
   const NS = "http://www.w3.org/2000/svg";
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -122,20 +121,8 @@
     return box;
   }
 
-  function table(headers, rows) {
-    const wrap = h("div", "table-scroll chart-table");
-    const t = h("table", "data");
-    const tr = h("tr");
-    headers.forEach((x) => tr.append(h("th", null, x)));
-    const thead = h("thead"); thead.append(tr);
-    const tbody = h("tbody");
-    rows.forEach((r) => { const row = h("tr"); r.forEach((c, i) => row.append(h(i ? "td" : "th", i ? "num" : null, c))); tbody.append(row); });
-    t.append(thead, tbody); wrap.append(t);
-    return wrap;
-  }
-
-  /* Frame: figure with plot area, legend, table toggle, source line. draw(width) returns an svg. */
-  function frame(host, { names, slots, tableHeaders, tableRows, summary, source, height, draw, motion }) {
+  /* Frame: figure with plot area, legend and source. */
+  function frame(host, { names, slots, summary, source, height, draw, motion }) {
     host.replaceChildren();
     host.classList.add("chart");
     if (names && names.length > 1) host.append(legend(names, slots));
@@ -145,29 +132,17 @@
     host.append(plot);
     const foot = h("div", "chart-foot");
     if (source) foot.append(h("span", "source", source));
-    if (tableRows) {
-      const toggle = h("button", "linkish", "Xem bảng số liệu");
-      toggle.type = "button";
-      toggle.setAttribute("aria-expanded", "false");
-      const tbl = table(tableHeaders, tableRows);
-      tbl.hidden = true;
-      toggle.addEventListener("click", () => {
-        tbl.hidden = !tbl.hidden;
-        toggle.setAttribute("aria-expanded", String(!tbl.hidden));
-        toggle.textContent = tbl.hidden ? "Xem bảng số liệu" : "Ẩn bảng số liệu";
-      });
-      foot.append(toggle);
-      host.append(foot, tbl);
-    } else if (source) {
-      host.append(foot);
-    }
-    let last = 0;
+    if (foot.childElementCount) host.append(foot);
+    let lastWidth = 0;
+    let lastHeight = 0;
     const render = () => {
-      const width = Math.round(plot.clientWidth);
-      if (!width || width === last) return;
-      const firstDraw = last === 0;
-      last = width;
-      plot.replaceChildren(draw(width, height));
+      const width = plot.clientWidth;
+      const plotHeight = typeof height === "function" ? height(plot) : height;
+      if (!width || !plotHeight || (width === lastWidth && plotHeight === lastHeight)) return;
+      const firstDraw = lastWidth === 0;
+      lastWidth = width;
+      lastHeight = plotHeight;
+      plot.replaceChildren(draw(width, plotHeight));
       if (firstDraw) revealChart(plot, motion);
     };
     new ResizeObserver(render).observe(plot);
@@ -185,14 +160,12 @@
   }
 
   /* Line: labels on x, 1-3 series. opts.breaks = indices after which the line breaks (a gap in time). */
-  function line(host, { labels, labelHeader = "Tuần", series, tickLabels, highlight = [], breaks = [], source, summary, format, height = 240, onPick, canPick = () => true, endLabels = false, motion }) {
+  function line(host, { labels, series, tickLabels, highlight = [], breaks = [], source, summary, format, height = 240, onPick, canPick = () => true, endLabels = false, motion }) {
     const names = series.map((s) => s.name);
     const slot = (si) => (series[si].slot != null ? series[si].slot : si);
     frame(host, {
       names, slots: series.map((_, si) => slot(si)), source, height, summary, motion,
-      tableHeaders: [labelHeader, ...names],
-      tableRows: labels.map((l, i) => [tickLabels ? tickLabels[i] : l, ...series.map((s) => valueLabel(s.values[i]))]),
-      draw(width) {
+      draw(width, height) {
         const left = 44, right = endLabels ? 58 : 12, top = 12, bottom = 30;
         const svg = el("svg", { width, height, viewBox: `0 0 ${width} ${height}` });
         const w = width - left - right, ph = height - top - bottom;
@@ -261,14 +234,12 @@
   }
 
   /* Columns: labels on x; series grouped side by side, or stacked when opts.stacked. */
-  function columns(host, { labels, labelHeader = "", series, stacked = false, source, summary, height = 240, onPick, canPick = () => true, format, highlight = [], showTable = true, motion }) {
+  function columns(host, { labels, series, stacked = false, source, summary, height = 240, onPick, canPick = () => true, format, highlight = [], motion }) {
     const names = series.map((s) => s.name);
     const slot = (si) => (series[si].slot != null ? series[si].slot : si);
     frame(host, {
       names, slots: series.map((_, si) => slot(si)), source, height, summary, motion,
-      tableHeaders: [labelHeader, ...names],
-      tableRows: showTable ? labels.map((l, i) => [l, ...series.map((s) => valueLabel(s.values[i]))]) : null,
-      draw(width) {
+      draw(width, height) {
         const left = 44, right = 8, top = 14, bottom = 34;
         const svg = el("svg", { width, height, viewBox: `0 0 ${width} ${height}` });
         const w = width - left - right, ph = height - top - bottom, n = labels.length;

@@ -1564,6 +1564,16 @@ def _overview_line(rows, overview):
     return head, [f"{name} {count}" for name, count in dims]
 
 
+def _email_scope_line(rows):
+    scopes = Counter(row.get("scopes") for row in rows)
+    labels = (("Ở cữ", "Chỉ ở cữ"), ("Chăm sóc sau sinh", "Chỉ chăm sóc sau sinh"), (BOTH_SCOPES, BOTH_SCOPES))
+    counts = [f"{label} {scopes[value]}" for value, label in labels]
+    unknown = len(rows) - sum(scopes[value] for value, _ in labels)
+    if unknown:
+        counts.append(f"Chưa rõ {unknown}")
+    return "Số tin theo phạm vi: " + " · ".join(counts) + "."
+
+
 def _meta(row):
     published = _shown(row.get("published"))
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(published)):
@@ -1599,6 +1609,7 @@ def email_text(monday, rows, overview):
     lines = [GREETING, "",
              f"Hệ thống MediReport xin gửi Anh/Chị báo cáo xu hướng thị trường ở cữ và chăm sóc sau sinh kỳ {long_period}.",
              f"Kỳ này có {head}. Dưới đây là {top} tin có điểm xếp hạng cao nhất; danh sách đầy đủ có trong file đính kèm."]
+    lines.append(_email_scope_line(rows))
     if dims:
         lines.append("Số tin theo nhóm: " + " · ".join(dims) + ".")
     lines += ["", f"{top} tin điểm cao nhất kỳ này", "-" * 60]
@@ -1664,6 +1675,7 @@ def email_html(monday, rows, overview):
             f"{greeting}<p style=\"{p}\">Hệ thống MediReport xin gửi Anh/Chị báo cáo xu hướng thị trường ở cữ và chăm sóc "
             f"sau sinh kỳ <b>{escape(long_period)}</b>. Kỳ này có <b>{escape(head)}</b>. Dưới đây là {len(top)} tin có "
             "điểm xếp hạng cao nhất; danh sách đầy đủ có trong file đính kèm.</p>"
+            f"<p style=\"margin:0 0 6px;font-size:13px;color:#5b6475;\">{escape(_email_scope_line(rows))}</p>"
             f"{dims_html}"
             f"<h2 style=\"font-size:16px;color:#1f2a44;margin:20px 0 8px;\">{len(top)} tin điểm cao nhất kỳ này</h2>"
             "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "

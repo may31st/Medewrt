@@ -120,6 +120,17 @@
     return h("a", { href: `#/${page}${q ? "?" + q : ""}` }, ...kids);
   }
 
+  const filterFocusSelector = [
+    "select[aria-label]", "input[aria-label]", ".segmented button[aria-pressed]",
+    ".filters input", ".result-line button",
+  ].join(", ");
+
+  function filterFocusKey(control) {
+    const label = control.getAttribute("aria-label") || control.labels?.[0]?.textContent || control.textContent;
+    const group = control.closest("[role='group']")?.getAttribute("aria-label") || "";
+    return [control.tagName, control.getAttribute("type"), group, label.trim()].join("|");
+  }
+
   async function render() {
     const { page, params } = parseHash();
     if (!me) return;
@@ -149,9 +160,19 @@
       // Charts draw one frame later, so the new page is briefly shorter and the browser would clamp the scroll
       // to the top. Hold the old height, restore the scroll after the charts are drawn, then let go.
       if (samePage) main.style.minHeight = `${main.offsetHeight}px`;
+      // Read focus at replacement time so an in-flight request does not steal it.
+      const active = document.activeElement;
+      const focusedFilter = samePage && main.contains(active) && active.matches(filterFocusSelector);
+      const focusKey = focusedFilter ? filterFocusKey(active) : null;
       Charts.resetMotion(!samePage);
       main.replaceChildren(...[view].flat(Infinity).filter(Boolean));
       tidyHead();
+      if (focusKey) {
+        const matching = [...main.querySelectorAll(filterFocusSelector)]
+          .filter((control) => filterFocusKey(control) === focusKey && !control.disabled && control.getClientRects().length);
+        const target = matching.length === 1 ? matching[0] : main;
+        target.focus({ preventScroll: true });
+      }
       scrollTo(0, keepScroll);
       if (!samePage) Charts.revealKpis(main);
       requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -421,7 +442,9 @@
           h("span", { class: "story-score", title: "Điểm xếp hạng", text: s.score != null ? s.score.toFixed(2) : "" })))];
       })));
 
-    const trend = trendCard(o);
+    const fitWeek = o.mondays.length === 1 && o.top.length > 0;
+    const trend = trendCard(o, fitWeek);
+    if (fitWeek) trend.classList.add("fit-week-trend");
 
     const pick = (key) => (d) => go("report", periodToReport(period, { [key]: d.name }));
     const mix = chartCard("Cơ cấu tin", "Cùng số tin, chia theo chiều thông tin và theo phạm vi. Bấm một phần để xem các tin.", (box) => Charts.shares(box, {
@@ -442,7 +465,6 @@
         series: [{ name: "Bài thu được", values: o.groups.map((g) => g.collected) }, { name: "Còn lại sau sàng lọc", values: o.groups.map((g) => g.kept) }],
         source: "Nguồn: manifest.json → overview.groups",
         summary: o.groups.map((g) => `${g.name}, thu được ${num(g.collected)} bài, còn lại ${num(g.kept)} bài`).join(". "),
-        showTable: false,
       }));
     // 12-column bento: trend 8 + top stories 4 · story mix 4 + source groups 4 + countries 4
     return [head, kpis, bento(span(8, trend), span(4, top), span(4, mix), span(4, groups), span(4, ctry))];
@@ -456,7 +478,7 @@
     { key: "stories", name: "Tin đã sàng lọc", slot: 1 },
     { key: "collected", name: "Bài thu được", slot: 4 },
   ];
-  function trendCard(o) {
+  function trendCard(o, fitWeek) {
     const saved = storage(() => {
       return JSON.parse(localStorage.getItem("bc53-trend4") || localStorage.getItem("bc53-trend3") || "{}");
     }) || {};
@@ -522,11 +544,13 @@
       const source = opts.series.includes("collected")
         ? "Nguồn: báo cáo BC53 và dữ liệu thu bù 01/09–08/11. Các bài trùng URL trong giai đoạn này tính một lần."
         : "Nguồn: manifest.json và BC53.xlsx mỗi tuần";
-      const common = { labels: ticks, labelHeader: monthly ? "Tháng" : "Tuần", series, highlight, onPick, canPick, source, motion,
+      const common = { labels: ticks, series, highlight, onPick, canPick, source, motion,
         summary: `${title.textContent}: ${series.map((x) => x.name).join(", ")}` };
-      // Taller plot so the card fills the row beside Top 5 instead of leaving a gap under the chart.
-      if (opts.type === "column") Charts.columns(box, Object.assign({ height: 390 }, common));
-      else Charts.line(box, Object.assign({ tickLabels: ticks, breaks, height: 390, endLabels: true }, common, { labels: keys }));
+      const height = fitWeek
+        ? (plot) => matchMedia("(width > 980px)").matches ? plot.clientHeight : 300
+        : 300;
+      if (opts.type === "column") Charts.columns(box, { ...common, height });
+      else Charts.line(box, { ...common, tickLabels: ticks, breaks, height, endLabels: true, labels: keys });
     }
     const aggTools = seg("Giá trị theo tháng", "agg", [["sum", "Tổng"], ["avg", "TB/tuần"]]);
     requestAnimationFrame(() => draw());
@@ -666,54 +690,25 @@
   async function emailView(b) {
     const heading = h("h2", { text: "Nội dung email" });
     if (!b.meta.has_eml) return sheet(heading, h("p", { class: "hint", text: "Tuần này chưa có email báo cáo." }));
-    const week = b.meta.monday;
-    let email = await api(`/api/email?week=${week}`);
-    const subjectText = h("dd", { text: email.subject });
-    const bodyText = h("pre", { class: "quote report-email-body", text: email.body });
-    const preview = h("div", null, h("dl", { class: "kv" }, h("dt", { text: "Tiêu đề" }), subjectText), bodyText);
-    const status = h("p", { class: "hint", role: "status", hidden: true });
-    if (me.role !== "admin") return sheet(h("div", { class: "section-head" }, heading), preview);
-
-    const subject = h("input", { type: "text", required: true, maxlength: 400 });
-    const body = h("textarea", { rows: 16, required: true, maxlength: 40000 });
-    const feedback = h("p", { class: "error", role: "alert", hidden: true });
-    const save = h("button", { type: "submit", class: "button primary" }, "Lưu email");
-    const cancel = h("button", { type: "button", class: "button", onclick: () => closeEditor() }, "Hủy");
-    const edit = h("button", { type: "button", class: "button", onclick: () => {
-      subject.value = email.subject;
-      body.value = email.body;
-      feedback.hidden = status.hidden = preview.hidden = edit.hidden = true;
-      form.hidden = false;
-      subject.focus();
-    } }, "Chỉnh sửa");
-    const closeEditor = () => {
-      form.hidden = true;
-      preview.hidden = edit.hidden = false;
-      edit.focus();
-    };
-    const form = h("form", { class: "report-email-editor", hidden: true, onsubmit: async (event) => {
-      event.preventDefault();
-      feedback.hidden = true;
-      save.disabled = cancel.disabled = subject.readOnly = body.readOnly = true;
-      save.textContent = "Đang lưu…";
-      try {
-        email = await post("/api/email", { week, subject: subject.value, body: body.value, revision: email.revision });
-        subjectText.textContent = email.subject;
-        bodyText.textContent = email.body;
-        closeEditor();
-        status.textContent = "Đã lưu nội dung email.";
-        status.hidden = false;
-      } catch (error) {
-        feedback.textContent = error.message;
-        feedback.hidden = false;
-      } finally {
-        save.disabled = cancel.disabled = subject.readOnly = body.readOnly = false;
-        save.textContent = "Lưu email";
+    const email = await api("/api/email?week=" + b.meta.monday);
+    let body = email.body;
+    const groupLine = /^Số tin theo nhóm:/m;
+    const addScope = b.stories.length > 0 && groupLine.test(body) && !/^Số tin theo phạm vi:/m.test(body);
+    if (addScope) {
+      const counts = { "Chỉ ở cữ": 0, "Chỉ chăm sóc sau sinh": 0, "Cả hai": 0, "Chưa rõ": 0 };
+      for (const story of b.stories) {
+        const scope = story.scope_kind;
+        counts[Object.hasOwn(counts, scope) ? scope : "Chưa rõ"]++;
       }
-    } }, h("label", null, "Tiêu đề email", subject), h("label", null, "Nội dung email", body),
-      h("p", { class: "hint", text: "Bản đã lưu dùng cho tệp email tải xuống và lần gửi tiếp theo. Tệp Excel đính kèm giữ nguyên." }),
-      feedback, h("div", { class: "report-email-actions" }, save, cancel));
-    return sheet(h("div", { class: "report-email" }, h("div", { class: "section-head" }, heading, edit), status, preview, form));
+      const breakdown = Object.entries(counts).filter(([scope, count]) => scope !== "Chưa rõ" || count)
+        .map(([scope, count]) => scope + " " + count).join(" · ");
+      body = body.replace(groupLine, (marker) => "Số tin theo phạm vi: " + breakdown + ".\n" + marker);
+    }
+    return sheet(h("div", { class: "report-email" },
+      h("div", { class: "section-head" }, heading),
+      h("dl", { class: "kv" }, h("dt", { text: "Tiêu đề" }), h("dd", { text: email.subject })),
+      addScope ? h("p", { class: "hint", text: "Dòng số tin theo phạm vi được bổ sung từ danh sách tin của kỳ để đối chiếu với thư đã lưu." }) : null,
+      h("pre", { class: "quote report-email-body", text: body })));
   }
 
   /* ================= Trending ================= */
@@ -1693,7 +1688,7 @@
       return task ? [{ ...task, label }] : [];
     });
     const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("schedules"),
-      h("p", { class: "lede", text: `Lịch tự động trong Windows Task Scheduler. Đọc lúc ${vnTime(d.read_at)}.` })),
+      h("p", { class: "lede", text: `Lịch tự động thu thập và gửi hàng tuần, đọc lúc ${vnTime(d.read_at)}.` })),
       h("div", { class: "head-tools" }, me && me.can_edit_schedules ? h("button", { type: "button", class: "button primary",
         disabled: !defaults.length, onclick: () => scheduleForm(defaults) }, "Đổi lịch") : null,
         blocked("runs") ? null : link("runs", {}, h("span", { class: "button" }, "Chạy thủ công →")))));
@@ -1711,25 +1706,27 @@
       }
     }
     events.sort((a, b) => a.at - b.at);
+    const scheduleNote = (task) => {
+      const note = (task.note || "").replace(/\s*\([^()]*\.ps1\)/gi, "").trim();
+      return [note, task.week ? "Tuần " + vnDate(task.week) : ""].filter(Boolean).join(" · ");
+    };
     const timeline = sheet(h("div", { class: "section-head" }, h("h2", { text: "15 ngày tới" }), h("p", { text: "Tính từ lần chạy kế tiếp và chu kỳ hằng tuần" })),
       events.length ? h("ol", { class: "timeline" }, events.map((e) => h("li", null,
         h("time", { datetime: e.at.toISOString(), text: e.at.toLocaleString("vi-VN", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) }),
         h("span", { class: `node ${e.t.kind === "once" ? "once" : ""}` }),
-        h("div", null, h("b", { text: e.t.label || e.t.name }), h("div", { class: "hint", text: `${e.t.note}${e.t.week ? ` Tuần ${vnDate(e.t.week)}.` : ""} · ${relTime(e.at.toISOString())}` }))))) :
+        h("div", null, h("b", { text: e.t.label || e.t.name }), h("div", { class: "hint", text: `${[scheduleNote(e.t), relTime(e.at.toISOString())].filter(Boolean).join(" · ")}` }))))) :
         h("div", { class: "empty" }, h("b", { text: "Không có lần chạy nào trong 15 ngày" }), "Kiểm tra tác vụ trong Task Scheduler."));
     const table = sheet(h("div", { class: "section-head" }, h("h2", { text: "Lịch đã đăng ký" })),
       h("div", { class: "table-scroll" }, h("table", { class: "data" },
-        h("thead", null, h("tr", null, ["Lịch", "Loại", "Lần kế tiếp", "Lần trước", "Kết quả lần trước", "Trạng thái"].map((t) => h("th", { text: t })))),
+        h("thead", null, h("tr", null, ["Lịch", "Loại", "Lần kế tiếp", "Lần trước", "Kết quả lần trước"].map((t) => h("th", { text: t })))),
         h("tbody", null, d.tasks.map((t) => h("tr", null,
-          h("td", null, h("div", { class: "cell-title", text: t.label || t.name }), h("div", { class: "cell-sub", text: `${t.note} ${t.script ? "· " + t.script : ""}${t.week ? " -WeekStart " + t.week : ""}` })),
+          h("td", null, h("div", { class: "cell-title", text: t.label || t.name }), h("div", { class: "cell-sub", text: scheduleNote(t) })),
           h("td", { class: "nowrap", text: t.kind === "weekly" ? "Hằng tuần" : t.kind === "once" ? "Một lần" : "Khác" }),
           h("td", null, t.next ? [vnTime(t.next), h("div", { class: "cell-sub", text: relTime(t.next) })] : "—"),
           h("td", { text: t.last ? vnTime(t.last) : "—" }),
-          h("td", null, h("span", { class: `chip ${t.result === 0 ? "good" : t.result === 267011 || t.result === 267009 ? "" : "bad"}` }, t.result_vi)),
-          h("td", { text: t.state === "Ready" ? "Sẵn sàng" : t.state === "Running" ? "Đang chạy" : t.state === "Disabled" ? "Đang tắt" : t.state })))))),
-      h("p", { class: "hint", style: { marginTop: "12px" }, text: me && me.can_edit_schedules
-        ? "Dùng nút Đổi lịch ở đầu trang để chỉnh lịch thu thập hoặc lịch gửi báo cáo mặc định."
-        : "Chỉ admin được đổi lịch. Dashboard đọc lịch từ Task Scheduler." }));
+          h("td", null, h("span", { class: `chip ${t.result === 0 ? "good" : t.result === 267011 || t.result === 267009 ? "" : "bad"}` }, t.result_vi))))))),
+      me?.can_edit_schedules ? null : h("p", { class: "hint", style: { marginTop: "12px" },
+        text: "Chỉ admin được đổi lịch. Dashboard đọc lịch từ Task Scheduler." }));
     return [head, h("div", { class: "grid-2" }, evidence(timeline), table)];
   }
 

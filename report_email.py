@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import threading
-from email import policy
+from email import encoders, policy
 from email.parser import BytesParser
 from html import escape
 
@@ -77,7 +77,7 @@ def save(folder, subject, body, revision):
     return result
 
 
-def _html_body(body):
+def _linked_text(body):
     chunks = _url.split(body)
     for i, chunk in enumerate(chunks):
         if i % 2:
@@ -85,7 +85,11 @@ def _html_body(body):
             chunks[i] = f'<a href="{escape(link)}">{escape(link)}</a>{escape(chunk[len(link):])}'
         else:
             chunks[i] = escape(chunk)
-    content = "".join(chunks).replace("\n", "<br>\n")
+    return "".join(chunks).replace("\n", "<br>\n")
+
+
+def _html_body(body):
+    content = _linked_text(body)
     return (
         '<!doctype html><html lang="vi"><head><meta charset="utf-8"></head>'
         '<body><div style="max-width:720px;margin:auto;padding:16px;'
@@ -94,12 +98,77 @@ def _html_body(body):
     )
 
 
+_report_start = '<tr><td style="padding:20px 22px 22px;">'
+_report_footer = '<tr><td style="padding:14px 22px;border-top:'
+_report_top = re.compile(r"^\d+ tin điểm cao nhất kỳ này\n-{10,}\n", re.MULTILINE)
+_report_end = re.compile(r"^File đính kèm ", re.MULTILINE)
+_auto_note = "Thư được gửi tự động từ hệ thống MediReport."
+
+
+def _report_sections(body):
+    start = _report_top.search(body)
+    end = _report_end.search(body, start.end()) if start else None
+    if not (start and end):
+        return None
+    return body[:start.start()].strip(), body[start.end():end.start()].strip(), body[end.start():].strip()
+
+
+def _edited_report_html(original_html, original_body, body):
+    """Keep the report frame and reuse its story table when its contents match."""
+    if _report_start not in original_html or _report_footer not in original_html:
+        return _html_body(body)
+
+    # A footer-only edit should leave the generated layout and all its styling intact.
+    if original_body.endswith(_auto_note) and body == original_body.removesuffix(_auto_note).rstrip():
+        return original_html.replace("<br>" + escape(_auto_note), "", 1)
+
+    shell, _, content = original_html.partition(_report_start)
+    original_content, _, footer = content.partition(_report_footer)
+    tail = footer.split("</td></tr>", 1)[1] if "</td></tr>" in footer else ""
+    sections = _report_sections(body)
+    original_sections = _report_sections(original_body)
+    if sections:
+        intro, stories, closing = sections
+        match = re.search(r"<h2\b.*?</table>", original_content, re.DOTALL)
+        if match and original_sections and stories == original_sections[1]:
+            table = match[0]
+        else:
+            rows = re.split(r"(?m)(?=^\d+\. )", stories)
+            rows = [row.strip() for row in rows if row.strip()]
+            cells = "".join(
+                '<tr><td style="padding:12px 8px;border-bottom:1px solid #e3e8f0;">'
+                + _linked_text(row) + "</td></tr>" for row in rows
+            )
+            heading = _report_top.search(body)[0].splitlines()[0]
+            table = (f"<h2>{escape(heading)}</h2>"
+                     '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">'
+                     '<tr><th style="text-align:left;padding:8px;background:#f0f3f8;">Nội dung</th></tr>'
+                     + cells + "</table>")
+        content = f"<p>{_linked_text(intro)}</p>{table}<p>{_linked_text(closing)}</p>"
+    else:
+        content = _linked_text(body)
+    return shell + _report_start + content + "</td></tr>" + tail
+
+
 def read(folder):
     original = (folder / "BC53.eml").read_bytes()
     edits = _overrides(folder)
-    if not edits:
-        return original
     message = _parse(original)
+    workbook = next((part for part in message.iter_attachments()
+                     if re.fullmatch(r"(?:BC53|MediReport)(?:-[\d_-]+)?\.xlsx", part.get_filename() or "")), None)
+    attachment_updated = False
+    if workbook is not None:
+        try:
+            current = (folder / "BC53.xlsx").read_bytes()
+        except FileNotFoundError:
+            current = None  # Older email-only archives still contain their original attachment.
+        if current is not None and current != workbook.get_payload(decode=True):
+            del workbook["Content-Transfer-Encoding"]
+            workbook.set_payload(current)
+            encoders.encode_base64(workbook)
+            attachment_updated = True
+    if not edits and not attachment_updated:
+        return original
     if "subject" in edits:
         del message["Subject"]
         message["Subject"] = edits["subject"]
@@ -108,9 +177,11 @@ def read(folder):
         plain = message.get_body(("plain",))
         rich = message.get_body(("html",))
         if plain:
+            original_body = _normalized_body(plain.get_content())
             plain.set_content(body)
             if rich:
-                rich.set_content(_html_body(body), subtype="html")
+                html = _edited_report_html(rich.get_content(), original_body, body)
+                rich.set_content(html, subtype="html")
         elif rich:
             rich.set_content(body)
             rich.add_alternative(_html_body(body), subtype="html")

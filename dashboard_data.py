@@ -950,7 +950,7 @@ FIXES = (
     ("Tuyến lỗi", "Mở danh sách tuyến lọc “Đang lỗi”, đọc mã lỗi, rồi sửa khóa/nhịp gọi hoặc tắt tuyến; tuyến tắt thì không tốn thời gian chạy."),
     ("Tuyến lâu không có tin", "Đổi từ khóa truy vấn sang thuật ngữ địa phương (extra_sources.TERMS) hoặc tắt tuyến để bớt thời gian chạy."),
     ("Năng suất", "Giữ các tuyến có nhiều bài liên quan, tắt tuyến cả tháng không ra bài; thay newsletter không liên quan bằng nguồn chuyên ngành."),
-    ("Lịch thứ Hai", "Dời lịch thu thập sang 08:30 hoặc lịch gửi sang 10:30 (việc 93, chờ chủ dự án duyệt); song song đó giảm nhóm X bằng truy vấn gộp."),
+    ("Lịch thứ Hai", "Kiểm tra thời lượng thu thập và khoảng cách giữa lượt thu thập và lượt gửi trên trang Lịch tự động."),
     ("Lịch ·", "Mở log của lần chạy (data/logs) để biết bước nào lỗi; chạy lại bằng Manual runs sau khi sửa."),
     ("Sàng lọc ·", "Lọc chủ đề ngay lúc thu thập cho các tuyến newsletter và OpenAlex (đã có luật “lạc chủ đề lúc thu”), và tắt tuyến có năng suất dưới 1 bài liên quan mỗi tuyến."),
     ("Viết tóm tắt", "Mở các tin có cột “Cần kiểm tra”, nếu tóm tắt đúng thì nới ngưỡng kiểm chứng; nếu sai thì tăng độ dài đoạn trích đưa vào mô hình."),
@@ -958,7 +958,7 @@ FIXES = (
     ("Gắn chủ đề", "Bổ sung từ khóa cho các tin chưa khớp (THEMES trong dashboard_data.py), hoặc cho Jev gắn chủ đề thay cho từ khóa."),
     ("Mốc so sánh", "Chờ các tuần chạy chính thức liên tiếp từ 23/11; khi đủ 4 tuần liền thì so sánh có nghĩa hơn."),
     ("Hồ sơ quốc gia", "Mở trang Knowledge của nước đó và bấm “Lập hồ sơ” hoặc “Cập nhật hồ sơ” (khoảng 0,001 USD mỗi nước)."),
-    ("Gửi email", "Kiểm tra tài khoản gửi và người nhận ở Accounts; gửi thử một lần tới chính mình trước lượt 10:00."),
+    ("Gửi email", "Kiểm tra tài khoản gửi và người nhận ở Accounts; gửi thử một lần tới chính mình trước lượt gửi tự động."),
     ("Kho tin ·", "Tắt hoặc lọc lúc thu các tuyến trả nhiều tin mức thấp; giữ kho gọn để tìm nhanh hơn."),
     ("Từ kho tới báo cáo", "Không cần sửa: phần lớn tin bị loại đúng ở khâu sàng lọc. Chỉ xem lại nếu tin đúng bị loại (đọc mẫu ở Report)."),
     ("Chạy tay", "Đợi tác vụ xong, hoặc xem log ở data/manual_runs rồi chạy lại."),
@@ -1013,12 +1013,12 @@ def _schedule_items():
         gap = (_ts(rep["next"]) - _ts(cut["next"])).total_seconds() / 60
         m = prof["run"]["minutes"]
         if m >= gap:
-            out.append(_item("bad", "Lịch thứ Hai · 09:00 → 10:00",
+            out.append(_item("bad", "Lịch thứ Hai",
                              f"Lượt thu thập đầy đủ gần nhất mất {_vnf(m)} phút, nhưng lịch gửi chạy {int(gap)} phút sau lịch thu thập. "
-                             "Nếu lượt 09:00 chưa xong, lịch 10:00 sẽ dựng báo cáo khi dữ liệu tuần chưa chốt.",
+                             "Nếu lượt thu thập chưa xong, tác vụ gửi có thể dựng báo cáo khi dữ liệu tuần chưa chốt.",
                              "Task Scheduler + data/logs/weekly-*.log", ("schedules", {})))
         elif m >= gap * 0.75:
-            out.append(_item("warn", "Lịch thứ Hai · 09:00 → 10:00",
+            out.append(_item("warn", "Lịch thứ Hai",
                              f"Lượt thu thập gần nhất mất {_vnf(m)}/{int(gap)} phút cho phép; còn ít biên.", "data/logs/weekly-*.log", ("schedules", {})))
     for t in tasks:
         if t["result"] not in (0, 267011, 267009, None):
@@ -1057,7 +1057,7 @@ def _delivery_items():
     view = recipients_view()
     out = []
     if not view["sender"]:
-        out.append(_item("bad", "Gửi email", "Chưa cấu hình tài khoản gửi (Gmail OAuth hoặc SMTP), lịch 10:00 sẽ không gửi được.", ".env → Gmail", ("accounts", {})))
+        out.append(_item("bad", "Gửi email", "Chưa cấu hình tài khoản gửi (Gmail OAuth hoặc SMTP), lịch gửi tự động sẽ không gửi được.", ".env → Gmail", ("accounts", {})))
     enabled = [r for r in view["recipients"] if r["enabled"]]
     if not enabled:
         out.append(_item("bad", "Gửi email", "Không có người nhận nào đang bật.", "delivery.sqlite3 → recipients", ("accounts", {})))
@@ -1799,7 +1799,7 @@ def pipeline(report_week=None, *, compact=False):
              ]),
         dict(key="deliver", name="Xuất báo cáo & gửi",
              method="weekly_report.py viết BC53.xlsx (2 sheet) và BC53.eml; gửi qua Gmail API (OAuth, chỉ quyền gửi) cho người nhận đang bật. "
-                    "Task Scheduler: thứ Hai 09:00 thu thập và chốt, 10:00 dựng và gửi.",
+                    "Task Scheduler vận hành lịch thu thập, chốt tuần và gửi email vào thứ Hai. Xem giờ ở trang Lịch tự động.",
              steps=["Ghi Excel: danh sách tin và tổng hợp kỳ", "Ghi email có top tin và Excel đính kèm", "Gửi mỗi người nhận một lần cho mỗi tuần (send_attempts)"],
              results=[("Người nhận đang bật", str(sum(1 for r in view["recipients"] if r["enabled"]))),
                       ("Người đã nhận kỳ này", str(sent)), ("Tin trong Excel", str(m.get("in_file") or 0))],
@@ -1918,10 +1918,10 @@ STAGE_DOCS = {
         basis="Số người nhận từ delivery.sqlite3 (recipients), số lần gửi từ deliveries và send_attempts; lịch từ Windows Task Scheduler.",
         how="weekly_report.py ghi BC53.xlsx và BC53.eml, rồi gửi qua Gmail API (OAuth, chỉ quyền gửi) cho từng người nhận đang bật. "
             "Mỗi địa chỉ chỉ nhận một lần cho mỗi tuần.",
-        wrong=["Lượt thu thập 09:00 chưa xong khi lịch 10:00 chạy: báo cáo dựng khi dữ liệu tuần chưa chốt.",
+        wrong=["Lượt thu thập chưa xong khi lịch gửi chạy: báo cáo dựng khi dữ liệu tuần chưa chốt.",
                "Token Gmail hết hạn hoặc bị thu hồi nên không gửi được.",
                "Địa chỉ người nhận sai hoặc bị đánh dấu thư rác."],
-        fix=["Dời lịch thu thập sang 08:30 (việc 93).", "Gửi thử một lần tới chính mình trước thứ Hai.", "Kiểm tra send_attempts ngay sau 10:00."]),
+        fix=["Kiểm tra khoảng cách giữa lịch thu thập và lịch gửi.", "Gửi thử một lần tới chính mình trước thứ Hai.", "Kiểm tra send_attempts ngay sau lượt gửi."]),
 }
 
 
