@@ -1,0 +1,7 @@
+{
+  "name": "v4-scope-selective",
+  "description": "V4 với cổng phạm vi chọn lọc và bước Luna rà nhóm tin email.",
+  "variant": "v4",
+  "selective_scope": true,
+  "patches": {}
+}

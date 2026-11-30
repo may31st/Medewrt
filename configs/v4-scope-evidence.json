@@ -1,0 +1,7 @@
+{
+  "name": "v4-scope-evidence",
+  "description": "Thử viết lại hai câu phạm vi Jev trên bằng chứng đã lưu.",
+  "variant": "v4",
+  "scope_questions": "evidence",
+  "patches": {}
+}

@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+from time import perf_counter
 import unicodedata
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +32,7 @@ from tempfile import NamedTemporaryFile
 from openpyxl import Workbook
 
 import ranking_s
+import scope_routing
 import screen
 import telemetry
 from baseline import (CLASSIFY, CLASSIFY_RUBRIC, DRAFT, SPEC, STRING, VERIFY, VN, canonical, evidence_for,
@@ -765,7 +767,8 @@ def scopes_of(a):
 
 
 def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, workers=8, snapshot_dir=WEEKLY,
-          cache=None, gated=None, author_country=None, variant=OFFICIAL_VARIANT, shadow_jev=None):
+          cache=None, gated=None, author_country=None, variant=OFFICIAL_VARIANT, shadow_jev=None,
+          selective_scope=True, scope_jev=None):
     """variant "v1": the report as sent until 19/11/2026. "v2" (docs/Jev Usage Review 2026-11-18.md): Jev also merges
     news stories (J2) and checks summaries before Luna (J1); battery screen-v2 adds the re-rank Nouls (J3, ranking R5,
     used for the file) and the ad-gain Noul (J4). "v3" (official from 19/11/2026, docs/System Upgrade 2026-11-19.md):
@@ -775,6 +778,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     if variant not in VARIANTS:
         raise ValueError("variant phải là " + ", ".join(VARIANTS))
     v2, v3, v4 = variant == "v2", variant in ("v3", "v4"), variant == "v4"  # v4 = v3 with battery screen-v4
+    selective_scope = v4 and selective_scope
     jev_checks = v2 or v3  # J1 + J2
     cache = cache if cache is not None else screen.Cache()
     snapshot, manifest_path, extra_path = snapshot_paths(monday, snapshot_dir)
@@ -854,6 +858,13 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
 
     if v4:
         detail_and_floor(jev, luna, [s for s in fresh_stories if s["route"] == "keep"], cache, workers)
+
+    if selective_scope:
+        telemetry.stage("Cổng phạm vi chọn lọc")
+        scope_started = perf_counter()
+        screened = scope_routing.screen_kept(scope_jev if scope_jev is not None else jev, luna,
+                                             [s for s in fresh_stories if s["route"] == "keep"], cache, workers)
+        scope_seconds = perf_counter() - scope_started
 
     kept = [s for s in fresh_stories if s["route"] == "keep"]
     for story in fresh_stories:
@@ -958,6 +969,12 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             rankings["J4F"] = shadow
     ranked = [by_id[i] for i in rankings[official]]
 
+    if selective_scope:
+        telemetry.stage("Luna rà phạm vi nhóm email")
+        scope_started = perf_counter()
+        scope_queue = scope_routing.review_email(luna, ranked[:EMAIL_TOP], workers)
+        scope_seconds += perf_counter() - scope_started
+
     telemetry.stage("Xuất Excel & email", in_file=len(ranked))
     folder = Path(out_dir or OUT / str(monday))
     folder.mkdir(parents=True, exist_ok=True)
@@ -966,6 +983,8 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         gated = gated_counts(window.get("window_from", ""), window.get("snapshot_at", "9999"))
     overview = sheet2(records, extra, outcome, ranked, window, gated)
     jev_calls = jev.calls if shadow_jev is None else jev.calls + shadow_jev.calls
+    if selective_scope and scope_jev is not None and scope_jev is not jev and scope_jev is not shadow_jev:
+        jev_calls = jev_calls + scope_jev.calls
     manifest = dict(week=str(monday), built_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     snapshot=snapshot.name, snapshot_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(),
                     rubric=SPEC, battery=(screen.BATTERY_V4 if v4 else screen.BATTERY_V3 if v3 else screen.BATTERY_V2 if v2
@@ -983,6 +1002,8 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     if v4 and shadow_jev is not None:
         manifest["shadow_ranking"] = dict(method="J4F", scored=scored, candidates=len(kept),
                                           calls=len(shadow_jev.calls), cost_usd=_usd(shadow_jev.calls))
+    if selective_scope:
+        manifest["scope_routing"] = scope_routing.summary(fresh_stories, screened, scope_queue, round(scope_seconds * 1000))
     decisions_out = [dict(item_id=s["item_id"], story_id=s["story_id"], url=s["lead"]["url"], route=s["route"],
                           route_reason=s["route_reason"], evidence=s.get("evidence"), answers=s.get("answers"),
                           scores=s.get("scores"), j3b=s.get("j3b"), flags=s.get("flags"), title=s.get("title") or s["lead"].get("title"),
@@ -992,7 +1013,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
                           dimension=s.get("dimension"), scopes=s.get("scopes"),  # 26/11/2026: golden dimension task
                           merged_from=s.get("merged_from"), verified_by=s.get("verified_by"),
                           jev_verify=s.get("jev_verify"), draft_shown=s.get("draft_shown"),
-                          problems=s.get("problems"))
+                          problems=s.get("problems"), scope_review=s.get("scope_review"))
                      for s in fresh_stories]
     if merges:
         (folder / "merges.json").write_text(json.dumps(merges, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1745,7 +1766,7 @@ def main():
     folder = base / (monday.key if custom else str(monday))
     if args.action == "build" or args.rebuild or not (folder / "manifest.json").exists():
         luna = CachedModel(Luna(env("OPENAI_API_KEY"), max_calls=3000), ROOT / "data" / "luna_cache.jsonl")
-        shadow_jev = None
+        shadow_jev = scope_jev = None
         if args.judge == "luna":
             import screen_luna
             judge = screen_luna.make_judge(env("OPENAI_API_KEY"))
@@ -1753,6 +1774,8 @@ def main():
         else:
             jev_key = env("TYPESAFE_API_KEY")
             judge, cache = Jev(jev_key, max_calls=3000), None
+            if args.variant == "v4" and not args.backcut:
+                scope_jev = Jev(jev_key, max_calls=3000)
             if not custom and args.variant == "v4":
                 shadow_jev = Jev(jev_key, max_calls=3000)
         snapshot_dir = args.snapshot_dir or (CUSTOM_SNAPSHOTS if custom else ROOT / "data" / "weekly-backcut" if args.backcut else WEEKLY)
@@ -1765,12 +1788,14 @@ def main():
             # A custom period is a look-back over any days, so news already sent in a weekly report stays in it.
             folder, manifest = build(monday, jev=judge, luna=luna, out_dir=folder, cache=cache, variant=args.variant,
                                      snapshot_dir=snapshot_dir, history=set() if custom else None,
-                                     shadow_jev=shadow_jev)
+                                     shadow_jev=shadow_jev, scope_jev=scope_jev, selective_scope=scope_jev is not None)
             trace.output = dict(folder=folder.name, in_file=manifest["in_file"], routes=manifest["routes"],
                                 cost_usd=manifest["cost_usd"], calls=manifest["calls"],
+                                scope_routing=manifest.get("scope_routing"),
                                 top5=manifest["rankings"][manifest["official_ranking"]][:5])
         print(json.dumps(dict(folder=str(folder), in_file=manifest["in_file"], routes=manifest["routes"],
                               cost_usd=manifest["cost_usd"], calls=manifest["calls"],
+                              scope_routing=manifest.get("scope_routing"),
                               langfuse=telemetry.status()), ensure_ascii=False))
     if args.action == "send":
         import report_email

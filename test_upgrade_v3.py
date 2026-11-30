@@ -245,6 +245,66 @@ class MergeStandIn(unittest.TestCase):
 
 
 class BuildV3(unittest.TestCase):
+    def test_selective_scope_checks_an_available_second_source_before_dropping_cluster(self):
+        from test_report_phase import WeeklyReport
+
+        helper = WeeklyReport("test_empty_week_still_has_an_email")
+        lead = helper.record(1, kind="research", title="Postpartum health in dairy cows")
+        alternate = helper.record(2, evidence_excerpt="The clinic added postpartum home visits for mothers.")
+        story = dict(item_id="example", route="keep", flags=[], lead=lead, members=[lead, alternate])
+        jev, luna = ScriptedJev(), FakeLuna()
+        self.assertEqual(W.scope_routing.screen_kept(jev, luna, [story], screen.Cache(None), 1), 0)
+        self.assertEqual(story["route"], "keep")
+        self.assertEqual(story["scope_review"]["luna_route"], "keep")
+        self.assertEqual(W.scope_routing.review_email(luna, [story], 1), ["example"])
+        self.assertEqual([c["stage"] for c in luna.calls], ["classify"])
+
+    def test_v4_applies_selective_scope_and_exports_unresolved_email_reviews(self):
+        from test_report_phase import WeeklyReport
+
+        helper = WeeklyReport("test_empty_week_still_has_an_email")
+        jev, scope_jev = ScriptedJev(), ScriptedJev({
+            "scope_confinement": 0.05,
+            "scope_postpartum": lambda s: 0.10 if "veterinary" in s["content"] else 0.40,
+        })
+        scope_asks = []
+        luna = FakeLuna()
+        original = luna.ask
+
+        def ask(stage, prompt, data, schema):
+            if stage == "classify" and "Xác định nội dung chính" in prompt:
+                scope_asks.append(data["evidence"])
+                return dict(disposition="reject", scopes=[], dimension="none", reason="Cần đối chiếu phạm vi")
+            return original(stage, prompt, data, schema)
+
+        luna.ask = ask
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            monday = helper.snapshot(folder, [
+                helper.record(1, kind="post", title="Animal supplement after birth",
+                              evidence_excerpt="A veterinary supplement is for farm animals."),
+                helper.record(2, kind="post", title="Midwife for maternal visits",
+                              evidence_excerpt="The hospital provides home visits after childbirth."),
+                helper.record(3, kind="research", title="Postpartum health in dairy cows"),
+                helper.record(4),
+            ])
+            out, manifest = W.build(monday, jev=jev, scope_jev=scope_jev, luna=luna, out_dir=folder / "out",
+                                    snapshot_dir=folder, blocklist=set(), history=set(), cache=screen.Cache(None),
+                                    gated={}, author_country=lambda record: None, variant="v4")
+            decisions = {r["url"]: r for r in json.loads((out / "decisions.json").read_text(encoding="utf-8"))}
+            email_body = helper.body(out)
+        rejected = decisions["https://news1.example/a"]
+        flagged = decisions["https://news2.example/a"]
+        self.assertEqual((rejected["route"], flagged["route"]), ("drop", "keep"))
+        self.assertEqual(decisions["https://news3.example/a"]["scope_review"]["status"], "rule_drop")
+        self.assertIsNone(decisions["https://news4.example/a"]["scope_review"])
+        self.assertEqual(flagged["scope_review"]["status"], "email_review_needed")
+        self.assertEqual(manifest["scope_routing"]["email_review"], [flagged["item_id"]])
+        self.assertIn(flagged["item_id"], manifest["rankings"]["SJF"])
+        self.assertIn(W.scope_routing.FLAG, email_body)
+        self.assertEqual(len(scope_jev.calls), 2)
+        self.assertEqual(len(scope_asks), 2)
+
     def build(self, variant, jev):
         from test_report_phase import WeeklyReport  # helpers only; imported here so its tests do not run twice
         helper = WeeklyReport("test_empty_week_still_has_an_email")

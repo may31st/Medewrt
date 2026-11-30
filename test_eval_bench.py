@@ -127,6 +127,87 @@ class DecisionRubric(unittest.TestCase):
 
 
 class Config(unittest.TestCase):
+    def test_scope_calls_send_only_screen_and_classify_payloads(self):
+        from luna import ModelError
+
+        live_jev, live_luna = mock.Mock(), mock.Mock(spec=["ask", "calls"])
+        jev, luna = bench.ScopeJev(live_jev), bench.ScopeLuna(live_luna)
+        state = {"kind": "post", "content": "Excerpt"}
+        data = {"kind": "post", "evidence": "Excerpt"}
+        jev.call("screen", state, {})
+        luna.ask("classify", "Rubric", data, {})
+        with self.assertRaises(ModelError):
+            jev.call("detail", state, {})
+        with self.assertRaises(ModelError):
+            jev.call("screen", dict(state, url="private"), {})
+        with self.assertRaises(ModelError):
+            luna.ask("draft", "Rubric", data, {})
+        with self.assertRaises(ModelError):
+            luna.ask("classify", "Rubric", dict(data, url="private"), {})
+        live_jev.call.assert_called_once_with("screen", state, {})
+        live_luna.ask.assert_called_once_with("classify", "Rubric", data, {})
+
+    def test_evidence_config_replaces_only_two_scope_questions_temporarily(self):
+        import screen
+
+        original = screen.SCREEN_V4
+        config = bench.load_config("v4-scope-evidence")
+        with bench.configured(config):
+            candidate = screen.SCREEN_V4
+            self.assertEqual(set(candidate), set(original))
+            for name in screen.OWNER_RULES:
+                self.assertEqual(candidate[name], original[name])
+            for name in ("scope_confinement", "scope_postpartum"):
+                self.assertNotEqual(candidate[name], original[name])
+            self.assertFalse(screen.SCOPE_GUARD_ENABLED)
+        self.assertIs(screen.SCREEN_V4, original)
+
+    def test_scope_review_can_rescue_a_real_story_using_another_source(self):
+        import scope_eval
+
+        lead = dict(kind="article", title="News headline", relevance_hint="high")
+        alt = dict(kind="article", title="Care follow-up confirmed", model_input_allowed=True,
+                   evidence_excerpt="The midwife confirmed a home visit for postpartum care.")
+        judged = dict(answers=dict(scope_confinement=0.01, scope_postpartum=0.04,
+                                   workplace_rights=0, cosmetic_surgery=0), error=None, evidence="title")
+        luna = mock.Mock()
+        luna.ask.side_effect = [dict(disposition="reject", scopes=[], reason="Outside"),
+                                dict(disposition="keep", scopes=["postpartum_care"], reason="Home visit")]
+        self.assertEqual(scope_eval.review_scope(lead, [alt], judged, luna)["route"], "keep")
+        self.assertEqual(luna.ask.call_count, 2)
+
+    def test_scope_review_keeps_unavailable_evidence_distinct_from_drop(self):
+        import scope_eval
+
+        lead = dict(kind="post", title="A private title", relevance_hint="high", group=["social_community"],
+                    model_input_allowed=False, evidence_excerpt="This extract is unavailable to the model.")
+        judged = dict(answers=None, error=None, evidence="none")
+        luna = mock.Mock()
+        self.assertEqual(scope_eval.review_scope(lead, [], judged, luna)["route"], "pending")
+        luna.ask.assert_not_called()
+
+    def test_scope_review_does_not_treat_hashtags_as_evidence(self):
+        import scope_eval
+
+        lead = dict(kind="post", title="#postpartum", relevance_hint="high", group=["social_community"],
+                    model_input_allowed=True, evidence_excerpt="#postpartum #family")
+        judged = dict(answers=dict(scope_confinement=0.01, scope_postpartum=0.02,
+                                   workplace_rights=0, cosmetic_surgery=0), error=None, evidence="excerpt")
+        luna = mock.Mock()
+        luna.ask.return_value = dict(disposition="reject", scopes=[], reason="Outside")
+        self.assertEqual(scope_eval.review_scope(lead, [], judged, luna)["route"], "pending")
+        luna.ask.assert_not_called()
+
+    def test_scope_consensus_protects_uncertain_and_multi_source_cases(self):
+        import scope_eval
+
+        self.assertEqual(scope_eval.consensus_route(None, "drop", "drop", 1, False, score=0.14), "drop")
+        self.assertEqual(scope_eval.consensus_route(None, "drop", "drop", 1, False, score=0.61), "keep_flagged")
+        self.assertEqual(scope_eval.consensus_route(None, "luna", "drop", 1, False, score=0.25), "keep_flagged")
+        self.assertEqual(scope_eval.consensus_route("fiction", "luna", "keep", 1, False, score=0.25), "drop")
+        self.assertEqual(scope_eval.consensus_route("fiction", "drop", "keep", 1, True, score=0.14), "keep_flagged")
+        self.assertEqual(scope_eval.consensus_route("fiction", "drop", "drop", 2, True, score=0.14), "drop")
+
     def test_only_allowlisted_constants_and_restored(self):
         import ranking_s
         with tempfile.TemporaryDirectory() as tmp:

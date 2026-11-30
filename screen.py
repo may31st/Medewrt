@@ -341,6 +341,26 @@ BATTERY_V4 = "screen-v4"
 # story (dimension, policy, flags, ranking, J3b). On week 16/11 this sends about 27% fewer characters to Jev.
 ROUTING_V4 = ("scope_confinement", "scope_postpartum", *OWNER_RULES)
 SCREEN_V4 = {name: QUESTIONS_V4[name] for name in ROUTING_V4}
+SCOPE_EVIDENCE_V4 = {
+    "scope_confinement": noul(
+        "Does the supplied `content` give concrete information about real human postpartum confinement? "
+        "Judge only the supplied evidence, in any language. A keyword or hashtag alone is insufficient.",
+        true="Actual confinement customs or lived experiences, centres, nannies, packages, prices, products, policies, "
+             "or reported needs. A routine service announcement, documentary or news report qualifies if it gives "
+             "concrete information about real confinement practices or services.",
+        false="Fictional characters or scripted scenes, games, website design templates, or mentions that only decorate "
+              "an unrelated topic. General pregnancy, birth or baby care alone."),
+    "scope_postpartum": noul(
+        "Does the supplied `content` give concrete information about care, health or recovery for human mothers "
+        "after childbirth, or a real product, service, policy or study directly addressing those needs? "
+        "Judge only the supplied evidence, in any language. Generic childbirth, motherhood or postpartum words are insufficient.",
+        true="Maternal recovery, complications, mental health, breastfeeding or breast milk, home visits, and actual "
+             "goods, services, policies or research addressing those needs. Mixed mother-and-baby items or maternity "
+             "packages qualify when the evidence includes a substantive maternal postpartum component.",
+        false="Veterinary care or animal-only studies, infant-only bathing or newborn procedures, pregnancy or delivery "
+              "alone, fictional depictions, games, or design templates with incidental keywords. An animal mentioned in "
+              "human maternal care, such as an assistance animal, does not disqualify that care."),
+}
 # 26/11/2026 (golden flags: 0.69 precision): the ad question did not tell disclosed sponsorship, affiliate links or the
 # seller's own channel from a disguised review, and missed content-farm buying guides. Replaced, not added.
 UNDISCLOSED_AD_V4 = noul(

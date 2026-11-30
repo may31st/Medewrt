@@ -14,6 +14,7 @@ import argparse
 import json
 import math
 import random
+import shutil
 import sys
 from collections import Counter, defaultdict
 from contextlib import contextmanager
@@ -51,6 +52,10 @@ def load_config(path_or_name):
         raise ValueError("không được vá: " + ", ".join(sorted(bad)) + " (chỉ hằng số trong PATCHABLE)")
     config.setdefault("name", path.stem)
     config.setdefault("variant", "v4")
+    if config.get("scope_questions", "default") not in {"default", "evidence"}:
+        raise ValueError("scope_questions phải là default hoặc evidence")
+    if config.get("scope_questions") == "evidence" and config["variant"] != "v4":
+        raise ValueError("scope_questions=evidence chỉ hỗ trợ v4")
     return config
 
 
@@ -68,6 +73,17 @@ def patched(patches):
     finally:
         for module, attr, value in reversed(saved):
             setattr(module, attr, value)
+
+
+@contextmanager
+def configured(config):
+    import screen
+
+    patches = dict(config.get("patches", {}))
+    if config.get("scope_questions") == "evidence":
+        patches["screen.SCREEN_V4"] = {**screen.SCREEN_V4, **screen.SCOPE_EVIDENCE_V4}
+    with patched(patches):
+        yield
 
 
 # ---------- pinned models: answers only from the caches ----------
@@ -95,38 +111,83 @@ class PinnedLuna:
         raise ModelError("pinned: không có câu trả lời đã lưu")
 
 
-def models(allow_calls):
+class ScopeJev(PinnedJev):
+    def __init__(self, live):
+        super().__init__(live.model)
+        self.live, self.calls = live, live.calls
+
+    def call(self, stage, state, questions):
+        if stage == "screen" and set(state) == {"kind", "content"}:
+            return self.live.call(stage, state, questions)
+        return super().call(stage, state, questions)
+
+
+class ScopeLuna(PinnedLuna):
+    def __init__(self, live):
+        super().__init__()
+        self.live, self.calls = live, live.calls
+
+    def ask(self, stage, prompt, data, schema):
+        if stage == "classify" and set(data) == {"kind", "evidence"}:
+            return self.live.ask(stage, prompt, data, schema)
+        return super().ask(stage, prompt, data, schema)
+
+
+def models(allow_calls, luna_cache=None, *, scope_calls=False):
     import weekly_report as W
     from jev import Jev
-    if allow_calls:
+    luna_cache = luna_cache if luna_cache is not None else ROOT / "data" / "luna_cache.jsonl"
+    if allow_calls or scope_calls:
         import collect  # noqa: F401  (.env)
         from eval_screen import env
         from luna import Luna
         jev = Jev(env("TYPESAFE_API_KEY"), max_calls=8000)
-        luna = W.CachedModel(Luna(env("OPENAI_API_KEY"), max_calls=8000), ROOT / "data" / "luna_cache.jsonl")
-        return jev, luna, None, None
+        luna = Luna(env("OPENAI_API_KEY"), max_calls=8000)
+        if scope_calls:
+            jev, luna = ScopeJev(jev), ScopeLuna(luna)
+            return jev, W.CachedModel(luna, luna_cache), jev, luna
+        return jev, W.CachedModel(luna, luna_cache), None, None
     jev = PinnedJev(Jev("pinned").model)
     inner = PinnedLuna()
-    return jev, W.CachedModel(inner, ROOT / "data" / "luna_cache.jsonl"), jev, inner
+    return jev, W.CachedModel(inner, luna_cache), jev, inner
+
+
+def scope_bench_caches(out):
+    """Seed the experiment from pinned answers and keep subsequent writes under its own output folder."""
+    out.mkdir(parents=True, exist_ok=True)
+    paths = [out / name for name in ("jev_cache.jsonl", "luna_cache.jsonl")]
+    for path in paths:
+        source = ROOT / "data" / path.name
+        if not path.exists() and source.exists():
+            shutil.copyfile(source, path)
+    return paths
 
 
 # ---------- run ----------
 
-def run(config, split="dev0", allow_calls=False, version="v1"):
+def run(config, split="dev0", allow_calls=False, version="v1", *, scope_calls=False):
+    import screen
     import weekly_report as W
     out = BENCH / config["name"]
     weeks = golden.weeks(version, split)
-    jev, luna, pinned_jev, pinned_luna = models(allow_calls)
+    cache, luna_cache = None, None
+    if config.get("scope_questions") == "evidence" or config.get("selective_scope") or scope_calls:
+        jev_path, luna_cache = scope_bench_caches(out)
+        cache = screen.Cache(jev_path)
+    jev, luna, pinned_jev, pinned_luna = models(allow_calls, luna_cache, scope_calls=scope_calls)
     built = {}
-    with patched(config.get("patches", {})):
+    with configured(config):
         for week, info in sorted(weeks.items()):
             snapshot = ROOT / info["snapshot"]
             folder = out / week
             _, manifest = W.build(date.fromisoformat(week), jev=jev, luna=luna, out_dir=folder, history=set(),
-                                  snapshot_dir=snapshot.parent, variant=config["variant"])
+                                  snapshot_dir=snapshot.parent, variant=config["variant"], cache=cache,
+                                  selective_scope=config.get("selective_scope", False))
             built[week] = folder
     report = score(config["name"], built, version)
-    report.update(config=config, split=split, allow_calls=allow_calls,
+    report.update(config=config, split=split, allow_calls=allow_calls, scope_calls=scope_calls,
+                  scope_call_status=dict(jev=dict(Counter(c["status"] for c in jev.calls)),
+                                         luna=dict(Counter(c["status"] for c in luna.calls))) if scope_calls else None,
                   pinned_misses=dict(jev=dict(pinned_jev.misses), luna=dict(pinned_luna.misses)) if pinned_jev else None)
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     return report
@@ -545,13 +606,17 @@ def main():
     parser.add_argument("action", choices=["run", "compare", "holes", "redteam"])
     parser.add_argument("--config")
     parser.add_argument("--split", default="dev0")
-    parser.add_argument("--allow-calls", action="store_true")
+    calls = parser.add_mutually_exclusive_group()
+    calls.add_argument("--allow-calls", action="store_true")
+    calls.add_argument("--scope-calls-only", action="store_true", help="Jev screen và Luna classify cho bench run")
     parser.add_argument("--a")
     parser.add_argument("--b")
     parser.add_argument("--test", choices=["noninferior", "superior"], default="noninferior")
     args = parser.parse_args()
+    if args.scope_calls_only and args.action != "run":
+        parser.error("--scope-calls-only dùng với run")
     if args.action == "run":
-        report = run(load_config(args.config), args.split, args.allow_calls)
+        report = run(load_config(args.config), args.split, args.allow_calls, scope_calls=args.scope_calls_only)
         print(json.dumps(dict(summary=report["summary"], pinned_misses=report["pinned_misses"]), ensure_ascii=False, indent=1))
     elif args.action == "compare":
         print(json.dumps(compare(args.a, args.b, args.test, args.split), ensure_ascii=False, indent=1))
