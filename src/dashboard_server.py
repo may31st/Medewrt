@@ -40,7 +40,6 @@ ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in s
 PRESENTATION_MD = ROOT / "docs" / "MediReport BC53 - Noi dung trinh bay.md"
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
-          "/logo.png": ("logo.png", "image/png"),
           **{f"/{n}": (n, "image/webp") for n in ("art.webp", "logo-light.webp", "logo-dark.webp", "toggle-light.webp", "toggle-dark.webp")}}
 ARTIFACTS = {"BC53.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
              "BC53.eml": "message/rfc822"}
