@@ -8,6 +8,13 @@ stage against data/golden, and compare two configurations or two rankings with a
 `run` is "pinned" by default: every Jev and Luna answer comes from the caches (data/jev_cache.jsonl, data/luna_cache.jsonl);
 a missing answer is counted (`pinned_misses`) instead of being asked, so two configurations are compared on the same answers
 (a Jev re-ask moves S by about +-0.03, 25/11/2026). `--allow-calls` asks the models for missing answers (costs money).
+
+Frozen caches (01/12/2026, #429): the live caches grow with every weekly build, so a pinned run on them is not reproducible.
+    python -X utf8 -B bench.py run    --config configs/X.json --caches data/bench/<baseline>/caches [--allow-calls]
+    python -X utf8 -B bench.py freeze --config configs/X.json      (after a run: its caches become data/bench/X/caches)
+With --caches the run reads and writes working copies in its own folder; data/*_cache.jsonl is never touched. A config
+with "baseline": "<name>" is checked against data/bench/<name>/baseline.json: a pinned run whose misses differ is
+"hỏng" (its numbers are not comparable).
 A side `A` or `B` is `<config name>:<ranking>` (e.g. v4-sjf:J3BF compares the J3b ranking of the same run).
 """
 import argparse
@@ -35,6 +42,8 @@ PATCHABLE = {
     "weekly_report.MERGE_AT", "weekly_report.MERGE_MIN_SIMILARITY", "weekly_report.MERGE_MAX_PAIRS",
     "weekly_report.MERGE_GAP_DAYS", "weekly_report.MERGE_MIN_OPENING", "weekly_report.TIDY_SAME_AT",
     "weekly_report.VERIFY_ACCEPT", "weekly_report.VERIFY_REJECT",
+    # 01/12/2026: switches of the changes made after the self-grade of week 23/11
+    "weekly_report.TITLE_NAMES", "weekly_report.VERIFY_CLAIMS", "weekly_report.FALLBACK_TITLES", "weekly_report.TIDY_EVIDENCE",
 }
 MARGIN = {"top10": 0.05, "email": 0.10, "ndcg5": 0.03}   # non-inferiority margins (9.3)
 TOP10, EMAIL = 10, 5
@@ -82,6 +91,8 @@ def configured(config):
     patches = dict(config.get("patches", {}))
     if config.get("scope_questions") == "evidence":
         patches["screen.SCREEN_V4"] = {**screen.SCREEN_V4, **screen.SCOPE_EVIDENCE_V4}
+    if config.get("same_event_question"):  # 01/12/2026: e.g. "v3" -> screen.SAME_EVENT_V3 for stage 3 and the repeat check
+        patches["weekly_report.MERGE_QUESTION"] = getattr(screen, "SAME_EVENT_" + config["same_event_question"].upper())
     with patched(patches):
         yield
 
@@ -133,10 +144,15 @@ class ScopeLuna(PinnedLuna):
         return super().ask(stage, prompt, data, schema)
 
 
-def models(allow_calls, luna_cache=None, *, scope_calls=False):
+def models(allow_calls, luna_cache=None, *, scope_calls=False, jev_only=False):
     import weekly_report as W
     from jev import Jev
     luna_cache = luna_cache if luna_cache is not None else ROOT / "data" / "luna_cache.jsonl"
+    if jev_only:  # 01/12/2026: Jev asked for missing answers, Luna stays pinned (fill Jev cheaply, keep summaries fixed)
+        import collect  # noqa: F401  (.env)
+        from eval_screen import env
+        inner = PinnedLuna()
+        return Jev(env("TYPESAFE_API_KEY"), max_calls=8000), W.CachedModel(inner, luna_cache), None, inner
     if allow_calls or scope_calls:
         import collect  # noqa: F401  (.env)
         from eval_screen import env
@@ -152,6 +168,58 @@ def models(allow_calls, luna_cache=None, *, scope_calls=False):
     return jev, W.CachedModel(inner, luna_cache), jev, inner
 
 
+def frozen_caches(out, source):
+    """Working copies of a frozen cache folder inside the run folder (fresh each run, so reruns are identical)."""
+    out.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name in ("jev_cache.jsonl", "luna_cache.jsonl"):
+        src = Path(source) / name
+        if not src.exists():
+            raise FileNotFoundError(f"thiếu {src}")
+        shutil.copyfile(src, out / name)
+        paths.append(out / name)
+    return paths
+
+
+def file_digest(path):
+    import hashlib
+    data = Path(path).read_bytes()
+    return dict(sha256=hashlib.sha256(data).hexdigest(), lines=data.count(b"\n"))
+
+
+def freeze(config, version="v1"):
+    """Make the last run of `config` a baseline: its caches -> data/bench/<name>/caches, plus baseline.json."""
+    out = BENCH / config["name"]
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    target = out / "caches"
+    target.mkdir(parents=True, exist_ok=True)
+    digests = {}
+    for name in ("jev_cache.jsonl", "luna_cache.jsonl"):
+        source = out / name if (out / name).exists() else ROOT / "data" / name
+        shutil.copyfile(source, target / name)
+        digests[name] = file_digest(target / name)
+    baseline = dict(name=config["name"], frozen_at=str(date.today()), caches=digests, split=report.get("split"),
+                    pinned_misses=report.get("pinned_misses"), summary=report.get("summary"))
+    (out / "baseline.json").write_text(json.dumps(baseline, ensure_ascii=False, indent=1), encoding="utf-8")
+    return baseline
+
+
+def pinned_check(config, report):
+    """'ok' when a pinned run on a baseline's caches misses exactly what the baseline missed, else why not."""
+    name = config.get("baseline")
+    if not name:
+        return None
+    path = BENCH / name / "baseline.json"
+    if not path.exists():
+        return f"hỏng: chưa có mốc {name}"
+    base = json.loads(path.read_text(encoding="utf-8"))
+    if report.get("allow_calls") or report.get("jev_only"):
+        return "ok (có gọi mô hình: câu trả lời mới ghi vào bộ đệm riêng của lượt chạy)"
+    if report.get("pinned_misses") != base.get("pinned_misses"):
+        return f"hỏng: lượt trượt {report.get('pinned_misses')} khác mốc {base.get('pinned_misses')}"
+    return "ok"
+
+
 def scope_bench_caches(out):
     """Seed the experiment from pinned answers and keep subsequent writes under its own output folder."""
     out.mkdir(parents=True, exist_ok=True)
@@ -165,16 +233,20 @@ def scope_bench_caches(out):
 
 # ---------- run ----------
 
-def run(config, split="dev0", allow_calls=False, version="v1", *, scope_calls=False):
+def run(config, split="dev0", allow_calls=False, version="v1", *, scope_calls=False, caches=None, jev_only=False):
     import screen
     import weekly_report as W
     out = BENCH / config["name"]
     weeks = golden.weeks(version, split)
     cache, luna_cache = None, None
-    if config.get("scope_questions") == "evidence" or config.get("selective_scope") or scope_calls:
+    caches = caches or config.get("caches")
+    if caches:
+        jev_path, luna_cache = frozen_caches(out, ROOT / caches)
+        cache = screen.Cache(jev_path)
+    elif config.get("scope_questions") == "evidence" or config.get("selective_scope") or scope_calls:
         jev_path, luna_cache = scope_bench_caches(out)
         cache = screen.Cache(jev_path)
-    jev, luna, pinned_jev, pinned_luna = models(allow_calls, luna_cache, scope_calls=scope_calls)
+    jev, luna, pinned_jev, pinned_luna = models(allow_calls, luna_cache, scope_calls=scope_calls, jev_only=jev_only)
     built = {}
     with configured(config):
         for week, info in sorted(weeks.items()):
@@ -189,7 +261,10 @@ def run(config, split="dev0", allow_calls=False, version="v1", *, scope_calls=Fa
     report.update(config=config, split=split, allow_calls=allow_calls, scope_calls=scope_calls,
                   scope_call_status=dict(jev=dict(Counter(c["status"] for c in jev.calls)),
                                          luna=dict(Counter(c["status"] for c in luna.calls))) if scope_calls else None,
-                  pinned_misses=dict(jev=dict(pinned_jev.misses), luna=dict(pinned_luna.misses)) if pinned_jev else None)
+                  pinned_misses=(dict(jev=dict(pinned_jev.misses) if pinned_jev else "gọi thật", luna=dict(pinned_luna.misses))
+                                 if pinned_luna else None), jev_only=jev_only,
+                  caches=str(caches) if caches else "live (data/*_cache.jsonl: không tái lập được)")
+    report["pinned_check"] = pinned_check(config, report)
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     return report
 
@@ -312,8 +387,8 @@ def score(name, built, version="v1", ranking_overrides=None):
             c[("shown_" if shown else "hidden_") + row["label"]] += 1
         for task in ("country", "dimension"):
             for row in golden.load(task, version):
-                if row.get("week") != week or row["item_id"] not in by_item:
-                    continue
+                if row.get("week") != week or row["item_id"] not in by_item or row["label"] == "out":
+                    continue  # "out": outside the 4 dimensions, skipped for now (owner, 01/12/2026)
                 said = by_item[row["item_id"]].get(task) or "unknown"
                 totals[task]["n"] += 1
                 totals[task]["right"] += said == row["label"]
@@ -610,21 +685,27 @@ def holes(specs, split="dev0", version="v1"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=["run", "compare", "holes", "redteam"])
+    parser.add_argument("action", choices=["run", "compare", "holes", "redteam", "freeze"])
     parser.add_argument("--config")
     parser.add_argument("--split", default="dev0")
     calls = parser.add_mutually_exclusive_group()
     calls.add_argument("--allow-calls", action="store_true")
     calls.add_argument("--scope-calls-only", action="store_true", help="Jev screen và Luna classify cho bench run")
+    calls.add_argument("--jev-calls-only", action="store_true", help="run: hỏi Jev phần thiếu, Luna vẫn ghim")
     parser.add_argument("--a")
     parser.add_argument("--b")
     parser.add_argument("--test", choices=["noninferior", "superior"], default="noninferior")
+    parser.add_argument("--caches", help="run: thư mục bộ đệm đã đóng băng (jev_cache.jsonl, luna_cache.jsonl)")
     args = parser.parse_args()
     if args.scope_calls_only and args.action != "run":
         parser.error("--scope-calls-only dùng với run")
     if args.action == "run":
-        report = run(load_config(args.config), args.split, args.allow_calls, scope_calls=args.scope_calls_only)
-        print(json.dumps(dict(summary=report["summary"], pinned_misses=report["pinned_misses"]), ensure_ascii=False, indent=1))
+        report = run(load_config(args.config), args.split, args.allow_calls, scope_calls=args.scope_calls_only,
+                     caches=args.caches, jev_only=args.jev_calls_only)
+        print(json.dumps(dict(summary=report["summary"], pinned_misses=report["pinned_misses"],
+                              pinned_check=report["pinned_check"], caches=report["caches"]), ensure_ascii=False, indent=1))
+    elif args.action == "freeze":
+        print(json.dumps(freeze(load_config(args.config)), ensure_ascii=False, indent=1))
     elif args.action == "compare":
         print(json.dumps(compare(args.a, args.b, args.test, args.split), ensure_ascii=False, indent=1))
     elif args.action == "redteam":

@@ -10,7 +10,8 @@ States
   disabled  access level or missing key keeps it from running
 
 A full `collect.py run` skips dormant and failing routes (status "resting"), but probes each one again once its
-last real attempt is 7 days old, so a route that comes back is picked up within a week. Naming a route with
+last real attempt is 14 days old, so a route that comes back is picked up within two weeks. (7 days until 01/12/2026:
+with one full run a week every resting route was probed on every run, so resting saved nothing.) Naming a route with
 --source always runs it. Nothing in sources.json is changed: the decision to retire a route stays with a person.
 
 Usage: python -X utf8 -B route_health.py   (writes data/route_health.json and data/reports/health-<date>.md)
@@ -23,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
-PROBE_AFTER = timedelta(days=7)
+PROBE_AFTER = timedelta(days=14)
 DORMANT_RUNS, DORMANT_SPAN = 4, timedelta(days=7)
 FAILING_RUNS = 3
 RESTING = {"dormant", "failing"}

@@ -42,6 +42,10 @@ def test_linux_send_uses_previous_vietnam_week_without_resending(tmp_path, monke
     weekly.mkdir(parents=True)
     (weekly / "items-2026-11-30_2026-12-06.jsonl").touch()
     (weekly / "items-2026-11-30_2026-12-06.manifest.json").touch()
+    report = tmp_path / "reports" / "weekly" / "2026-11-30"  # 01/12/2026: send needs the built report too
+    report.mkdir(parents=True)
+    for name in ("manifest.json", "decisions.json", "BC53.eml"):
+        (report / name).touch()
     now = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
     assert weekly_linux.run("send", now) == 0
     send = next(args for args in commands if "src/weekly_report.py" in args)

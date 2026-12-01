@@ -203,6 +203,8 @@ def _report_excel_rows(path):
 
     book = load_workbook(path, data_only=True)
     try:
+        if "Danh sách tin" not in book.sheetnames and book.worksheets[0].title == "Tổng hợp kỳ":
+            return [()]  # week with no news (01/12/2026): the file has the summary sheet only
         sheet = book.worksheets[0]
         table = sheet.tables.get("DanhSachTin")
         last_row = range_boundaries(table.ref)[3] if table else sheet.max_row
@@ -1131,8 +1133,7 @@ def collection_profile(week=None, *, report_week=None, started=None, allow_targe
                 group = host_key(route)
                 label = group
                 if group.startswith("apify.com/"):
-                    account = 2 if group.endswith("/BC53_APIFY_TOKEN_2") else 1
-                    label = f"Apify · {platform.removesuffix(' (Apify)')} · tài khoản {account}"
+                    label = f"Apify · {platform.removesuffix(' (Apify)')}"  # accounts are not shown (01/12/2026)
                 elif group == "playwright":
                     label = "Trình duyệt Playwright"
                 groups[platform][label] += 1
@@ -1450,14 +1451,15 @@ MODE_ACTOR = {
     "apify_threads": "automation-lab/threads-scraper", "apify_naver": "huggable_quote/naver-blog-cafe-scraper",
     "apify_naver_place": "huggable_quote/naver-place-reviews-scraper",
 }
-APIFY_ACCOUNTS = ("BC53_APIFY_TOKEN", "BC53_APIFY_TOKEN_2")
+# Costs are read from every account; the dashboard shows Apify as one provider, not per account (owner, 01/12/2026).
+APIFY_ACCOUNTS = ("BC53_APIFY_TOKEN", "BC53_APIFY_TOKEN_2", "BC53_APIFY_TOKEN_3")
 _ACTOR_NAMES = {}  # actor id -> "user/name"; ids never change, so this lives for the whole server run
 
 
 def billing_of(row):
     mode = row.get("mode") or ""
     if mode.startswith("apify_"):
-        return "paid", "Apify · " + ("tài khoản 2" if row.get("token_env") == "BC53_APIFY_TOKEN_2" else "tài khoản 1")
+        return "paid", "Apify"
     if mode == "tikhub_tiktok":
         return ("inactive" if row.get("access") == "restricted" else "paid"), "TikHub"
     if mode in QUOTA_FREE:
@@ -1502,6 +1504,16 @@ def apify_accounts():
                 out[name] = dict(error=f"không đọc được Apify ({type(exc).__name__})")
         return out
     return _memo_stale("apify", int(time.time() // 600), build)
+
+
+def apify_total(accounts):
+    """All Apify accounts as one line: summed use, ceiling and plan; the earliest cycle end (next reset)."""
+    read = [v for v in accounts.values() if not v.get("error")]
+    if not read:
+        return dict(name="Apify", error="không đọc được Apify")
+    return dict(name="Apify", used=round(sum(v["used"] for v in read), 4), ceiling=round(sum(v["ceiling"] for v in read), 2),
+                plan=round(sum(v["plan"] for v in read), 2), error=None,
+                cycle_end=min((v["cycle_end"] for v in read if v.get("cycle_end")), default=None))
 
 
 def route_costs():
@@ -1552,8 +1564,7 @@ def sources_view():
         routes.append(dict(r, billing=billing, provider=provider, cap_usd=row.get("max_charge_usd"),
                            last_usd=c.get("last_usd"), last_cost_at=c.get("last_at"), d30_usd=c.get("d30_usd"), paid_runs=c.get("runs")))
     accounts = apify_accounts()
-    acct = [dict(name=("Apify · tài khoản 1" if k == "BC53_APIFY_TOKEN" else "Apify · tài khoản 2"),
-                 **{x: v.get(x) for x in ("used", "plan", "ceiling", "cycle_end", "error")}) for k, v in accounts.items()]
+    acct = [apify_total(accounts)]
     by_platform = defaultdict(float)
     for r in routes:
         if r["billing"] == "paid" and r["d30_usd"]:
@@ -1906,7 +1917,7 @@ def pipeline(report_week=None, *, compact=False):
     stages = [
         dict(key="collect", name="Thu thập",
              method="collect.py chạy 584 tuyến trong 4 nhóm nguồn, 27 ngôn ngữ. Các tuyến khác máy chủ chạy song song "
-                    "(6 luồng), cùng máy chủ chạy lần lượt. Mạng xã hội khó đọc dùng Apify (2 tài khoản); X dùng Scweet "
+                    "(6 luồng), cùng máy chủ chạy lần lượt. Mạng xã hội khó đọc dùng Apify; X dùng Scweet "
                     "với cookie tài khoản; YouTube dùng yt-dlp và API.",
              steps=["Đọc sources.json, bỏ tuyến đang tắt hoặc thiếu khóa", "Mỗi tuyến tìm theo từ khóa ở cữ / chăm sóc sau sinh của ngôn ngữ đó",
                     "Chuẩn hóa bản ghi, che danh tính tác giả", "Lưu vào collection.sqlite3 (items, revisions, sightings, runs)",
@@ -1927,7 +1938,7 @@ def pipeline(report_week=None, *, compact=False):
              ]),
         dict(key="snapshot", name="Chốt dữ liệu tuần",
              method="weekly_window.py cắt bài theo cửa sổ thứ Hai 00:00 đến Chủ nhật 23:59:59 giờ Việt Nam, rồi gắn mức liên quan "
-                    "bằng bộ từ khóa lexicon_v4 (high / medium / low).",
+                    "bằng bộ từ khóa lexicon_v5 (high / medium / low).",
              steps=["Lấy bài có ngày đăng (hoặc ngày thấy lần đầu) trong tuần", "Gắn mức từ khóa: high nếu thuật ngữ sau sinh nằm ở tiêu đề hoặc 400 ký tự đầu",
                     "Ghi tệp items-<tuần>.jsonl và manifest, sao lưu một bản"],
              results=[("Bài trong cửa sổ tuần", str(snapshot_count) if snapshot_count is not None else "—"),
@@ -2078,7 +2089,7 @@ STAGE_DOCS = {
                "Nguồn đổi giao diện, đổi giới hạn hoặc hết số dư (TikHub) làm tuyến lỗi mà không báo trước."],
         fix=["Gộp truy vấn X thành 4 tuyến (đã làm), đo lại ở lượt 23/11.", "Tắt tuyến TikHub, giãn nhịp tuyến OpenAlex.", "Theo dõi cột “Lý do lỗi” ở Run history sau mỗi lượt."]),
     "snapshot": dict(
-        basis="Số bài đếm từ tệp data/weekly/items-<tuần>.jsonl, trường relevance_hint do relevance.py (bộ từ khóa lexicon_v4) gắn khi xuất tuần.",
+        basis="Số bài đếm từ tệp data/weekly/items-<tuần>.jsonl, trường relevance_hint do relevance.py (bộ từ khóa lexicon_v5) gắn khi xuất tuần.",
         how="Cắt bài theo ngày đăng (hoặc ngày thấy lần đầu nếu thiếu) trong cửa sổ thứ Hai 00:00 đến Chủ nhật 23:59:59 giờ Việt Nam. "
             "Rồi tìm thuật ngữ trong tiêu đề và 3.000 ký tự đầu của bài để gắn mức. Bước này rất rẻ và không loại bài nào.",
         wrong=["Từ khóa không hiểu ngữ cảnh: bài lạc đề có từ khóa vẫn được gắn high (bẫy từ khóa).",

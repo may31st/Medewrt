@@ -1391,7 +1391,8 @@
     "source_group": "social_community",
     "reviewed_at": "2026-11-19",
     "per_term": 1,
-    "max_charge_usd": 0.15
+    "max_charge_usd": 0.15,
+    "est_usd": 0.1
   },
   "S10-tiktok-omkar-care": {
     "mode": "omkar_tiktok_comments",
@@ -1437,7 +1438,8 @@
     "source_group": "social_community",
     "reviewed_at": "2026-11-19",
     "per_term": 1,
-    "max_charge_usd": 0.15
+    "max_charge_usd": 0.15,
+    "est_usd": 0.11
   },
   "S11-x": {
     "mode": "pending",
@@ -3583,19 +3585,15 @@
     "query_language": "en",
     "searches": [
       [
-        "beyondthebump",
-        "postpartum doula"
+        "NewParents",
+        "postpartum"
       ],
       [
         "beyondthebump",
-        "breast pump"
+        "postpartum"
       ],
       [
         "BabyBumps",
-        "postpartum care"
-      ],
-      [
-        "NewParents",
         "postpartum"
       ]
     ],
@@ -9321,7 +9319,7 @@
     "mode": "reddit_arctic",
     "scope": "confinement",
     "source_group": "social_community",
-    "access": "unofficial_tool",
+    "access": "restricted",
     "query_language": "mixed",
     "model_input": true,
     "reviewed_at": "2026-11-19",
@@ -9359,13 +9357,15 @@
         "VietNam",
         "postpartum"
       ]
-    ]
+    ],
+    "previous_access": "unofficial_tool",
+    "disabled_reason": "1 bài trong 4 lượt (17–30/11/2026), 180–380 giây mỗi lượt; các subreddit quốc gia gần như không có bài."
   },
   "S16-reddit-arctic-intl-care": {
     "mode": "reddit_arctic",
     "scope": "postpartum_care",
     "source_group": "social_community",
-    "access": "unofficial_tool",
+    "access": "restricted",
     "query_language": "mixed",
     "model_input": true,
     "reviewed_at": "2026-11-19",
@@ -9419,7 +9419,9 @@
         "japanlife",
         "postpartum"
       ]
-    ]
+    ],
+    "previous_access": "unofficial_tool",
+    "disabled_reason": "0 bài trong 4 lượt (17–30/11/2026), 290–380 giây mỗi lượt; các subreddit quốc gia gần như không có bài."
   },
   "S09-bsky-it-care": {
     "mode": "bluesky_search",
@@ -9587,7 +9589,9 @@
     "max_charge_usd": 0.2,
     "reviewed_at": "2026-11-19",
     "url": "https://apify.com/apify/facebook-search-scraper",
-    "note": "Public posts matching the terms; author names not kept"
+    "note": "Public posts matching the terms; author names not kept",
+    "midweek": true,
+    "est_usd": 0.16
   },
   "S07-facebook-apify-care": {
     "mode": "apify_facebook",
@@ -9627,13 +9631,15 @@
     "max_charge_usd": 0.2,
     "reviewed_at": "2026-11-19",
     "url": "https://apify.com/apify/facebook-search-scraper",
-    "note": "Public posts matching the terms; author names not kept"
+    "note": "Public posts matching the terms; author names not kept",
+    "midweek": true,
+    "est_usd": 0.16
   },
   "S01-xhs-apify-conf": {
     "mode": "apify_xhs",
     "scope": "confinement",
     "source_group": "social_community",
-    "access": "credentials_required",
+    "access": "restricted",
     "query_language": "zh",
     "queries": [
       "月子中心",
@@ -9642,13 +9648,15 @@
     "per_term": 10,
     "max_charge_usd": 0.12,
     "reviewed_at": "2026-11-19",
-    "url": "https://apify.com/socialdatax/socialdatax-xhs-data-api"
+    "url": "https://apify.com/socialdatax/socialdatax-xhs-data-api",
+    "previous_access": "credentials_required",
+    "disabled_reason": "Actor SocialDataX cần gói Apify trả phí (log lượt 30/11/2026); 0 bài từ 19/11. Bật lại khi có gói trả phí hoặc actor khác."
   },
   "S01-xhs-apify-care": {
     "mode": "apify_xhs",
     "scope": "postpartum_care",
     "source_group": "social_community",
-    "access": "credentials_required",
+    "access": "restricted",
     "query_language": "zh",
     "queries": [
       "产后修复",
@@ -9657,7 +9665,9 @@
     "per_term": 10,
     "max_charge_usd": 0.12,
     "reviewed_at": "2026-11-19",
-    "url": "https://apify.com/socialdatax/socialdatax-xhs-data-api"
+    "url": "https://apify.com/socialdatax/socialdatax-xhs-data-api",
+    "previous_access": "credentials_required",
+    "disabled_reason": "Actor SocialDataX cần gói Apify trả phí (log lượt 30/11/2026); 0 bài từ 19/11. Bật lại khi có gói trả phí hoặc actor khác."
   },
   "S17-instagram-apify-conf": {
     "mode": "apify_instagram",
@@ -9698,7 +9708,9 @@
     "max_charge_usd": 0.18,
     "reviewed_at": "2026-11-19",
     "url": "https://apify.com/apify/instagram-hashtag-scraper",
-    "note": "Hashtag pages (recent posts), one hashtag per language in extra_sources.HASHTAGS; author names not kept"
+    "note": "Hashtag pages (recent posts), one hashtag per language in extra_sources.HASHTAGS; author names not kept",
+    "midweek": true,
+    "est_usd": 0.13
   },
   "S12-threads-apify-conf": {
     "mode": "apify_threads",
@@ -9735,11 +9747,12 @@
       "lv",
       "zh-Hant"
     ],
-    "per_term": 2,
-    "max_charge_usd": 0.32,
+    "per_term": 1,
+    "max_charge_usd": 0.16,
     "reviewed_at": "2026-11-19",
     "url": "https://apify.com/automation-lab/threads-scraper",
-    "note": "Keyword search, recent first; author names not kept"
+    "note": "Keyword search, recent first; author names not kept",
+    "est_usd": 0.06
   },
   "S17-instagram-apify-care": {
     "mode": "apify_instagram",
@@ -9780,7 +9793,9 @@
     "max_charge_usd": 0.18,
     "reviewed_at": "2026-11-19",
     "url": "https://apify.com/apify/instagram-hashtag-scraper",
-    "note": "Hashtag pages (recent posts), one hashtag per language in extra_sources.HASHTAGS; author names not kept"
+    "note": "Hashtag pages (recent posts), one hashtag per language in extra_sources.HASHTAGS; author names not kept",
+    "midweek": true,
+    "est_usd": 0.13
   },
   "S12-threads-apify-care": {
     "mode": "apify_threads",
@@ -9817,11 +9832,12 @@
       "lv",
       "zh-Hant"
     ],
-    "per_term": 2,
-    "max_charge_usd": 0.32,
+    "per_term": 1,
+    "max_charge_usd": 0.16,
     "reviewed_at": "2026-11-19",
     "url": "https://apify.com/automation-lab/threads-scraper",
-    "note": "Keyword search, recent first; author names not kept"
+    "note": "Keyword search, recent first; author names not kept",
+    "est_usd": 0.04
   },
   "S03-naver-apify-conf": {
     "mode": "apify_naver",
@@ -9837,10 +9853,12 @@
     "note": "Naver Blog + Cafe, newest first, members-only cafe posts skipped",
     "source_group": "social_community",
     "access": "credentials_required",
-    "token_env": "BC53_APIFY_TOKEN_2",
+    "token_env": "BC53_APIFY_TOKEN_3",
     "market": "KR",
     "query_language": "ko",
-    "reviewed_at": "2026-11-19"
+    "reviewed_at": "2026-11-19",
+    "midweek": true,
+    "est_usd": 0.08
   },
   "S03-naver-apify-care": {
     "mode": "apify_naver",
@@ -9856,10 +9874,12 @@
     "note": "Naver Blog + Cafe, newest first, members-only cafe posts skipped",
     "source_group": "social_community",
     "access": "credentials_required",
-    "token_env": "BC53_APIFY_TOKEN_2",
+    "token_env": "BC53_APIFY_TOKEN_3",
     "market": "KR",
     "query_language": "ko",
-    "reviewed_at": "2026-11-19"
+    "reviewed_at": "2026-11-19",
+    "midweek": true,
+    "est_usd": 0.08
   },
   "S03-naver-place-apify": {
     "mode": "apify_naver_place",
@@ -9877,11 +9897,13 @@
     "url": "https://apify.com/huggable_quote/naver-place-reviews-scraper",
     "note": "Visitor reviews of 산후조리원 on Naver Place; only reviews new since the last run",
     "source_group": "social_community",
-    "access": "credentials_required",
+    "access": "restricted",
     "token_env": "BC53_APIFY_TOKEN_2",
     "market": "KR",
     "query_language": "ko",
-    "reviewed_at": "2026-11-19"
+    "reviewed_at": "2026-11-19",
+    "previous_access": "credentials_required",
+    "disabled_reason": "0–1 đánh giá mỗi lượt từ 19/11/2026; tắt để dồn ngân sách tài khoản 2 cho Naver Blog/Cafe 2 lần/tuần."
   },
   "S11-x-or-conf-1": {
     "mode": "x_recent",

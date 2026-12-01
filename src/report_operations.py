@@ -10,7 +10,6 @@ import sys
 import logging
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
-from email import policy
 from email.parser import BytesParser
 from email.utils import format_datetime
 from pathlib import Path
@@ -22,6 +21,7 @@ from baseline import VN, eligible, run
 from baseline_report import save_atomic
 from jev import Jev, RoutedProvider
 from luna import Luna
+from report_email import REPORT_EMAIL_POLICY, subject_text
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 for line in (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines() if (ROOT / ".env").exists() else ():
@@ -315,10 +315,10 @@ def send_one(db, smtp, run_id, email, original, approved_ids, *, resend=False, r
         """, (run_id, email))
     if not claimed.rowcount:
         return False
-    message = BytesParser(policy=policy.default).parsebytes(original)
+    message = BytesParser(policy=REPORT_EMAIL_POLICY).parsebytes(original)
     for header in ("Bcc","To","From","Date","Message-ID"):
         del message[header]
-    message.replace_header("Subject", str(message["Subject"]).removeprefix("[XEM TRƯỚC] "))
+    message.replace_header("Subject", subject_text(message).removeprefix("[XEM TRƯỚC] "))
     message["From"] = sender_address()
     message["To"] = email
     message["Date"] = format_datetime(datetime.now(timezone.utc))

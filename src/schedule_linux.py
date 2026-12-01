@@ -1,4 +1,4 @@
-"""Read the two Lightsail timers without granting the dashboard systemd write access."""
+"""Read the Lightsail timers without granting the dashboard systemd write access."""
 import os
 import subprocess
 from datetime import datetime, timezone
@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 TIMERS = (
     ("cutoff", "BC53 weekly cut-off", "MediReport thu thập và dựng báo cáo", "Thứ Hai 06:00, giờ Việt Nam"),
     ("report", "BC53 weekly report", "MediReport gửi báo cáo", "Thứ Hai 09:30, giờ Việt Nam"),
+    ("midweek", "BC53 midweek Apify", "MediReport thu Apify giữa tuần", "Thứ Năm 06:00, giờ Việt Nam"),
 )
 
 

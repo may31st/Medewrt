@@ -27,6 +27,22 @@ def backup_collection(week):
         old.unlink()
 
 
+def midweek(today):
+    """Thursday 06:00 (01/12/2026): the Apify routes marked "midweek" run again, so a week holds two samples of the
+    newest posts instead of one day. Nothing is exported or built: Monday's cut-off reads these rows from the store.
+    Each route keeps the estimated cost of the cycle's remaining Monday runs (apify_sources.check_budget)."""
+    log = ROOT / "data" / "logs" / f"midweek-{today}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(f"START midweek {datetime.now(VN).isoformat()}\n")
+        handle.flush()
+        code = subprocess.run([sys.executable, "-X", "utf8", "-B", "src/collect.py", "run", "--midweek",
+                               "--days", "5", "--limit", "100"], cwd=ROOT, stdout=handle, stderr=subprocess.STDOUT,
+                              check=False).returncode
+        handle.write(f"DONE midweek exit={code} {datetime.now(VN).isoformat()}\n")
+    return code
+
+
 def run(action, now=None):
     today = (now or datetime.now(VN)).astimezone(VN).date()
     monday, sunday = previous_week(today)
@@ -34,8 +50,14 @@ def run(action, now=None):
     data = ROOT / "data"
     snapshot = data / "weekly" / f"items-{monday}_{sunday}.jsonl"
     manifest = snapshot.with_suffix(".manifest.json")
+    if action == "midweek":
+        return midweek(today)
     if action == "send" and not (snapshot.is_file() and manifest.is_file()):
         raise RuntimeError(f"Chưa chốt dữ liệu tuần {week}. Báo cáo chưa được gửi.")
+    report = ROOT / "reports" / "weekly" / week
+    if action == "send" and not all((report / name).is_file() for name in ("manifest.json", "decisions.json", "BC53.eml")):
+        # 01/12/2026: the cut-off build failed or is missing; say so instead of a traceback from weekly_report send.
+        raise RuntimeError(f"Báo cáo tuần {week} chưa dựng xong (thiếu manifest, decisions hoặc BC53.eml). Chưa gửi.")
     log = data / "logs" / f"{'weekly' if action == 'cutoff' else 'report'}-{today}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     python = [sys.executable, "-X", "utf8", "-B"]
@@ -74,7 +96,7 @@ def run(action, now=None):
         with tempfile.TemporaryDirectory(dir=snapshot.parent) as temporary:
             staged = Path(temporary) / snapshot.name
             export_code = step("Cắt tuần (snapshot)", "src/collect.py", "export", "--window-from", week,
-                               "--window-through", str(sunday), *cutoff, "--output", str(staged),
+                               "--window-through", str(sunday), *cutoff, "--exclude-reported", "--output", str(staged),
                                flags=("--metric", "snapshot"))
             if export_code == 0:
                 manifest.unlink(missing_ok=True)
@@ -95,5 +117,5 @@ def run(action, now=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("cutoff", "send"))
+    parser.add_argument("action", choices=("cutoff", "send", "midweek"))
     sys.exit(run(parser.parse_args().action))

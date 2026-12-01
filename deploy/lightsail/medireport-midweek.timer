@@ -1,0 +1,9 @@
+[Unit]
+Description=MediReport midweek Apify collection
+
+[Timer]
+OnCalendar=Thu *-*-* 06:00:00 Asia/Ho_Chi_Minh
+Persistent=true
+
+[Install]
+WantedBy=timers.target

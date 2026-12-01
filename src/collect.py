@@ -22,6 +22,7 @@ from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
 
 
+from apify_sources import ApifyBudget
 from article_text import Robots, enrich
 from countries import affiliation_country, attribute
 from extra_sources import MODES, collect_extra
@@ -689,6 +690,12 @@ def run_source(db, source, days, limit, historical, robots):
         source = dict(source, window=window)
         days = (datetime.now(timezone.utc) - window[0]).days + 1
         historical = None
+    if source["mode"] == "youtube_ytdlp":
+        # 01/12/2026: yt-dlp opens every search result one by one (about 3 s each) to read its date; the YouTube
+        # host is the collector's longest serial lane (1,081 s on 30/11). Videos already stored are not opened
+        # again: the snapshot reads them from the store, so only their view counts stop refreshing.
+        source = dict(source, known_urls={url for url, in db.execute(
+            "SELECT url FROM items WHERE url LIKE 'https://www.youtube.com/watch?v=%' AND url NOT LIKE '%&lc=%'")})
     for attempt in (1, 2):
         try:
             rows = collect(source, days, limit, historical) if historical else collect(source, days, limit)
@@ -806,10 +813,14 @@ def main():
     parser.add_argument("--historical-from", type=datetime.fromisoformat)
     parser.add_argument("--historical-through", type=datetime.fromisoformat)
     parser.add_argument("--include-dormant", action="store_true", help="Chạy cả tuyến đang nghỉ (dormant/failing)")
+    parser.add_argument("--midweek", action="store_true",
+                        help="Lượt giữa tuần: chỉ tuyến có \"midweek\": true, giữ ngân sách Apify cho các lượt thứ Hai")
     parser.add_argument("--workers", type=int, default=6, help="Số máy chủ được thu song song (mỗi máy chủ một tuyến)")
     parser.add_argument("--replay-raw", metavar="YYYY-MM-DD", help="Chạy lại bộ phân tích từ dữ liệu thô của ngày này")
     parser.add_argument("--window-from", type=weekly_window.parse_day, help="export: ngày đầu cửa sổ báo cáo (giờ VN)")
     parser.add_argument("--window-through", type=weekly_window.parse_day, help="export: ngày cuối cửa sổ báo cáo")
+    parser.add_argument("--exclude-reported", action="store_true",
+                        help="export tuần: bỏ URL đã có trong 4 bản chốt tuần trước (data/weekly)")
     parser.add_argument("--research-cap", type=float, default=streams.RESEARCH_CAP,
                         help="export với cửa sổ: tỉ trọng tối đa của luồng nghiên cứu trong snapshot (0..1)")
     parser.add_argument("--previous-cutoff", type=datetime.fromisoformat,
@@ -830,6 +841,15 @@ def main():
     if unknown:
         parser.error(f"unknown source: {', '.join(sorted(unknown))}")
     selected = [(key, registry[key]) for key in (args.source or registry)]
+    if args.midweek:
+        # 01/12/2026: Apify routes of high value also run on Thursday; each one keeps the estimated cost of the
+        # cycle's remaining Monday runs on its account (apify_sources.check_budget).
+        if args.action != "run":
+            parser.error("--midweek only applies to run")
+        from apify_sources import monday_reserves
+        reserves = monday_reserves(registry)
+        selected = [(key, dict(entry, monday_reserve_usd=reserves.get(entry.get("token_env", "BC53_APIFY_TOKEN"), 0.0)))
+                    for key, entry in selected if entry.get("midweek")]
     # Full runs skip routes the health check marked dormant or failing, except for a weekly probe.
     # Routes named with --source always run.
     resting, health = set(), {}
@@ -895,14 +915,23 @@ def main():
             extra = []
             if window:
                 selected_records = []
+                # 01/12/2026: a weekly snapshot reports an item once (re-dated pages and journal issue dates came
+                # back every week). Range reports and backfills leave this off and keep every item of their window.
+                weekly_dir = args.data_dir / "weekly"
+                reported = (weekly_window.reported_urls(weekly_dir, window[0])
+                            if args.exclude_reported and weekly_dir.is_dir() else set())
                 for record in records:
                     basis = weekly_window.window_basis(record, *window, snapshot_at, previous_cutoff)
+                    if basis is not None and basis != "page_change" and record["url"] in reported:
+                        written["already_reported"] += 1
+                        continue
                     if basis is not None:
                         record["window_basis"] = basis
                         selected_records.append(record)
                 # Research is its own stream with a share cap, so papers do not crowd out market signals;
                 # research above the cap goes to a side file, nothing is dropped.
                 records, extra = streams.cap_research(selected_records, args.research_cap)
+                skipped = written.pop("already_reported", 0)
                 written.update(Counter(record["window_basis"] for record in records))
             output_path = args.output or args.data_dir / "items.jsonl"
             with output_path.open("w", encoding="utf-8") as output:
@@ -918,7 +947,7 @@ def main():
                                 previous_cutoff=previous_cutoff.isoformat() if previous_cutoff else None,
                                 records=sum(written.values()), by_basis=dict(written),
                                 by_stream=dict(Counter(record["stream"] for record in records)),
-                                research_cap=args.research_cap, research_extra=len(extra))
+                                research_cap=args.research_cap, research_extra=len(extra), already_reported=skipped)
                 output_path.with_suffix(".manifest.json").write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
                 print("window export", manifest)
@@ -977,7 +1006,7 @@ def main():
                     if gated:
                         detail = (detail + f" gated_low={gated}").strip()
                 counts = (len(rows), *save(db, key, source["scope"], rows))
-            except url_blocklist.BlockedURL as exc:
+            except (url_blocklist.BlockedURL, ApifyBudget) as exc:
                 status, detail = "skipped", str(exc)
             except Exception as exc:
                 status, detail = "error", f"{type(exc).__name__}: {exc}"[:300]
@@ -1002,7 +1031,9 @@ def main():
                 network.append((key, source))
             else:
                 finish(key, source, [], "skipped",
-                       "missing BC53_APIFY_TOKEN" if source["mode"].startswith("apify_")
+                       f"tắt trong sources.json: {source.get('disabled_reason') or 'restricted'}"
+                       if source.get("access") == "restricted"
+                       else "missing BC53_APIFY_TOKEN" if source["mode"].startswith("apify_")
                        else "missing BC53_TIKHUB_KEY" if source["mode"] == "tikhub_tiktok"
                        else "missing BC53_X_AUTH_TOKEN" if source["mode"] == "x_recent"
                        else "manual input or metadata permission pending", None, started)

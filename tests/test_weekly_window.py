@@ -48,6 +48,40 @@ class WeeklyWindowTest(unittest.TestCase):
         no_text = json.dumps(dict(heading_hash="h"))
         self.assertIsNone(content_changed_at([(no_text, "t1"), (json.dumps(dict(heading_hash="h", evidence_excerpt="a")), "t2")]))
 
+    def test_page_that_comes_back_or_changes_headings_only_did_not_change(self):
+        # 01/12/2026: heracare.vn showed a host error page for a while, then its old text; cdc.gov changed headings only
+        page = lambda text, heading="h": json.dumps(dict(heading_hash=heading, main_hash=text, evidence_excerpt=text))
+        self.assertIsNone(content_changed_at([(page("a"), "t1"), (page("LiteSpeed"), "t2"), (page("a"), "t3")]))
+        self.assertIsNone(content_changed_at([(page("a"), "t1"), (page("a", "h2"), "t2")]))
+        self.assertEqual(content_changed_at([(page("a"), "t1"), (page("err"), "t2"), (page("b"), "t3")]), "t3")
+
+    def test_publication_after_first_sight_is_an_update_date(self):
+        # welt.de comparison page first seen 17/11 and re-dated every week: not news of the week of its new date
+        redated = dict(published_at="2026-11-12T16:00:00+00:00", first_seen_at="2026-11-03T06:39:00+00:00")
+        self.assertIsNone(self.basis(redated))
+        same_day = dict(published_at="2026-11-10T16:00:00+00:00", first_seen_at="2026-11-10T06:00:00+00:00")
+        self.assertEqual(self.basis(same_day), "published")
+
+    def test_late_arrivals_older_than_two_weeks_are_left_out(self):
+        cutoff = datetime(2026, 11, 9, 9, 40, tzinfo=VN)
+        seen = "2026-11-12T02:00:00+00:00"
+        self.assertEqual(self.basis(dict(published_at="2026-10-27", first_seen_at=seen), cutoff), "late_arrival")
+        self.assertIsNone(self.basis(dict(published_at="2026-10-25", first_seen_at=seen), cutoff))
+
+    def test_reported_urls_reads_earlier_weekly_snapshots_only(self):
+        import tempfile
+        from pathlib import Path
+
+        from weekly_window import reported_urls
+
+        with tempfile.TemporaryDirectory() as folder:
+            def write(name, rows):
+                Path(folder, name).write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            write("items-2026-11-02_2026-11-08.jsonl", [dict(url="a"), dict(url="page", kind="baseline")])
+            write("items-2026-11-09_2026-11-15.jsonl", [dict(url="this-week")])  # the week being exported
+            write("items-2026-11-02_2026-11-08.research-extra.jsonl", [dict(url="extra")])
+            self.assertEqual(reported_urls(folder, self.start), {"a"})
+
 
 if __name__ == "__main__":
     unittest.main()

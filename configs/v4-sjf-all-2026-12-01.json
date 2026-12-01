@@ -1,0 +1,12 @@
+{
+ "name": "v4-sjf-all-2026-12-01",
+ "description": "Ứng viên 01/12/2026: câu gộp v3 + tên riêng Latin trong tiêu đề + bên kiểm chứng liệt kê khẳng định sai + tiêu đề thay thế + dọn top 25 bằng văn bản nguồn khi tóm tắt bị ẩn. So với mốc v4-sjf-2026-12-01.",
+ "variant": "v4",
+ "sjf_only": true,
+ "patches": {
+  "screen.FLOOR_USEFULNESS": 1.2
+ },
+ "same_event_question": "v3",
+ "baseline": "v4-sjf-2026-12-01",
+ "caches": "data/bench/v4-sjf-2026-12-01/caches"
+}

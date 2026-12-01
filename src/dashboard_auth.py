@@ -45,7 +45,7 @@ GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 
 # Pages and API paths each role may not use. The page list drives the menu; the API list is what the server enforces.
 STAFF_BLOCKED_PAGES = {"accounts", "block", "runs"}
-STAFF_BLOCKED_API = {"/api/recipients", "/api/blocklist", "/api/blocklist/import", "/api/jobs",
+STAFF_BLOCKED_API = {"/api/recipients", "/api/recipients/import", "/api/blocklist", "/api/blocklist/import", "/api/jobs",
                      "/api/schedules/change", "/api/send-preview"}
 
 _lock = threading.Lock()

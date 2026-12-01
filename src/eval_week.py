@@ -277,7 +277,7 @@ def independent_rows(monday, folder, snapshot_dir, decisions, manifest, labelled
     near = []
     for similarity, a, b in W.merge_candidates(story_list, social=True):
         try:
-            p = screen.ask(jev, "same_event", {"item_a": a[1], "item_b": b[1]}, screen.SAME_EVENT, cache)["same_event"]
+            p = screen.ask(jev, "same_event", {"item_a": a[1], "item_b": b[1]}, W.MERGE_QUESTION, cache)["same_event"]
         except Exception:  # noqa: BLE001 - not in the cache: not a near miss we can show
             continue
         if 0.5 <= p < W.MERGE_AT:

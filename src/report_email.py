@@ -4,6 +4,7 @@ import json
 import re
 import threading
 from email import encoders, policy
+from email.header import Header
 from email.parser import BytesParser
 from html import escape
 
@@ -29,8 +30,29 @@ def _overrides(folder):
         return {}
 
 
+class _ReportEmailPolicy(policy.EmailPolicy):
+    def fold_binary(self, name, value):
+        if name.lower() == "subject":
+            subject = str(self.header_fetch_parse(name, value))
+            if not subject.isascii():
+                # Python 3.12.3 can drop spaces between adjacent encoded words in Subject.
+                header = Header(subject, "utf-8", header_name=name, maxlinelen=76)
+                folded = header.encode(linesep=self.linesep)
+                return f"{name}: {folded}{self.linesep}".encode("ascii")
+        return super().fold_binary(name, value)
+
+
+REPORT_EMAIL_POLICY = _ReportEmailPolicy()
+
+
+def subject_text(message):
+    subject = str(message["Subject"] or "")
+    return re.sub(r"^(\[MediReport\] Báo cáo (?:kỳ|tuần): Xu hướng )thịtrường(?= ở cữ và chăm sóc sau sinh \| Kỳ )",
+                  r"\1thị trường", subject, count=1)
+
+
 def _parse(raw):
-    return BytesParser(policy=policy.default).parsebytes(raw)
+    return BytesParser(policy=REPORT_EMAIL_POLICY).parsebytes(raw)
 
 
 def _normalized_body(body):
@@ -40,7 +62,7 @@ def _normalized_body(body):
 def _fields(raw):
     message = _parse(raw)
     plain = message.get_body(("plain",))
-    return dict(subject=str(message["Subject"] or ""), body=_normalized_body(plain.get_content()) if plain else "")
+    return dict(subject=subject_text(message), body=_normalized_body(plain.get_content()) if plain else "")
 
 
 def _preview(fields):

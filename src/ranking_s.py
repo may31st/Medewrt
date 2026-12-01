@@ -131,12 +131,19 @@ def order(stories, key, freshness=None):
     return sorted(stories, key=tie)
 
 
-def gate(ranking, by_id, top=EMAIL_TOP):
-    """SG: stories with a negative rule score move just below the email top; the rest keep their order."""
+def gate(ranking, by_id, top=EMAIL_TOP, stale_before=None, repeated=frozenset()):
+    """SG: stories with a negative rule score move just below the email top; the rest keep their order.
+    01/12/2026: so do stories published more than a week before the report window (`stale_before`, a timestamp; week
+    23/11 sent two in its top 5, from 02/11 and 10/11) and stories whose event a previous email already featured
+    (`repeated`: Nonsan's public postpartum centre was #7 on 16/11 and #2 on 23/11). They stay in the file."""
+    def held(i):
+        story = by_id[i]
+        return (rule_score(story) < 0 or i in repeated
+                or (stale_before is not None and publication_time(story.get("lead") or {}) < stale_before))
     head, out = [], []
     for i in ranking:
         if len(head) >= top:
             break
-        (out if rule_score(by_id[i]) < 0 else head).append(i)
+        (out if held(i) else head).append(i)
     taken = set(head) | set(out)
     return head + out + [i for i in ranking if i not in taken]

@@ -11,7 +11,7 @@ breastfeeding once near the end does not count as on-topic. Placeholder titles o
 """
 import re
 
-VERSION = "lexicon_v4"
+VERSION = "lexicon_v5"
 LEAD = 400     # title + lead: where a postpartum term makes the item "high"
 WINDOW = 3000  # a postpartum term only further down makes it "medium"
 
@@ -34,6 +34,10 @@ _STRONG = [
     r"\befter fødsel", r"\better fødsel", r"\bbarselsophold", r"\bbarseltid", r"\bbarselomsorg",
     r"\bpo gimdymo", r"\bpogimdymin", r"pēc dzemdībām", r"pēcdzemdību", r"\bpost parto",
     r"послеродов", r"после родов", "לאחר לידה", "אחרי לידה", "יולדות", "النفاس", "بعد الولادة", r"\blohusa", r"\bdoğum sonrası",
+    # v5 (01/12/2026, weeks 16-29/11): confinement nannies (月嫂), simplified 产褥 (only Japanese 産褥 was listed),
+    # lactation services (催乳/通乳), Korean 조리원 without 산후, Dutch maternity carers. On those two weeks 39 records
+    # with these terms were not "high"; Jev put scope >= 0.5 on 22 of the 27 it scored.
+    "月嫂", "产褥", "催乳", "通乳", "조리원", r"\bkraam(verzorg|hulp)",
 ]
 _ADJACENT = [
     r"\bbreast-?feed", r"\blactat", r"\bbreast ?pump", r"\bbreast ?milk", r"\bnew-?born", r"\bneonat", r"\bmaternal\b",

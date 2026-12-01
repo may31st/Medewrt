@@ -14,7 +14,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 API = "https://api.apify.com/v2"
 FACEBOOK_SEARCH = "apify~facebook-search-scraper"
@@ -27,17 +27,62 @@ def headers(token):
 
 
 def monthly_usage(token, fetch):
+    """(used USD, plan USD, end of the usage cycle or None)."""
     data = json.loads(fetch(API + "/users/me/limits", headers=headers(token), timeout=30))["data"]
-    return float(data["current"]["monthlyUsageUsd"]), float(data["limits"]["maxMonthlyUsageUsd"])
+    end = (data.get("monthlyUsageCycle") or {}).get("endAt")
+    end = datetime.fromisoformat(end.replace("Z", "+00:00")) if end else None
+    return float(data["current"]["monthlyUsageUsd"]), float(data["limits"]["maxMonthlyUsageUsd"]), end
 
 
-def check_budget(token, fetch, env=None):
+class ApifyBudget(ValueError):
+    """The account's monthly ceiling (or the share kept for Monday runs) stops this route. The collector logs it as
+    "skipped", not as an error, so route health does not rest a working route because money ran out."""
+
+
+# Typical cost of one run per mode, measured on 25/11 and 30/11/2026 (Apify usageTotalUsd). A route's own "est_usd"
+# wins. Used only to keep money for the remaining Monday runs of the cycle when a mid-week run asks (01/12/2026).
+EST_USD = {"apify_naver": 0.08, "apify_instagram": 0.13, "apify_facebook": 0.16, "apify_tiktok": 0.11,
+           "apify_threads": 0.10, "apify_xhs": 0.0001, "apify_naver_place": 0.01}
+RESERVE_MARGIN = 1.2  # estimates are from two runs; leave a fifth more for Mondays
+VN = timezone(timedelta(hours=7))
+
+
+def mondays_left(now, cycle_end):
+    """Monday runs (Vietnam dates) after today and up to the end of the usage cycle."""
+    if cycle_end is None:
+        return 1
+    day, last = now.astimezone(VN).date() + timedelta(days=1), cycle_end.astimezone(VN).date()
+    return sum(1 for i in range((last - day).days + 1) if (day + timedelta(days=i)).weekday() == 0)
+
+
+def check_budget(token, fetch, env=None, source=None, now=None):
+    """Raise ApifyBudget at or above the ceiling. A mid-week route (source["monday_reserve_usd"] set by the collector)
+    runs only if its own cap still leaves the estimated cost of every remaining Monday run of this account."""
     env = os.environ if env is None else env
-    used, plan = monthly_usage(token, fetch)
+    used, plan, cycle_end = monthly_usage(token, fetch)
     ceiling = min(float(env.get("BC53_APIFY_MONTHLY_CEILING") or DEFAULT_CEILING), plan)
     if used >= ceiling:
-        raise ValueError(f"Apify budget reached: {used:.2f} of {ceiling:.2f} USD this month")
+        raise ApifyBudget(f"Apify budget reached: {used:.2f} of {ceiling:.2f} USD this month")
+    weekly = float((source or {}).get("monday_reserve_usd") or 0)
+    if weekly:
+        mondays = mondays_left(now or datetime.now(timezone.utc), cycle_end)
+        reserve = weekly * RESERVE_MARGIN * mondays
+        own = float(source.get("max_charge_usd") or EST_USD.get(source.get("mode"), 0.2))
+        if used + reserve + own > ceiling:
+            raise ApifyBudget(f"Apify mid-week run skipped: {used:.2f} used + {reserve:.2f} kept for {mondays} Monday "
+                              f"run(s) + {own:.2f} cap > {ceiling:.2f} USD")
     return used, ceiling
+
+
+def monday_reserves(registry):
+    """{token_env: estimated USD of one Monday run of all enabled Apify routes on that account}."""
+    out = {}
+    for source in registry.values():
+        mode = str(source.get("mode") or "")
+        if mode.startswith("apify_") and source.get("access") != "restricted":
+            account = source.get("token_env", "BC53_APIFY_TOKEN")
+            out[account] = out.get(account, 0.0) + float(source.get("est_usd") or EST_USD.get(mode, 0.2))
+    return out
 
 
 FINISHED_WITH_DATA = {"SUCCEEDED", "TIMED-OUT", "ABORTED"}
@@ -83,10 +128,26 @@ def _int(value):
         return None
 
 
+FACEBOOK_ID_PAGES = {"/permalink.php", "/story.php"}
+
+
+def facebook_url(raw):
+    """Canonical post URL. permalink.php / story.php carry the post in story_fbid and id: dropping the query
+    (01/12/2026) had merged 8 different posts into one record, each new one overwriting the last."""
+    url = _clean_url(raw)
+    parts = urlsplit(raw or "")
+    if url and parts.path in FACEBOOK_ID_PAGES:
+        keep = [(k, v) for k, v in parse_qsl(parts.query) if k in {"story_fbid", "id"}]
+        if not any(k == "story_fbid" for k, _ in keep):
+            return None
+        url = urlunsplit(urlsplit(url)._replace(query=urlencode(sorted(keep))))
+    return url
+
+
 def facebook_rows(items, cutoff, timestamp):
     rows = {}
     for item in items:
-        url = _clean_url(item.get("url"))
+        url = facebook_url(item.get("url"))
         if not url or not re.match(r"https://(www\.|m\.)?facebook\.com/", url):
             continue
         published = timestamp(item.get("time"), cutoff) or timestamp(_iso(item.get("timestamp")), cutoff)
@@ -119,7 +180,7 @@ def xhs_rows(items, cutoff, timestamp):
 
 
 def apify_facebook(source, terms, token, cutoff, limit, fetch, timestamp, env=None):
-    check_budget(token, fetch, env)
+    check_budget(token, fetch, env, source)
     terms = list(dict.fromkeys(terms))  # the actor rejects duplicates ("postpartum care" is both en and tl)
     # resultsLimit is for the whole run, not per term (19/11/2026: 27 terms with 1 gave 1 post)
     payload = {"categories": terms, "searchType": "posts", "resultsLimit": int(source.get("per_term", 1)) * len(terms)}
@@ -128,7 +189,7 @@ def apify_facebook(source, terms, token, cutoff, limit, fetch, timestamp, env=No
 
 
 def apify_xhs(source, terms, token, cutoff, limit, fetch, timestamp, env=None):
-    check_budget(token, fetch, env)
+    check_budget(token, fetch, env, source)
     terms = list(dict.fromkeys(terms))
     rows, per_term = [], int(source.get("per_term", 10))
     cap = float(source.get("max_charge_usd", 0.12)) / max(1, len(terms))
@@ -184,7 +245,7 @@ def threads_rows(items, cutoff, timestamp):
 
 
 def apify_instagram(source, hashtags, token, cutoff, limit, fetch, timestamp, env=None):
-    check_budget(token, fetch, env)
+    check_budget(token, fetch, env, source)
     hashtags = list(dict.fromkeys(tag.lstrip("#").replace(" ", "") for tag in hashtags))
     payload = {"hashtags": hashtags, "keywordSearch": False, "resultsType": "posts",
                "resultsLimit": int(source.get("per_term", 2))}
@@ -193,7 +254,7 @@ def apify_instagram(source, hashtags, token, cutoff, limit, fetch, timestamp, en
 
 
 def apify_threads(source, terms, token, cutoff, limit, fetch, timestamp, env=None):
-    check_budget(token, fetch, env)
+    check_budget(token, fetch, env, source)
     payload = {"mode": "search", "searchQueries": list(dict.fromkeys(terms)), "searchSort": "recent",
                "maxPosts": int(source.get("per_term", 2)), "postedAfter": cutoff.date().isoformat(),
                "includeProfile": False}
@@ -205,6 +266,8 @@ def apify_threads(source, terms, token, cutoff, limit, fetch, timestamp, env=Non
 NAVER_BLOG_CAFE = "huggable_quote~naver-blog-cafe-scraper"
 NAVER_PLACE_REVIEWS = "huggable_quote~naver-place-reviews-scraper"
 KST = timezone(timedelta(hours=9))
+NAVER_FIELDS = ("url,title,content,description,date,likeCount,commentCount,sponsored,affiliate,disclosureText,"
+                "selfPaidClaim,type")
 
 
 def naver_date(value):
@@ -257,17 +320,19 @@ def naver_place_rows(items, cutoff, timestamp):
 
 
 def apify_naver(source, terms, token, cutoff, limit, fetch, timestamp, env=None):
-    check_budget(token, fetch, env)
+    check_budget(token, fetch, env, source)
     payload = {"searchKeywords": list(dict.fromkeys(terms)), "searchType": source.get("section", "both"),
                "maxResults": int(source.get("per_term", 8)), "sortBy": "date", "dateFrom": cutoff.date().isoformat(),
                **({"dateTo": source["date_to"]} if source.get("date_to") else {}),  # one-off backfills of a past week
                "scrapeContent": True, "scrapeComments": False, "skipMembersOnlyPosts": True}
-    items = run_actor(NAVER_BLOG_CAFE, payload, token, fetch, float(source.get("max_charge_usd", 0.15)))
+    # 30/11/2026: the full dataset (page HTML and media lists) passed the collector's 4 MB response limit; only the
+    # fields naver_rows reads are downloaded.
+    items = run_actor(NAVER_BLOG_CAFE, payload, token, fetch, float(source.get("max_charge_usd", 0.15)), fields=NAVER_FIELDS)
     return naver_rows(items, cutoff, timestamp)[:limit]
 
 
 def apify_naver_place(source, terms, token, cutoff, limit, fetch, timestamp, env=None):
-    check_budget(token, fetch, env)
+    check_budget(token, fetch, env, source)
     lookback = max(1, (datetime.now(timezone.utc) - cutoff).days)
     payload = {"searchKeywords": list(dict.fromkeys(terms)), "maxPlacesPerKeyword": int(source.get("places_per_term", 5)),
                "maxReviews": int(source.get("per_place", 5)), "maxReviewPages": 1, "reviewSort": "NEWEST",
