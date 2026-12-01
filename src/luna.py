@@ -34,6 +34,7 @@ class Luna:
         self.max_calls = max_calls
         self.temperature = temperature  # None keeps the API default (drafting); the screening judge uses 0
         self.calls = []
+        self.refused = []  # stages turned away at max_calls: never sent, so they are not rows in `calls`
         self.run_id = None
         self.profile = "baseline"
         self.item_id = None
@@ -54,6 +55,7 @@ class Luna:
         body = json.dumps(request_body, ensure_ascii=False).encode()
         for attempt in (1, 2):
             if len(self.calls) >= self.max_calls:
+                self.refused.append(stage)
                 raise ModelError("Đã chạm giới hạn số lần gọi model")
             started, wall = time.monotonic(), time.time_ns()
             decision = None

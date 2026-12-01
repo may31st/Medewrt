@@ -83,9 +83,10 @@ def youtube_ytdlp(source, cutoff, limit):
     options = dict(quiet=True, no_warnings=True, skip_download=True, getcomments=True, logger=_Quiet(),
                    extractor_args={"youtube": {"max_comments": ["20", "20", "0", "0"], "comment_sort": ["new"]}})
     rules = url_blocklist.load()
+    known = source.get("known_urls") or set()  # already stored: not opened again (collect.run_source)
     for video_id in list(dict.fromkeys(ids))[:limit]:
         url = f"https://www.youtube.com/watch?v={video_id}"
-        if url_blocklist.blocked(url, rules):
+        if url in known or url_blocklist.blocked(url, rules):
             continue
         options["getcomments"] = with_comments > 0
         with yt_dlp.YoutubeDL(options) as client:

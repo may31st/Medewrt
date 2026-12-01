@@ -96,7 +96,9 @@ class RouteHealthTest(unittest.TestCase):
     def test_rest_until_weekly_probe(self):
         now = datetime(2026, 11, 20, tzinfo=timezone.utc)
         self.assertTrue(should_rest(dict(state="dormant", last_attempt_at="2026-11-18T00:00:00+00:00"), now))
-        self.assertFalse(should_rest(dict(state="dormant", last_attempt_at="2026-11-12T00:00:00+00:00"), now))
+        # one weekly run later the route still rests; it is probed on the run after (14 days)
+        self.assertTrue(should_rest(dict(state="dormant", last_attempt_at="2026-11-13T00:00:00+00:00"), now))
+        self.assertFalse(should_rest(dict(state="dormant", last_attempt_at="2026-11-05T00:00:00+00:00"), now))
         self.assertFalse(should_rest(dict(state="quiet", last_attempt_at="2026-11-19T00:00:00+00:00"), now))
 
     def test_catch_up_window(self):

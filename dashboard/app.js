@@ -62,6 +62,7 @@
   const num = (v) => (v == null ? "—" : nf.format(v));
   const vnDate = (iso) => { if (!iso) return "—"; const d = String(iso).slice(0, 10).split("-"); return `${d[2]}/${d[1]}/${d[0]}`; };
   const shortWeek = (iso) => { const d = String(iso).split("-"); return `${d[2]}/${d[1]}`; };
+  const shortDay = (iso) => { const d = String(iso).slice(0, 10).split("-"); return `${d[2]}/${d[1]}/${d[0]}`; };
   const vnTime = (iso) => { if (!iso) return "—"; const t = new Date(iso); return isNaN(t) ? iso : t.toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", year: "numeric" }); };
   const host = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url || ""; } };
   function relTime(iso) {
@@ -573,8 +574,8 @@
       if (params[key]) query.set(key, params[key]);
     }
     if (params.follow) query.set("filters", params.follow);
-    const tabs = ["list", "funnel", "compare", "email"];
-    const tab = mondays.length === 1 && tabs.includes(params.tab) ? params.tab : "list";
+    const tabs = [["list", "Danh sách tin"], ["funnel", "Phễu sàng lọc"], ["email", "Email"]];
+    const tab = mondays.length === 1 && tabs.some(([key]) => key === params.tab) ? params.tab : "list";
     const request = new URLSearchParams(query);
     request.set("weeks", mondays.join(","));
     if (tab !== "list") request.set("tab", tab);
@@ -593,18 +594,16 @@
     const label = single ? `Tuần ${vnDate(single.meta.monday)} – ${vnDate(single.meta.sunday)}` : `${result.weeks.length} tuần · ${period === "all" ? "toàn bộ" : "tháng " + period.slice(6)}`;
     const kinds = [...new Set(result.weeks.map((week) => week.kind))];
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, pageHeading("report"), h("p", { class: "lede" }, h("strong", { text: label }), kindChip(kinds)),
-        single?.meta.ranking_reviewed ? h("p", { class: "muted", text: "Xếp hạng SJF sau rà soát" }) : null),
+      h("div", null, pageHeading("report"), h("p", { class: "lede" }, h("strong", { text: label }), kindChip(kinds))),
       h("div", { class: "head-tools" }, periodControl(period, info, (p) => go("report", { period: p === "latest" ? null : p })), watch,
         single ? h("a", { class: "button", href: `/download?week=${single.meta.monday}&file=BC53.xlsx` }, icon("download"), "Excel") : null,
         single && single.meta.has_eml ? h("a", { class: "button", href: `/download?week=${single.meta.monday}&file=BC53.eml` }, icon("download"), "Email") : null)),
       single ? h("dl", { class: "facts report-facts" }, [
         ["Tin trong báo cáo", num(single.meta.in_file)], ["Tin đã sàng lọc", num(single.meta.stories)], ["Bài thu được", num(single.meta.collected)],
       ].map(([k, v]) => h("div", null, h("dt", { text: k }), h("dd", { text: v })))) : null,
-      single ? h("div", { class: "tabs", role: "tablist" }, [["list", "Danh sách tin"], ["funnel", "Phễu sàng lọc"], ["compare", "So sánh xếp hạng"], ["email", "Email"]].map(([k, l]) =>
+      single ? h("div", { class: "tabs", role: "tablist" }, tabs.map(([k, l]) =>
         h("button", { role: "tab", type: "button", "aria-selected": String(tab === k), onclick: () => setParams({ tab: k === "list" ? null : k }) }, l))) : null);
     if (tab === "funnel") { const f = funnel(single); evidence(f[0]); return [head, f]; }
-    if (tab === "compare") return [head, compare(single)];
     if (tab === "email") return [head, await emailView(single)];
     return [head, evidence(storyList(result, params, setParams, !single))];
   }
@@ -677,33 +676,6 @@
         source: "Nguồn: manifest.json → overview.groups", summary: "Bài theo nhóm nguồn",
       })),
     ];
-  }
-
-  function compare(b) {
-    const keys = Object.keys(b.compare);
-    const names = { SJF: "S · chính thức", A: "A · chạy song song", J3BF: "J3b · chạy song song", R2F: keys.includes("SJF") ? "R2F · đối chiếu" : "R2F · chính thức",
-      RDF: "RDF · công thức D (đã bỏ)", RAF: "RAF · công thức A (đã bỏ)", R2: "R2 · điểm gốc" };
-    const shown = keys.includes("SJF") ? ["SJF", "A", "J3BF", "R2F"].filter((k) => keys.includes(k))
-      : keys.includes("R2F") ? ["R2F", "RDF", "RAF"].filter((k) => keys.includes(k)) : ["R2"];
-    return sheet(h("div", { class: "section-head" }, h("h2", { text: keys.length === 1 && keys[0] === "SJF" ? "Xếp hạng SJF (top 10)" : "So sánh xếp hạng (top 10)" }),
-      h("p", { text: keys.includes("A") ? "SJF dùng để gửi báo cáo. A đề xuất " + b.compare.A.filter((s) => s.email).length + " tin email."
-        : keys.length === 1 && keys[0] === "SJF" ? "Kỳ này dùng SJF."
-        : keys.includes("SJF") ? "Kỳ này dùng SJF. Các kết quả J3BF và R2F đã lưu để đối chiếu."
-        : keys.includes("R2F") ? "Tuần dựng trước 25/11/2026: R2F gửi đi; D và A chỉ ghi lại để so." : "Tuần này dựng trước khi có R2F, D, A (20/11/2026), chỉ có R2." })),
-    h("div", { class: shown.length > 1 ? "grid-3" : "" }, shown.map((k) => h("div", null, h("h3", { text: names[k] || k, style: { marginBottom: "8px" } }),
-      h("ol", { class: "stories" }, b.compare[k].map((s, i) => {
-        const inReport = b.story_ids.includes(s.id);
-        const timing = { current: "Trong kỳ", planned: "Có mốc dự kiến", late: "Tin đến muộn" };
-        const details = k === "A" ? [s.grade != null ? "Mức " + s.grade : null, timing[s.period],
-          s.email ? "Đề xuất email" : null] : [];
-        const row = [h("span", { class: "story-rank", text: String(i + 1) }),
-          h("span", null, h("span", { class: "story-title", text: s.title }),
-            h("span", { class: "story-meta", text: [countryLabel(s.country), ...details].filter(Boolean).join(" · ") })), h("span")];
-        return h("li", null, inReport ? h("button", { type: "button", class: "story", onclick: () => openStory(b.meta.monday, s.id) }, row)
-          : /^https?:\/\//i.test(s.url || "") ? h("a", { class: "story", href: s.url, target: "_blank", rel: "noopener" }, row)
-          : h("div", { class: "story" }, row));
-      }))))),
-    h("p", { class: "hint source", style: { marginTop: "12px" }, text: "Nguồn: manifest.json → rankings" }));
   }
 
   async function emailView(b) {
@@ -1093,9 +1065,49 @@
         h("tbody", null, st.by_country.slice(0, 10).map((c) => h("tr", null, h("td", { text: countryLabel(c.name) }), h("td", { class: "num tabular", text: num(c.value) }))))));
       if (st.vietnam) parts.push(h("p", { class: "kite-notice", text: st.vietnam.note }));
     }
+    if (o.compare) {  // 02/12/2026: so sánh hai kỳ — số liệu và danh sách tính bằng mã, không nhận định
+      const c = o.compare;
+      const pct = (v) => `${String(v).replace(".", ",")}%`;
+      const table = (title, rows, label) => rows.length ? h("table", { class: "data kite-table kite-compare" },
+        h("thead", null, h("tr", null, h("th", { text: title }), h("th", { class: "num", text: c.a.label }), h("th", { class: "num", text: c.b.label }))),
+        h("tbody", null, rows.map((r) => h("tr", null, h("td", { text: label ? label(r.name) : r.name }),
+          h("td", { class: "num tabular", text: `${num(r.a)} · ${pct(r.share_a)}` }),
+          h("td", { class: "num tabular", text: `${num(r.b)} · ${pct(r.share_b)}` }))))) : null;
+      parts.push(h("p", { class: "kite-summary", text: c.summary }));
+      [table("Quốc gia", c.by_country, countryLabel), table("Chiều thông tin", c.by_dimension), table("Phạm vi", c.by_scope)]
+        .filter(Boolean).forEach((t) => parts.push(t));
+      parts.push(h("p", { class: "kite-notice", text: c.note }));
+      const list = (title, items) => items.length ? h("div", { class: "kite-compare-list" }, h("h3", { text: title }),
+        h("ul", { class: "profile-points" }, items)) : null;
+      const line = (n) => { const r = refs.get(n); return h("li", null, r ? r.title : "", " ", cite(n)); };
+      [list(`Sự kiện mới ở ${c.b.label}`, c.new.map(line)),
+       list(`Tiếp diễn từ ${c.a.label}`, c.continuing.map((p) => h("li", null, refs.get(p.b) ? refs.get(p.b).title : "", " ", cite(p.b), " ← ", cite(p.a)))),
+       list(`Tin đầu ${c.a.label} không thấy ở kỳ mới`, c.earlier_top.map(line))]
+        .filter(Boolean).forEach((x) => parts.push(x));
+      parts.push(h("p", { class: "hint", text: `Xét ${c.new.length + c.continuing.length} tin đầu kỳ mới; “cùng sự kiện” do ${c.same_event_by} quyết. “Tin đầu kỳ cũ không thấy ở kỳ mới” chỉ xét trong các tin vừa nêu.` }));
+    }
+    if (o.prices && o.prices.length) {  // 02/12/2026: bảng giá — câu nguyên văn trong tóm tắt/thông số đã kiểm chứng
+      parts.push(h("div", { class: "kite-compare-list" }, h("h3", { text: "Bảng giá có nguồn" }),
+        h("table", { class: "data kite-table kite-prices" },
+          h("thead", null, h("tr", null, h("th", { text: "Số tiền" }), h("th", { text: "Thời lượng" }), h("th", { text: "Loại" }),
+            h("th", { text: "Câu trong tin" }), h("th", { text: "Nước" }), h("th", { text: "Tuần" }), h("th", { text: "Nguồn" }))),
+          h("tbody", null, o.prices.map((p) => h("tr", null, h("td", { class: "tabular", text: p.amounts.join(" · ") }),
+            h("td", { text: p.duration || "—" }), h("td", { text: p.kind }), h("td", { text: p.text }),
+            h("td", { text: countryLabel(p.country) }), h("td", { class: "tabular", text: shortWeek(p.week) }), h("td", null, cite(p.n))))))),
+        h("p", { class: "hint", text: "Số tiền giữ đúng đơn vị trong tin, không quy đổi. Bấm số nguồn để xem bài gốc." }));
+    }
+    if (o.timeline && o.timeline.rows.length) {  // 02/12/2026: dòng thời gian — tin xếp theo ngày, không mô hình viết thêm
+      const t = o.timeline;
+      parts.push(h("div", { class: "kite-compare-list" }, h("h3", { text: `Dòng thời gian (${t.rows.length} tin, ${t.span})` }),
+        h("ol", { class: "kite-timeline" }, t.rows.map((r) => h("li", null,
+          h("span", { class: "tabular kite-day", text: shortDay(r.day) }), " ",
+          h("strong", { text: r.title }), " ", cite(r.n),
+          r.continues ? h("span", { class: "chip", style: { marginLeft: "6px" } }, `tiếp diễn từ [${r.continues}]`) : null,
+          r.text ? h("div", { class: "hint", text: `${r.text} · ${countryLabel(r.country)}` }) : null)))));
+    }
     if (o.export) parts.push(h("p", null, h("a", { class: "button primary", href: `/chat-download?file=${encodeURIComponent(o.export.file)}` },
       icon("download"), `Tải file Excel (${num(o.export.rows)} tin)`)));
-    if (o.refs && o.refs.length) parts.push(h("details", { class: "kite-refs", open: !o.stats },
+    if (o.refs && o.refs.length) parts.push(h("details", { class: "kite-refs", open: !o.stats && !o.compare },
       h("summary", { text: o.stats ? `Xem ${o.refs.length} tin mới nhất` : `Nguồn (${o.refs.length})` }),
       h("ol", { class: "profile-refs" }, o.refs.map((r) => h("li", null,
         h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, r.id) }, `${r.title} · ${countryLabel(r.country)} · tuần ${shortWeek(r.week)}`),
@@ -1203,7 +1215,7 @@
       h("button", { type: "button", class: "chip", onclick: () => ask(q) }, q)));
     const head = sheet(h("div", { class: "page-head" },
       h("div", null, pageHeading("kite"),
-        h("p", { class: "lede", text: "Tra cứu các tin đã vào báo cáo MediReport: hỏi về một tin, tìm tin theo vấn đề, đếm, so sánh theo nước, xuất file Excel." })),
+        h("p", { class: "lede", text: "Tra cứu các tin đã vào báo cáo MediReport: hỏi về một tin, tìm tin theo vấn đề, đếm, so sánh theo nước, so sánh hai kỳ, xuất file Excel." })),
       h("div", { class: "head-tools" }, variantSel)),
       item ? h("div", { class: "kite-context" }, h("span", { class: "chip accent" }, "Đang hỏi về tin"),
         h("button", { type: "button", class: "linkish", onclick: () => openStory(params.week, item.id) }, item.title),

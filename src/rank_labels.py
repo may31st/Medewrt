@@ -71,7 +71,7 @@ def draw(folders, seed):
     for folder in folders:
         book = load_workbook(folder / "BC53.xlsx", read_only=True)
         try:
-            values = list(book["Danh sách tin"].values)
+            values = list(book["Danh sách tin"].values) if "Danh sách tin" in book.sheetnames else [("Mã tin",)]
         finally:
             book.close()
         header = {name: i for i, name in enumerate(values[0])}

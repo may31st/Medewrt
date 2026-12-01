@@ -45,7 +45,7 @@ MISSING = dd.MISSING
 EMBED_MODEL, EMBED_DIM = "text-embedding-3-small", 512
 EXCERPT_CHARS = 3500         # giống baseline.evidence_for: đúng phần mô hình đã được phép đọc lúc dựng báo cáo
 MEMBER_EXCERPTS = 3          # số bài cùng sự kiện đưa thêm vào khi hỏi về một tin
-SEARCH_K, BRIEF_K = 10, 25   # số tin đưa cho Luna
+SEARCH_K, BRIEF_K, TIMELINE_K = 10, 25, 25   # số tin đưa cho Luna; dòng thời gian (không gọi Luna)
 EXPORT_CAP = 500
 EXPORT_LAYOUT = 7
 MAX_MESSAGE = 600
@@ -55,7 +55,7 @@ VARIANTS = {
     "jev": dict(name="Có Jev", rerank="jev", verify="jev"),
 }
 DEFAULT_VARIANT = "jev"  # 26/11 vòng 2: bản jev đạt đủ luật quyết định trên test3 (docs/benchmarks/2026-11-26-kite-jev.md)
-CODE_VERSION = "chat-12"  # đổi khi đổi prompt hay luật lọc: câu trả lời đã lưu đệm của bản cũ không dùng lại
+CODE_VERSION = "chat-16"  # 02/12/2026: so sánh hai kỳ, kỳ trước, lời chào, kiểm chứng không chờ Luna  # đổi khi đổi prompt hay luật lọc: câu trả lời đã lưu đệm của bản cũ không dùng lại
 SCOPE_VI = {"confinement": "Ở cữ", "postpartum_care": "Chăm sóc sau sinh"}
 REFUSALS = {
     "medical_advice": "Trợ lý chỉ tra cứu tin thị trường, không tư vấn y khoa. Với câu hỏi sức khỏe, hãy hỏi bác sĩ.",
@@ -98,6 +98,7 @@ def quote_in(quote, source_text):
 def _connect(path=None):
     db = sqlite3.connect(path or INDEX, timeout=30)
     db.row_factory = sqlite3.Row
+    db.execute("pragma journal_mode=wal")  # 02/12/2026: đọc chỉ mục cũ trong lúc luồng nền đang ghi bản mới
     return db
 
 
@@ -225,15 +226,30 @@ def embed_texts(texts):
     raise ChatError(f"Không nhúng được câu hỏi: {type(last).__name__}")
 
 
-def ensure_index(path=None):
+_background = {"thread": None}
+
+
+def ensure_index(path=None, wait=True):
+    """Dựng lại chỉ mục khi dữ liệu báo cáo đổi. 02/12/2026: lượt hỏi của người dùng (wait=False) không chờ việc này
+    nữa (nhật ký 30/11: một câu mất 43 giây vì nhúng vector tin mới ngay trong lượt hỏi); chỉ mục cũ vẫn trả lời cho
+    tới khi bản mới xong. Chưa có chỉ mục nào thì vẫn phải dựng ngay."""
     db = _connect(path)
     try:
         db.executescript(SCHEMA)
         row = db.execute("select v from meta where k='stamp'").fetchone()
     finally:
         db.close()
-    if not row or row["v"] != index_stamp():
+    if row and row["v"] == index_stamp():
+        return
+    if wait or not row:
         build_index(path=path, log=lambda *_: None)
+        return
+    thread = _background["thread"]
+    if thread is None or not thread.is_alive():
+        thread = threading.Thread(target=build_index, kwargs=dict(path=path, log=lambda *_: None), daemon=True,
+                                  name="kite-index")
+        _background["thread"] = thread
+        thread.start()
 
 
 def _vectors(db):
@@ -264,7 +280,8 @@ def corpus(db):
 
 # ---------------------------------------------------------------- filters (code does dates and counting)
 
-PERIODS = ("all", "latest_week", "last_n_weeks", "this_month", "last_month", "this_quarter", "last_quarter", "custom")
+PERIODS = ("all", "latest_week", "previous_week", "last_n_weeks", "this_month", "last_month", "this_quarter", "last_quarter",
+           "custom")
 
 
 def resolve_period(route, weeks, today=None):
@@ -276,6 +293,9 @@ def resolve_period(route, weeks, today=None):
     p = route.get("period") or "all"
     if p == "latest_week":
         return weeks[-1], weeks[-1], f"tuần {_vnd(weeks[-1])}"
+    if p == "previous_week":  # 02/12/2026: "kỳ trước" = kỳ báo cáo liền trước kỳ mới nhất
+        w = weeks[-2] if len(weeks) > 1 else weeks[-1]
+        return w, w, f"tuần {_vnd(w)} (kỳ trước)"
     if p == "last_n_weeks":
         n = max(1, min(52, int(route.get("n_weeks") or 4)))
         chosen = weeks[-n:]
@@ -323,6 +343,15 @@ DIMENSION_WORDS = {"Dịch vụ mới": ("dich vu moi",), "Nhu cầu khách hàn
                    "Thị trường & chuyên môn": ("thi truong & chuyen mon", "thi truong va chuyen mon", "chuyen mon")}
 
 
+# 02/12/2026: từ chỉ kỳ, đọc trên câu đã bỏ dấu (fold). "tuần trước" là kỳ báo cáo mới nhất (báo cáo nói về tuần trước).
+PREVIOUS_WORDS = re.compile(r"\b(ky|ki) truoc\b")
+LATEST_WORDS = re.compile(r"\b(ky|ki|tuan) (nay|gan nhat|moi nhat)\b|\btuan truoc\b")
+PERIOD_COMPARE = re.compile(
+    r"\bso (voi|sanh)\b.*\b(ky|ki|tuan) (nay|truoc)\b|\b(ky|ki|tuan) (nay|truoc)\b.*\bso (voi|sanh)\b"
+    r"|\b(hai|2) (ky|ki)\b|\btuan \d{1,2}/\d{1,2}\b.*\b(va|so voi|voi)\b.*\btuan \d{1,2}/\d{1,2}\b"
+    r"|\b\d+ tuan (gan nhat|nay)\b.*\btruoc do\b|\b(tang|giam) (hay|hoac) (giam|tang)\b.*\b(ky|ki|tuan)\b")
+
+
 def tighten(r, message, codes):
     """Router hay lọc rộng tay quá: thêm chiều, chủ đề, hay liệt kê gần hết các nước dù người dùng không nói.
     Mã chỉ giữ chiều thông tin khi câu hỏi nhắc tên chiều; chủ đề (bộ từ khóa THEMES) chỉ dùng để đếm và xuất file,
@@ -334,8 +363,22 @@ def tighten(r, message, codes):
         r["themes"] = []
     if codes and len(set(r["countries"])) >= 0.8 * len(codes):
         r["countries"] = []
+    if set(r.get("scopes") or []) >= set(SCOPE_VI):
+        r["scopes"] = []  # 02/12/2026: cả hai phạm vi = không lọc (bench: router thêm cả hai làm rơi tin không có phạm vi)
     if r["intent"] == "compare_countries" and len(set(r["countries"])) < 2:
         r["countries"] = []  # so sánh giữa các nước cần nhiều nước; "kể cả Việt Nam" không phải lọc chỉ Việt Nam
+    # 02/12/2026: so sánh theo thời gian (kỳ này/kỳ trước, hai tuần có ngày, N tuần so với N tuần trước) là compare_periods
+    if r["intent"] in ("stats", "search", "brief", "compare_countries", "unclear") and PERIOD_COMPARE.search(text):
+        r["intent"], r["refusal"] = "compare_periods", "none"
+    elif r["intent"] in ("stats", "search", "brief", "unclear") and TIMELINE_Q.search(text):
+        r["intent"], r["refusal"] = "timeline", "none"  # 02/12/2026
+    if r["intent"] == "timeline" and r["period"] == "latest_week" and not LATEST_WORDS.search(text):
+        r["period"] = "all"  # dòng thời gian mặc định trên mọi kỳ
+    if r["intent"] != "compare_periods":
+        if PREVIOUS_WORDS.search(text) and not re.search(r"\b(ky|ki|tuan) nay\b", text):  # "kỳ này ... so với kỳ trước": kỳ này
+            r["period"] = "previous_week"
+        elif LATEST_WORDS.search(text) and r["period"] in ("all", "this_quarter", "last_quarter", "this_month", "last_month"):
+            r["period"] = "latest_week"
     return r
 
 
@@ -536,7 +579,11 @@ Bạn là bộ định tuyến của trợ lý tra cứu tin thị trường ở
 - Khi selected_item là true, câu hỏi về nội dung, khái niệm hay thuật ngữ trong tin đó luôn là item_question, không off_topic.
 - intent: item_question (hỏi chi tiết về MỘT tin: có `selected_item`, hoặc nói "tin số N"), search (tìm tin về một vấn đề),
   brief (tóm lược tình hình một chủ đề/quốc gia qua nhiều tin), stats (đếm số tin), compare_countries (so số tin giữa
-  các nước, kể cả so với Việt Nam), export (tạo/xuất file Excel), out_of_scope, unclear.
+  các nước, kể cả so với Việt Nam), compare_periods (so hai kỳ/hai khoảng thời gian với nhau: "kỳ này so với kỳ trước",
+  "tuần 16/11 và tuần 23/11", "4 tuần gần nhất so với 4 tuần trước đó"; bộ lọc nước, phạm vi, từ khóa áp cho cả hai kỳ),
+  timeline (diễn biến, dòng thời gian của một sự kiện, tổ chức, thương hiệu hay chính sách qua các kỳ),
+  explain_rank (hỏi VÌ SAO một tin được xếp hạng cao, vào top hay email: có `selected_item` hoặc "tin số N"),
+  export (tạo/xuất file Excel), out_of_scope, unclear.
 - refusal: medical_advice (xin tư vấn sức khỏe, thuốc, điều trị cho bản thân/người khác), strategy_advice (xin khuyến nghị
   chiến lược, "nên làm gì", "có nên đầu tư"), off_topic (không liên quan ở cữ/chăm sóc sau sinh/thị trường), personal_data
   (hỏi danh tính, liên lạc, tên tài khoản hay nickname của NGƯỜI ĐĂNG BÀI hoặc người dân được nhắc trong bài đăng mạng
@@ -550,9 +597,10 @@ Bạn là bộ định tuyến của trợ lý tra cứu tin thị trường ở
 - countries: mã ISO 2 chữ lấy từ danh sách `countries`; vùng như "Đông Á" thì liệt kê các nước thuộc vùng có trong danh sách.
 - scopes (confinement, postpartum_care), dimensions (đúng tên trong `dimensions`), themes (mã trong `themes`): chỉ điền khi
   người dùng nói rõ.
-- period: all, latest_week ("tuần này", "tuần mới nhất"), last_n_weeks (kèm n_weeks), this_month, last_month,
-  this_quarter, last_quarter, custom (chỉ khi có ngày cụ thể; điền date_from/date_to dạng YYYY-MM-DD). Không nói thời
-  gian thì all. Không tự tính ngày.
+- period: all, latest_week ("tuần này", "kỳ này", "tuần mới nhất"), previous_week ("kỳ trước"), last_n_weeks (kèm
+  n_weeks), this_month, last_month, this_quarter, last_quarter, custom (chỉ khi có ngày cụ thể; điền date_from/date_to
+  dạng YYYY-MM-DD). Không nói thời gian thì all. Không tự tính ngày. Với compare_periods, period là kỳ MỚI hơn
+  (latest_week hoặc last_n_weeks); kỳ cũ hơn do mã tính.
 - item_rank: số thứ tự N khi người dùng nói "tin số N" (trong tuần đang lọc), không thì 0.
 - clarify: nếu câu quá mơ hồ để lọc, một câu hỏi lại ngắn; không thì "".
 """.strip()
@@ -573,7 +621,8 @@ Nếu câu hiện tại tiếp nối, giữ chủ đề và các bộ lọc mà 
 
 def route_schema(country_codes, theme_keys, followup=False):
     schema = {"type": "object", "additionalProperties": False, "properties": {
-        "intent": dict(STR, enum=["item_question", "search", "brief", "stats", "compare_countries", "export", "out_of_scope", "unclear"]),
+        "intent": dict(STR, enum=["item_question", "search", "brief", "stats", "compare_countries", "compare_periods", "timeline",
+                                  "explain_rank", "export", "out_of_scope", "unclear"]),
         "refusal": dict(STR, enum=["none", *REFUSALS]),
         "query": STR, "keywords": _arr(STR),
         "countries": _arr(STR, country_codes), "scopes": _arr(STR, SCOPE_VI), "dimensions": _arr(STR, dd.DIMENSIONS),
@@ -684,18 +733,17 @@ def verify_claims(variant, luna, claims, stories, jev=None):
                 return jev_ask(jev, "chat_verify_jev", state, screen.VERIFY)
             except Exception:  # noqa: BLE001
                 return None
-        with ThreadPoolExecutor(JEV["workers"] + 1) as pool:
+        pool = ThreadPoolExecutor(JEV["workers"] + 1)
+        try:
             # Vòng 2 (26/11): Luna kiểm mọi ý song song với Jev thay vì chờ Jev xong; ý lưng chừng lấy kết quả Luna đã có.
-            # Quyết định giữ nguyên luật cũ, chỉ bỏ một lượt chờ nối tiếp (~1,5–1,8 giây).
+            # 02/12/2026: chỉ chờ Luna khi còn ý Jev chưa quyết. Luật và kết quả giữ nguyên; trước đây câu trả lời luôn
+            # chờ Luna (2,5–5,7 giây trong nhật ký) dù Jev (~0,7 giây) đã quyết hết mọi ý.
             luna_all = telemetry.submit(pool, verify_claims, "luna", luna, claims, stories) if JEV.get("luna_parallel") else None
             tasks = [telemetry.submit(pool, one, claim) for claim in claims]
             answers = [task.result() for task in tasks]
-            luna_verdicts = None
-            if luna_all is not None:
-                try:
-                    luna_verdicts = luna_all.result()
-                except Exception:  # noqa: BLE001 - Luna lỗi: các ý lưng chừng hỏi lại theo cách cũ bên dưới
-                    luna_verdicts = None
+        finally:
+            pool.shutdown(wait=False)  # lượt Luna chạy nền nếu không cần: kết quả bỏ đi
+        luna_verdicts = None
         verdicts, unsure = [], []
         for i, a in enumerate(answers):
             if a is None:
@@ -710,6 +758,11 @@ def verify_claims(variant, luna, claims, stories, jev=None):
             else:
                 verdicts.append(None)
                 unsure.append(i)
+        if unsure and luna_all is not None:
+            try:
+                luna_verdicts = luna_all.result()
+            except Exception:  # noqa: BLE001 - Luna lỗi: các ý lưng chừng hỏi lại theo cách cũ bên dưới
+                luna_verdicts = None
         if unsure and luna_verdicts is not None:
             for i in unsure:
                 verdicts[i] = luna_verdicts[i]
@@ -761,7 +814,7 @@ class Chatbot:
         if len(message) > MAX_MESSAGE:
             raise ChatError(f"Câu hỏi dài quá {MAX_MESSAGE} ký tự.")
         if self.index_path is None:
-            ensure_index()
+            ensure_index(wait=False)
         db = _connect(self.index_path)
         try:
             stamp = (db.execute("select v from meta where k='stamp'").fetchone() or {"v": ""})["v"]
@@ -804,12 +857,31 @@ class Chatbot:
         if history:
             data["recent_turns"] = history
             prompt += "\n\n" + FOLLOWUP_PROMPT
-        r = self.luna().ask("chat_route", prompt, data, route_schema(codes, [k for k, _, _ in dd.THEMES], followup=bool(history)),
-                            max_output_tokens=600 if history else 400)
+        from luna import ModelError
+        schema = route_schema(codes, [k for k, _, _ in dd.THEMES], followup=bool(history))
+        tokens = 600 if history else 400
+        try:
+            r = self.luna().ask("chat_route", prompt, data, schema, max_output_tokens=tokens)
+        except ModelError as exc:
+            # 02/12/2026 (bench dev): câu có chữ Thái/Hàn đôi khi chạm trần 400 token ("chưa hoàn tất") hoặc JSON sai.
+            if "giới hạn số lần" in str(exc):
+                raise
+            r = self.luna().ask("chat_route", prompt, data, schema, max_output_tokens=tokens * 2)
+        # 02/12/2026: "vì sao" nằm ở câu hỏi hoặc câu router diễn đạt lại; câu nối tiếp ngắn ("còn tin số 2?") sau một lượt
+        # giải thích xếp hạng vẫn là giải thích xếp hạng.
+        why = (WHY_RANK.search(fold(message)) or WHY_RANK.search(fold(r.get("resolved_question") or ""))
+               or (history and history[-1].get("intent") == "explain_rank" and r["intent"] in ("item_question", "unclear", "search")
+                   and (r.get("item_rank") or item_id)))
         if item_id and r["refusal"] == "off_topic":
             r.update(refusal="none", intent="item_question")  # hỏi về chính tin đang chọn thì luôn trong phạm vi
-        if item_id and r["intent"] not in ("out_of_scope",):
+        if why and (item_id or r.get("item_rank") or re.search(r"\btin so \d+\b", fold(message))) \
+                and r["refusal"] in ("none", "off_topic"):
+            r.update(refusal="none", intent="explain_rank")  # 02/12/2026: "vì sao tin này xếp cao?"
+        elif item_id and r["intent"] not in ("out_of_scope",):
             r["intent"] = "item_question"
+        elif r["intent"] == "explain_rank" and not (item_id or r.get("item_rank")):
+            r["intent"] = "unclear"  # không biết hỏi về tin nào
+            r["clarify"] = r.get("clarify") or "Bạn muốn biết lý do xếp hạng của tin nào? Mở tin rồi bấm “Hỏi về tin này”, hoặc nói “tin số N”."
         return tighten(r, (r.get("resolved_question") or "").strip() or message, codes)
 
     def _answer(self, db, message, item_id, state, history=()):
@@ -817,6 +889,9 @@ class Chatbot:
         if not stories:
             return dict(intent="none", notice="Chưa có dữ liệu. Chạy `python -X utf8 -B chatbot.py index`.")
         weeks = sorted({s["week"] for s in stories})
+        quick = None if item_id or history else quick_reply(message)
+        if quick:  # 02/12/2026: lời chào, hỏi chức năng, quy đổi tiền: trả lời ngay, không gọi router (nhật ký 26–30/11)
+            return quick
         telemetry.stage("Định tuyến câu hỏi")
         r = self._route(db, message, item_id, state, stories, history)
         telemetry.stage("Lọc dữ liệu")
@@ -842,11 +917,26 @@ class Chatbot:
                 w for w in r["keywords"] or [] if 0 < len(w) <= 80 and fold(w) not in GENERIC
             ][:10]
         if r["intent"] == "item_question":
-            prior_item = history[-1].get("item_id") if history and r.get("resolved_question") else None
+            prior_item = (history[-1].get("item_id") if history and (r.get("resolved_question") or history[-1].get("intent")
+                          in ("item_question", "explain_rank")) else None)  # 02/12: "nội dung tin đó?" sau lượt giải thích
             sid = item_id or (self._by_rank(pool, r["item_rank"]) if r["item_rank"] else prior_item)
             if not sid:
                 return dict(base, notice="Không xác định được tin nào. Hãy mở tin trong trang Report rồi bấm “Hỏi về tin này”.")
             return dict(base, coverage=None, **self._item(db, sid, question))
+        if r["intent"] == "explain_rank":
+            sid = item_id or (self._by_rank(pool, r["item_rank"]) if r["item_rank"] else None)
+            s = load_story(db, sid) if sid else None
+            if not s:
+                return dict(base, notice="Không xác định được tin nào. Mở tin trong trang Báo cáo rồi hỏi, hoặc nói “tin số N”.")
+            lines = explain_rank(s, [x for x in stories if x["week"] == s["week"]])
+            return dict(base, coverage=None, answer=dict(summary=lines[0], points=[dict(text=t, refs=[1]) for t in lines[1:]],
+                                                         missing=""), refs=[_ref(1, s)])
+        if r["intent"] == "timeline":
+            return dict(base, **self._timeline(db, question, r, pool))
+        if r["intent"] == "compare_periods":
+            out = self._compare(db, stories, r, question, weeks)
+            interpreted["period"] = out.pop("label", interpreted["period"])
+            return dict(base, coverage=out.pop("coverage", None), **out)
         if r["intent"] in ("stats", "compare_countries", "export"):
             matched = self._match(db, pool, r)
             out = dict(base, coverage=coverage(matched, label), stats=stats(matched, stories, start, end, r["intent"]),
@@ -857,6 +947,109 @@ class Chatbot:
                 out["notice"] = MISSING + " Không có tin nào khớp bộ lọc."
             return out
         return dict(base, **self._search(db, question, r, pool, label, BRIEF_K if r["intent"] == "brief" else SEARCH_K))
+
+    def _timeline(self, db, question, r, pool):
+        """Tin liên quan trên mọi kỳ đang lọc, xếp theo ngày; Jev xếp lại và chặn khi không có bằng chứng như khi tìm tin."""
+        if not pool:
+            return dict(notice=MISSING + " Không có tin nào khớp bộ lọc.")
+        uses_jev = VARIANTS[self.variant]["rerank"] is not None
+        telemetry.stage("Dòng thời gian", candidates=len(pool))
+        hits, info = search(db, r["query"] or question, r["keywords"], [s["id"] for s in pool],
+                            JEV["candidates"] if uses_jev else TIMELINE_K, self.embed)
+        # Jev chấm từng tin theo CHỦ ĐỀ (query của router), không theo cả câu "diễn biến ... qua các kỳ": một tin đơn lẻ
+        # không bao giờ trả lời được cả diễn biến (02/12/2026: cổng chặn nhầm "diễn biến giá trung tâm công lập").
+        hits, gate = rerank(self.variant, r["query"] or question, hits, db, TIMELINE_K, jev=self.jev() if uses_jev else None)
+        if gate is not None and not gate["passed"]:
+            return dict(refs=[], retrieval=info, notice=MISSING + " Không tin nào trong kho đủ bằng chứng cho dòng thời gian này.")
+        chosen = [s for s in (load_story(db, sid) for sid, _, _ in hits) if s]
+        rows = timeline_rows(chosen)
+        refs = []
+        for n, row in enumerate(rows, 1):
+            s = next(x for x in chosen if x["id"] == row["id"])
+            refs.append(_ref(n, s))
+            row["n"] = n
+        span = f"{_vnd(rows[0]['day'])} – {_vnd(rows[-1]['day'])}" if rows else ""
+        out = dict(timeline=dict(rows=rows, span=span), refs=refs, retrieval=info,
+                   notice=None if rows else MISSING + " Không tìm thấy tin liên quan.")
+        if PRICE_Q.search(fold(question)):  # "diễn biến giá ... qua các kỳ": thêm bảng giá, cùng số nguồn
+            self._attach_prices(out, sorted(chosen, key=_day))
+        return out
+
+    def _write(self, stage, prompt, data, schema, max_tokens):
+        """Luna viết câu trả lời. 02/12/2026 (bench dev): Luna đôi khi trả "Phản hồi chưa hoàn tất" (chạm trần độ dài) và
+        cả lượt hỏi báo lỗi. Thử lại một lần với trần gấp đôi; vẫn lỗi thì None để trả thông báo thay vì lỗi."""
+        from luna import ModelError
+        for tokens in (max_tokens, max_tokens * 2):
+            try:
+                return self.luna().ask(stage, prompt, data, schema, max_output_tokens=tokens)
+            except ModelError as exc:
+                if "chưa hoàn tất" not in str(exc) or tokens != max_tokens:
+                    return None
+        return None
+
+    def _compare(self, db, stories, r, message, weeks):
+        """Hai kỳ cạnh nhau: số tin và tỷ trọng theo nước, chiều, phạm vi; tin đầu kỳ mới là sự kiện mới hay tiếp diễn
+        từ kỳ cũ. Chỉ dữ kiện tính bằng mã và tiêu đề/tóm tắt đã kiểm chứng; không nhận định (BRD 3.6)."""
+        a_weeks, b_weeks = compare_spans(r, weeks, message, self.today)
+        label_a, label_b = (span_label(a_weeks) if a_weeks else "—"), span_label(b_weeks)
+        label = f"{label_b} so với {label_a}"
+        if not a_weeks:
+            return dict(label=label, notice=MISSING + " Chưa có kỳ trước để so sánh.")
+
+        def side(ws):
+            everything = [s for s in stories if s["week"] in ws]
+            return everything, self._match(db, [s for s in apply_filters(everything, r, None, None)], r)
+        all_a, a = side(a_weeks)
+        all_b, b = side(b_weeks)
+        rec_a, rec_b = week_records(a_weeks), week_records(b_weeks)
+        rank = lambda s: (s["week"], -int(s["rank"]))  # noqa: E731 - kỳ nhiều tuần: tuần mới trước, rồi theo hạng SJF
+        b_top = sorted(b, key=rank, reverse=True)[:COMPARE_TOP]
+        uses_jev = VARIANTS[self.variant]["rerank"] is not None
+        telemetry.stage("So sánh hai kỳ", a=len(a), b=len(b))
+        links = same_events(b_top, a, jev=self.jev() if uses_jev else None)
+        a_ranked = sorted(a, key=rank, reverse=True)
+        refs, numbers = [], {}
+
+        def ref(s):
+            if s["id"] not in numbers:
+                numbers[s["id"]] = len(numbers) + 1
+                refs.append(_ref(numbers[s["id"]], s))
+            return numbers[s["id"]]
+        new = [ref(s) for s in b_top if s["id"] not in links]
+        continuing = [dict(b=ref(s), a=ref(links[s["id"]])) for s in b_top if s["id"] in links]
+        a_top = [ref(s) for s in sorted(a, key=rank, reverse=True)[:5]
+                 if s["id"] not in {p["id"] for p in links.values()}]
+        dims = list(dd.DIMENSIONS)
+        compare = dict(
+            a=dict(label=label_a, weeks=a_weeks, matched=len(a), stories=len(all_a), records=rec_a, share=_share(len(a), len(all_a))),
+            b=dict(label=label_b, weeks=b_weeks, matched=len(b), stories=len(all_b), records=rec_b, share=_share(len(b), len(all_b))),
+            by_country=compare_table(a, b, lambda s: s.get("country") or MISSING),
+            by_dimension=compare_table(a, b, lambda s: s.get("dimension") or MISSING, names=dims),
+            by_scope=compare_table(a, b, lambda s: s.get("scope_kind") or MISSING),
+            new=new, continuing=continuing, earlier_top=a_top,
+            same_event_by="Jev" if uses_jev else "tiêu đề giống nhau")
+        vn = lambda x: f"{x:,}".replace(",", ".")  # noqa: E731 - 1.381
+        pc = lambda x: f"{x:g}".replace(".", ",")  # noqa: E731 - 13,7
+        compare["summary"] = (
+            f"{label_b}: {vn(len(b))} tin khớp trên {vn(len(all_b))} tin của kỳ ({pc(compare['b']['share'])}%). "
+            f"{label_a}: {vn(len(a))} tin khớp trên {vn(len(all_a))} tin ({pc(compare['a']['share'])}%).")
+        if len(compare["by_country"]) < 2:
+            compare["by_country"] = []  # lọc một nước thì bảng nước không thêm gì
+        compare["note"] = (
+            f"Số bài thu được: {label_a} {vn(rec_a)}, {label_b} {vn(rec_b)}. Số tin mỗi kỳ phụ thuộc mức thu thập "
+            "(hệ thống mở rộng nguồn qua các tuần), nên so tỷ trọng (%) đúng hơn so số tin tuyệt đối.")
+        out = dict(label=label, compare=compare, refs=refs, coverage=coverage(a + b, label))
+        if PRICE_Q.search(fold(message)):  # 02/12/2026: "so sánh giá ... kỳ này với kỳ trước": giá của cả hai kỳ
+            rows = price_rows(b_top + a_ranked[:COMPARE_TOP])
+            by_id = {s["id"]: s for s in b_top + a_ranked[:COMPARE_TOP]}
+            for row in rows:
+                s = by_id[row["id"]]
+                row.update(n=ref(s), title=s["title"], country=s.get("country"), week=s["week"])
+            if rows:
+                out["prices"] = sorted(rows, key=lambda x: x["week"])
+        if not a and not b:
+            out["notice"] = MISSING + " Không có tin nào khớp bộ lọc ở cả hai kỳ."
+        return out
 
     def _interpreted(self, r, label, stories):
         names = {s["country_code"]: s["country"] for s in stories if s.get("country_code")}
@@ -911,8 +1104,11 @@ class Chatbot:
         data = dict(question=message, stories=[dict(id=f"S{i + 1}", **_story_for_model(s, with_excerpt=False))
                                                for i, s in enumerate(chosen)])
         telemetry.stage("Soạn câu trả lời", sources=len(short))
-        answer = self.luna().ask("chat_answer", ANSWER_PROMPT, data, ANSWER_SCHEMA,
-                                 max_output_tokens=1600 if r["intent"] == "brief" else 900)
+        answer = self._write("chat_answer", ANSWER_PROMPT, data, ANSWER_SCHEMA, 1600 if r["intent"] == "brief" else 900)
+        if answer is None:
+            return dict(answer=_empty(), refs=[_ref(i + 1, s) for i, s in enumerate(chosen[:5])], retrieval=info,
+                        notice=MISSING + " Kite chưa soạn xong câu trả lời lần này; các tin liên quan nhất ở bên dưới. "
+                               "Hãy thử hỏi lại hoặc hỏi hẹp hơn.")
         points, dropped = check_points(answer, short, by_id)
         telemetry.stage("Kiểm chứng", claims=len(points))
         verdicts = verify_claims(self.variant, self.luna(), [(p["text"], p["sources"]) for p in points], by_id,
@@ -920,8 +1116,28 @@ class Chatbot:
         final = []
         for p, v in zip(points, verdicts):
             (final if v == "supported" else dropped).append(p if v == "supported" else dict(text=p["text"], reason=v))
-        return self._present(final, answer, chosen, dropped, info,
-                             [dict(id=sid, score=round(sc, 4), **detail) for sid, sc, detail in hits])
+        out = self._present(final, answer, chosen, dropped, info,
+                            [dict(id=sid, score=round(sc, 4), **detail) for sid, sc, detail in hits])
+        if PRICE_Q.search(fold(message)):
+            self._attach_prices(out, chosen)
+        return out
+
+    @staticmethod
+    def _attach_prices(out, chosen):
+        """02/12/2026: câu hỏi về giá thì thêm bảng các câu có số tiền trong tin đã chọn, số nguồn dùng chung với câu trả lời."""
+        rows = price_rows(chosen)
+        if not rows:
+            return
+        numbers = {r["id"]: r["n"] for r in out["refs"]}
+        by_id = {s["id"]: s for s in chosen}
+        for row in rows:
+            if row["id"] not in numbers:
+                numbers[row["id"]] = len(numbers) + 1
+                out["refs"].append(_ref(numbers[row["id"]], by_id[row["id"]]))
+            s = by_id[row["id"]]
+            row.update(n=numbers[row["id"]], title=s["title"], country=s.get("country"), week=s["week"])
+        out["others"] = [o for o in out.get("others") or [] if o["id"] not in numbers]
+        out["prices"] = rows
 
     def _present(self, points, answer, chosen, dropped, info, ranking):
         numbers, refs = {}, []
@@ -955,7 +1171,10 @@ class Chatbot:
         source_refs = {key: dict(_ref(index, s), url=source["url"], id=source["id"])
                        for index, (key, source) in enumerate(sources.items(), 1)}
         data = dict(question=message, sources=[dict(id=key, text=source_text(source)) for key, source in sources.items()])
-        a = self.luna().ask("chat_item", ITEM_PROMPT, data, ITEM_SCHEMA, max_output_tokens=700)
+        a = self._write("chat_item", ITEM_PROMPT, data, ITEM_SCHEMA, 700)
+        if a is None:
+            return dict(answer=_empty(), refs=[_ref(1, s)], notice=MISSING + " Kite chưa soạn xong câu trả lời lần này. "
+                        "Hãy thử hỏi lại hoặc mở bài gốc.")
         text = "\n".join(map(source_text, sources.values()))
         quotes = [q for q in a["quotes"][:3] if quote_in(q["quote"], text)]
         dropped = [dict(text=q["quote"], reason="quote_not_in_source") for q in a["quotes"][:3] if q not in quotes]
@@ -1053,6 +1272,278 @@ def stats(matched, stories, start, end, intent):
             note += " Dữ liệu Việt Nam quá ít để so sánh; 0 tin chưa có nghĩa là thị trường không có."
         out["vietnam"] = dict(matched=vn, all=vn_all, share=round(share, 1), note=note)
     return out
+
+
+# ---------------------------------------------------------------- trả lời nhanh không cần router (02/12/2026)
+
+HELP = ("Kite tra cứu các tin đã vào báo cáo tuần về ở cữ và chăm sóc sau sinh. Bạn có thể hỏi:\n"
+        "• Tìm tin: “Giá trung tâm ở cữ công lập ở Hàn Quốc?”\n"
+        "• Tóm lược: “Tóm tắt tình hình chăm sóc sau sinh ở Nhật 4 tuần gần nhất”\n"
+        "• Đếm số tin: “Kỳ này có bao nhiêu tin về Đài Loan?”\n"
+        "• So sánh các nước: “So sánh số tin về ở cữ giữa Hàn Quốc và Nhật”\n"
+        "• So sánh hai kỳ: “So sánh tin về Hàn Quốc kỳ này với kỳ trước”\n"
+        "• Xuất Excel: “Xuất file Excel các tin ở cữ ở Đài Loan 4 tuần gần nhất”\n"
+        "• Hỏi về một tin: mở tin trong trang Báo cáo rồi bấm “Hỏi về tin này”.\n"
+        "Kite chỉ nêu dữ kiện có nguồn, không tư vấn y khoa hay khuyến nghị chiến lược.")
+GREETING = re.compile(r"^(xin )?(chao|hello|hi|alo|hey)( (ban|kite|em|anh|chi))?[\s!.,?]*$")
+CAPABILITY = re.compile(r"\b(chuc nang|lam duoc (gi|nhung gi)|giup (duoc )?(gi|toi gi)|ban la ai|kite la (gi|ai)"
+                        r"|(huong dan|cach) (su dung|dung) (kite|chatbot|tro ly))\b")
+CAN_YOU = re.compile(r"^(ban |kite )?(co the|co|biet) (xuat|tao|tim|so sanh|dem|tom tat)( (file|tep))?"
+                     r"( (excel|tin|bao cao))? (khong|duoc khong)[\s?]*$")
+CURRENCY = re.compile(r"\b(la )?bao nhieu (tien viet|vnd|dong viet)\b|\bquy doi\b|\bdoi (ra|sang) (tien viet|vnd|dong)\b"
+                      r"|\bty gia\b")
+
+
+def quick_reply(message):
+    """Câu không cần tra dữ liệu. Câu hỏi khả năng ("bạn có thể xuất Excel không?") không phải lệnh xuất file."""
+    text = fold(message).strip()
+    if GREETING.match(text) or CAPABILITY.search(text) or CAN_YOU.match(text):
+        return dict(intent="help", notice=HELP)
+    if CURRENCY.search(text):
+        return dict(intent="out_of_scope", refusal="none",
+                    notice="Kite không quy đổi tiền tệ: số tiền được nêu đúng như trong nguồn (ví dụ won, yên). "
+                           "Hãy hỏi về nội dung tin, ví dụ “Giá gói 2 tuần ở trung tâm này là bao nhiêu?”.")
+    return None
+
+
+# ---------------------------------------------------------------- so sánh hai kỳ (02/12/2026, chỉ dữ kiện, tính bằng mã)
+
+WEEK_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{4}))?\b")
+N_WEEKS = re.compile(r"\b(\d+) tuan (gan nhat|nay|vua qua)\b")
+COMPARE_TOP = 10           # số tin đầu kỳ mới được xét "mới" hay "tiếp diễn"
+SAME_EVENT_AT = 0.7        # giống ngưỡng gộp tin của báo cáo tuần (weekly_report.MERGE_AT)
+
+
+def compare_spans(r, weeks, message, today=None):
+    """(tuần kỳ A, tuần kỳ B), A cũ hơn B. Câu có hai ngày (16/11, 23/11): đúng hai tuần đó. Có một ngày: tuần đó và
+    tuần liền trước. Không có ngày: B là kỳ mới nhất hoặc N tuần gần nhất, A là cùng số tuần liền trước B."""
+    weeks, today = sorted(weeks), today or date.today()
+    named = []
+    for m in WEEK_DATE.finditer(message):
+        try:
+            day = date(int(m[3] or today.year), int(m[2]), int(m[1]))
+        except ValueError:
+            continue
+        if not m[3] and day > today:
+            day = day.replace(year=day.year - 1)
+        monday = _monday_of(day)
+        if monday in weeks and monday not in named:
+            named.append(monday)
+    if len(named) >= 2:
+        a, b = sorted(named[:2])
+        return [a], [b]
+    if len(named) == 1:
+        i = weeks.index(named[0])
+        return weeks[i - 1:i] if i else [], [named[0]]
+    # Mỗi kỳ dài N tuần chỉ khi câu nói rõ "N tuần gần nhất"; "hai kỳ gần nhất" là hai kỳ một tuần (router hay trả n=2).
+    m = N_WEEKS.search(fold(message))
+    n = max(1, min(26, int(m[1]) if m else 1))
+    return (weeks[-2 * n:-n] if len(weeks) > n else []), weeks[-n:]
+
+
+def span_label(ws):
+    if len(ws) == 1:
+        return f"tuần {_vnd(ws[0])}"
+    end = (date.fromisoformat(ws[-1]) + timedelta(days=6)).isoformat()
+    return f"{len(ws)} tuần {_vnd(ws[0])[:5]}–{_vnd(end)}"
+
+
+def _trigrams(text):
+    t = re.sub(r"\s+", " ", fold(text or ""))
+    return {t[i:i + 3] for i in range(max(len(t) - 2, 0))}
+
+
+def _share(part, whole):
+    return round(100 * part / whole, 1) if whole else 0.0
+
+
+def compare_table(a, b, key, names=None):
+    """Bảng hai cột: số tin và tỷ trọng (% số tin khớp của kỳ) theo một trường."""
+    ca, cb = Counter(key(s) for s in a), Counter(key(s) for s in b)
+    order = names or [k for k, _ in (ca + cb).most_common(10)]
+    return [dict(name=k, a=ca.get(k, 0), b=cb.get(k, 0), share_a=_share(ca.get(k, 0), len(a)),
+                 share_b=_share(cb.get(k, 0), len(b))) for k in order]
+
+
+def same_events(b_top, a_pool, jev=None):
+    """{id tin kỳ B: tin kỳ A cùng sự kiện}. Ứng viên: cùng nước (hoặc thiếu nước) và tiêu đề giống ≥ 0,3; Jev (câu
+    gộp v3 của báo cáo tuần) quyết khi có; không có Jev thì cần tiêu đề giống ≥ 0,5."""
+    import screen
+    grams = [(s, _trigrams(s["title"])) for s in a_pool]
+    pairs = []
+    for s in b_top:
+        mine = _trigrams(s["title"])
+        for p, g in grams:
+            if s.get("country_code") and p.get("country_code") and s["country_code"] != p["country_code"]:
+                continue
+            sim = len(mine & g) / len(mine | g) if mine | g else 0
+            if sim >= 0.3:
+                pairs.append((s, p, sim))
+    if not pairs:
+        return {}
+
+    def text(s):
+        return " ".join(x for x in (s.get("title"), s.get("summary") if s.get("summary") != MISSING else "") if x)[:1500]
+
+    def judge(pair):
+        s, p, sim = pair
+        if jev is None:
+            return sim >= 0.5
+        try:
+            a = jev_ask(jev, "chat_same_event", {"item_a": text(s), "item_b": text(p)}, screen.SAME_EVENT_V3)
+            return a["same_event"] >= SAME_EVENT_AT
+        except Exception:  # noqa: BLE001 - Jev lỗi: dùng ngưỡng tiêu đề như bản không Jev
+            return sim >= 0.5
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(JEV["workers"]) as pool:
+        verdicts = list(pool.map(judge, pairs))
+    found = {}
+    for (s, p, _), same in zip(pairs, verdicts):
+        if same and s["id"] not in found:
+            found[s["id"]] = p
+    return found
+
+
+# ---------------------------------------------------------------- bảng giá, dòng thời gian, giải thích xếp hạng (02/12/2026)
+# Cả ba chỉ dùng mã trên tiêu đề, tóm tắt và thông số đã qua kiểm chứng của báo cáo tuần: không mô hình nào viết lại số.
+
+# "giá" đứng riêng là giá, trừ các từ ghép không nói về giá: quốc gia, tham gia, chuyên gia, đánh giá, tác giả, gia đình,
+# gia tăng, gia hạn, gia nhập, gia vị, giá trị (02/12/2026: "so sánh giá trung tâm..." không được nhận là câu hỏi giá).
+PRICE_Q = re.compile(r"\b(bang gia|chi phi|muc phi|le phi|phi (dich vu|co ban|goi|thue|su dung)|bao nhieu tien|tien phi)\b"
+                     r"|(?<!quoc )(?<!tham )(?<!chuyen )(?<!danh )(?<!tac )(?<!dai )\bgia\b"
+                     r"(?! (dinh|tang|han|nhap|vi|tri|toc|su|cong|giam|truong|that|lam|re|nhu|si))")
+TIMELINE_Q = re.compile(r"\b(dong thoi gian|dien bien|qua cac (ky|ki|tuan|thang)|tien trien|tu dau den nay"
+                        r"|lich su (cac )?(tin|su kien))\b")
+WHY_RANK = re.compile(r"\b(vi sao|tai sao|ly do|do dau|sao lai)\b.*\b(xep|hang|top|dau|cao|chon|uu tien|email|len)\b")
+_NUM = r"\d{1,3}(?:[.,]\d{3})+(?:,\d+)?|\d+(?:,\d+)?"
+_SCALE = r"(?:\s*(?:triệu|nghìn|ngàn|tỷ|tỉ|vạn|万|만|억|k))?"
+_CUR = (r"won|₩|원|yên|yen|円|nhân dân tệ|tệ|NDT|CNY|NT\$|Đài tệ|USD|US\$|đô la Mỹ|đô la|đô|euro|EUR|€|baht|bạt|ringgit"
+        r"|RM|đồng|VNĐ|VND|SGD|S\$|peso|rupee|rupi|AUD|A\$|bảng Anh|£|HK\$|krone|kroner|SEK|NOK|DKK|złoty|zloty|lira|riyal|dirham|AED")
+_PREFIX = r"US\$|NT\$|HK\$|S\$|A\$|\$|€|£|¥|₩|RM"
+AMOUNT = re.compile(rf"(?:(?:{_PREFIX})\s?(?:{_NUM}){_SCALE})|(?:(?:{_NUM}){_SCALE}\s*(?:{_CUR})(?![a-zà-ỹ]))", re.IGNORECASE)
+DURATION = re.compile(r"\b(\d+|một|hai|ba|bốn|sáu|bảy|tám|chín|mười|mười bốn|mười lăm|hai mươi tám)\s+(tuần|ngày|đêm|tháng)\b",
+                      re.IGNORECASE)
+PRICE_KINDS = (("Hỗ trợ / giảm", ("hỗ trợ", "trợ cấp", "tài trợ", "miễn", "giảm", "hoàn")),
+               ("Ngân sách / đầu tư", ("ngân sách", "đầu tư", "kinh phí", "vốn", "doanh thu", "chi ngân")),
+               ("Giá / phí", ()))
+PRICE_ROWS, PRICE_PER_STORY = 25, 3
+
+
+_SCALES = {"triệu": 1e6, "nghìn": 1e3, "ngàn": 1e3, "tỷ": 1e9, "tỉ": 1e9, "vạn": 1e4, "万": 1e4, "만": 1e4, "억": 1e8, "k": 1e3}
+
+
+def _amount_value(text):
+    """1,8 triệu won → 1800000; 1.800.000 won → 1800000 (để bỏ dòng trùng giá trị trong một tin)."""
+    m = re.search(_NUM, text)
+    if not m:
+        return None
+    raw = m.group()
+    number = float(raw.replace(".", "").replace(",", "")) if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw) \
+        else float(raw.replace(".", "").replace(",", "."))
+    scale = next((v for k, v in _SCALES.items() if re.search(rf"\d\s*{k}", text, re.IGNORECASE)), 1)
+    return round(number * scale, 2)
+
+
+def price_rows(stories):
+    """Các câu có số tiền trong thông số và tóm tắt đã kiểm chứng: [{id, amounts, duration, kind, text}]. Số giữ đúng
+    như trong tin (không quy đổi). Câu chỉ lặp lại số tiền đã có ở dòng trước của cùng tin thì bỏ."""
+    rows = []
+    for s in stories:
+        found, values = 0, set()
+        for field in ("specifications", "summary"):
+            text = s.get(field) or ""
+            if not text or text == MISSING:
+                continue
+            for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text):
+                amounts = [m.group().strip() for m in AMOUNT.finditer(sentence)]
+                if not amounts or found >= PRICE_PER_STORY:
+                    continue
+                new_values = {_amount_value(a) for a in amounts} - {None}
+                if new_values and new_values <= values:
+                    continue
+                values |= new_values
+                low = sentence.lower()
+                kind = next(name for name, words in PRICE_KINDS if not words or any(w in low for w in words))
+                duration = DURATION.search(sentence)
+                rows.append(dict(id=s["id"], amounts=list(dict.fromkeys(amounts)), kind=kind,
+                                 duration=duration.group() if duration else "", text=sentence.strip()[:300]))
+                found += 1
+        if len(rows) >= PRICE_ROWS:
+            break
+    return rows[:PRICE_ROWS]
+
+
+def _day(s):
+    """Ngày đăng (YYYY-MM-DD); thiếu hoặc không đọc được ("[Chưa có thông tin]") thì dùng thứ Hai của kỳ."""
+    value = str(s.get("published") or "")[:10]
+    return value if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else s["week"]
+
+
+def timeline_rows(stories):
+    """Tin theo thứ tự ngày; tin gần như cùng tiêu đề với một tin trước được đánh dấu tiếp diễn."""
+    out, seen = [], []
+    for s in sorted(stories, key=lambda x: (_day(x), x["week"], int(x["rank"]))):
+        grams = _trigrams(s["title"])
+        same = next((n for n, g in seen if grams | g and len(grams & g) / len(grams | g) >= 0.5), None)
+        first = re.split(r"(?<=[.!?])\s+", s.get("summary") or "")[0] if s.get("summary") != MISSING else ""
+        out.append(dict(id=s["id"], day=_day(s), week=s["week"], title=s["title"], country=s.get("country"),
+                        text=first[:260], continues=same))
+        seen.append((len(out), grams))
+    return out
+
+
+def _num(v, digits=2):
+    return f"{v:.{digits}f}".replace(".", ",") if isinstance(v, (int, float)) else "—"
+
+
+def explain_rank(s, week_stories):
+    """Lý do một tin đứng ở hạng của nó, từ điểm đã lưu của lượt dựng báo cáo (SJF: S − 0,3 nếu có cờ; −1,0 nếu J3b < 1,5;
+    cổng email). Chỉ nêu dữ kiện, không thêm đánh giá."""
+    ev, rank, n = s.get("evidence") or {}, int(s["rank"]), len(week_stories)
+    sc = ev.get("scores") or {}
+    lines = [f"Tin đứng hạng {rank}/{n} trong báo cáo {span_label([s['week']])}"
+             + (": thuộc 5 tin đầu email." if rank <= 5 else ": thuộc top 25 của email." if rank <= 25 else ".")]
+    if "SJ" in sc:
+        s_, sj = sc.get("S"), sc["SJ"]
+        lines.append(f"Điểm xếp hạng SJ = {_num(sj)} trên thang 0–3. Phần chính là kỳ vọng mức hữu ích cho Khối Kinh doanh "
+                     f"do Jev chấm (S = {_num(s_)}, độ chắc {_num(ev.get('usefulness_confidence'))}).")
+        if isinstance(s_, (int, float)) and s_ - sj >= 0.95:
+            lines.append("Bị trừ 1,0 điểm vì câu hữu ích thứ hai (J3b) dưới 1,5.")
+        elif isinstance(s_, (int, float)) and s_ - sj >= 0.25:
+            lines.append("Bị trừ 0,3 điểm vì có cờ (quảng cáo trá hình hoặc kiêng cữ dân gian).")
+        else:
+            lines.append(f"Không bị trừ điểm: không có cờ, câu hữu ích thứ hai J3b = {_num(sc.get('J3B'))} (từ 1,5 trở lên).")
+    else:
+        lines.append(f"Kỳ này xếp theo công thức cũ (điểm {s.get('score')}); chưa có điểm SJF chi tiết.")
+    if isinstance(ev.get("news_event"), (int, float)) and ev["news_event"] >= 0.7:
+        lines.append(f"Jev đánh giá đây là tin về một sự kiện cụ thể ({_num(ev['news_event'])}).")
+    lines.append(f"Phạm vi theo Jev: ở cữ {_num(ev.get('scope_confinement'))}, chăm sóc sau sinh {_num(ev.get('scope_postpartum'))}. "
+                 f"Lý do giữ tin: {ev.get('route_reason') or MISSING}.")
+    if (ev.get("members") or 1) > 1:
+        lines.append(f"Được gộp từ {ev['members']} bài cùng sự kiện.")
+    if s.get("check"):
+        lines.append("Cờ của tin: " + "; ".join(s["check"]) + ".")
+    by_rank = {int(x["rank"]): x for x in week_stories}
+    near = [(k, ((by_rank[k].get("evidence") or {}).get("scores") or {}).get("SJ")) for k in (rank - 1, rank + 1) if k in by_rank]
+    near = [(k, v) for k, v in near if isinstance(v, (int, float))]
+    if near and "SJ" in sc:
+        lines.append("Tin liền kề: " + ", ".join(f"hạng {k} SJ = {_num(v)}" for k, v in near) + ".")
+        if all(abs(v - sc["SJ"]) <= 0.03 for _, v in near):
+            lines.append("Chênh lệch với tin liền kề không quá 0,03, trong mức dao động khi hỏi lại Jev, nên thứ tự giữa "
+                         "các tin này gần như ngang nhau.")
+    return lines
+
+
+def week_records(weeks_):
+    """Số bài thu được mỗi tuần (như ô "Bài thu được trong kỳ" ở trang Tổng quan), để đọc chênh lệch số tin cho đúng.
+    `in_file` của manifest là số tin trong báo cáo, không phải số bài thu được."""
+    total = 0
+    for w in weeks_:
+        try:
+            total += int(dd.bundle(w)["meta"].get("collected") or 0)
+        except Exception:  # noqa: BLE001 - tuần không mở được: không cộng
+            continue
+    return total
 
 
 def export_xlsx(rows, interpreted, cov, message):

@@ -10,9 +10,10 @@ Cấu hình đang chạy: Ubuntu 24.04 (systemd 255), Python 3.12, mã đặt �
 | `medireport-cutoff.service` + `.timer` | Thứ Hai 06:00 giờ Việt Nam: thu thập, chốt tuần, dựng báo cáo. |
 | `medireport-report.service` + `.timer` | Thứ Hai 09:30: gửi email, chỉ khi tuần đã được chốt. Luôn chạy sau lượt chốt. |
 | `medireport-digests.service` + `.timer` | 15 phút một lần: gửi các lịch cá nhân đã đến giờ (mỗi lịch tối đa một lần mỗi kỳ). Link trong email lấy tên miền từ `BC53_DASHBOARD_OAUTH_REDIRECT_URI`. |
+| `medireport-midweek.service` + `.timer` | Thứ Năm 06:00: chạy lại các tuyến Apify có `"midweek": true` (Naver, Instagram, Facebook). Không chốt, không dựng. Mỗi tuyến tự bỏ qua nếu tiền còn lại không đủ cho các lượt thứ Hai còn lại trong chu kỳ Apify. Chưa cài trên máy chủ (01/12/2026). |
 | `Caddyfile.example` | HTTPS, nén, chặn POST khác nguồn, chuyển tiếp tới dashboard. |
 
-Ba timer có `Persistent=true`: lượt bị lỡ vì máy tắt sẽ chạy bù khi máy khởi động lại. Cả ba lượt dùng chung khóa `data/weekly-linux.lock`.
+Các timer có `Persistent=true`: lượt bị lỡ vì máy tắt sẽ chạy bù khi máy khởi động lại. Các lượt dùng chung khóa `data/weekly-linux.lock`.
 
 ## Cài lần đầu
 

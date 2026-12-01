@@ -397,3 +397,27 @@ class FlagsRules(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FrozenCaches(unittest.TestCase):
+    """#429 (01/12/2026): a bench run can read frozen caches and is checked against its baseline's misses."""
+
+    def test_freeze_and_pinned_check(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bench, "BENCH", Path(tmp)):
+            run = Path(tmp) / "base"
+            run.mkdir()
+            for name in ("jev_cache.jsonl", "luna_cache.jsonl"):
+                (run / name).write_text('{"key": "k", "answers": {}}\n', encoding="utf-8")
+            misses = {"jev": {}, "luna": {}}
+            (run / "report.json").write_text(json.dumps(dict(split="dev0", pinned_misses=misses, summary={})), encoding="utf-8")
+            base = bench.freeze({"name": "base"})
+            self.assertEqual(base["caches"]["jev_cache.jsonl"]["lines"], 1)
+            self.assertTrue((run / "caches" / "luna_cache.jsonl").exists())
+            copies = bench.frozen_caches(Path(tmp) / "cand", run / "caches")
+            self.assertEqual([p.name for p in copies], ["jev_cache.jsonl", "luna_cache.jsonl"])
+            config = {"name": "cand", "baseline": "base"}
+            self.assertEqual(bench.pinned_check(config, dict(pinned_misses=misses)), "ok")
+            self.assertTrue(bench.pinned_check(config, dict(pinned_misses={"jev": {"same_event": 3}, "luna": {}})).startswith("hỏng"))
+            self.assertTrue(bench.pinned_check(config, dict(allow_calls=True, pinned_misses=None)).startswith("ok"))
+            self.assertIsNone(bench.pinned_check({"name": "x"}, {}))
+            self.assertTrue(bench.pinned_check({"name": "x", "baseline": "nope"}, {}).startswith("hỏng"))

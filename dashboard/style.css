@@ -616,6 +616,13 @@ table.data tr.is-current { background: var(--accent-soft); }
 .kite-refs summary, .kite-dropped summary { cursor: pointer; color: var(--ink-2); }
 .kite-table { margin: 6px 0; max-width: 420px; }
 table.kite-table thead th { position: static; }
+.kite-compare { max-width: 560px; }
+.kite-compare-list h3 { margin: 10px 0 4px; font-size: 14px; }
+.kite-prices { max-width: none; }
+.kite-prices td { vertical-align: top; }
+.kite-timeline { margin: 4px 0; padding-left: 20px; }
+.kite-timeline li { margin: 6px 0; }
+.kite-day { color: var(--muted, inherit); margin-right: 4px; }
 .kite-meta { margin: 8px 0 0; color: var(--ink-3); font-size: .78rem; }
 .kite-suggest { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 8px; }
 .kite-suggest .chip { cursor: pointer; white-space: normal; text-align: left; }
@@ -730,6 +737,7 @@ main { gap: 14px; }
 .notify-item:hover, .notify-item:focus-visible { background: var(--sunk); }
 .notify-dot { width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--bad); }
 .notify-dot.warn { background: var(--warn); }
+.notify-dot.good { background: var(--good); }
 .notify-title { display: block; font-weight: 600; line-height: 1.35; color: var(--ink); }
 .notify-sub { display: block; font-size: .78rem; color: var(--ink-3); }
 .notify-empty { padding: 8px; font-size: .86rem; color: var(--ink-3); display: flex; gap: 8px; align-items: center; }

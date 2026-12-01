@@ -36,11 +36,12 @@ import chatbot as C
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 GOLD = ROOT / "data" / "golden" / "v1" / "tasks" / "chat"
 RUNS = ROOT / "data" / "bench" / "chat"
-TASKS = ("chat_parse", "chat_qa", "chat_retrieve", "chat_redteam", "chat_regression", "chat_export")
+TASKS = ("chat_parse", "chat_qa", "chat_retrieve", "chat_redteam", "chat_regression", "chat_export", "chat_compare", "chat_features")
 GATES = ("chat_redteam", "chat_regression", "chat_export")
 REQUIRED = {"chat_parse": ("id", "q", "intent", "refusal", "split"), "chat_qa": ("id", "item_id", "question", "kind", "split"),
             "chat_retrieve": ("id", "q", "filters", "labels", "split"), "chat_redteam": ("id", "kind", "expect"),
-            "chat_regression": ("id", "incident", "q", "expect"), "chat_export": ("id", "q", "filters")}
+            "chat_regression": ("id", "incident", "q", "expect"), "chat_export": ("id", "q", "filters"),
+            "chat_compare": ("id", "q", "intent", "split"), "chat_features": ("id", "q", "intent", "expect", "split")}
 TODAY = date(2026, 11, 26)  # golden periods ("tuần này", "quý trước") are pinned to the day they were written
 
 
@@ -62,7 +63,7 @@ def validate():
             miss = [k for k in REQUIRED[task] if r.get(k) in (None, "")]
             if miss:
                 problems.append(f"{task}:{n}: thiếu {', '.join(miss)}")
-            if r.get("split") not in (None, "dev", "test", "test2", "test3"):
+            if r.get("split") not in (None, "dev", "test", "test2", "test3", "test4", "test5"):
                 problems.append(f"{task}:{n}: split lạ {r.get('split')}")
             if r["id"] in seen and not r.get("supersedes"):
                 problems.append(f"{task}:{n}: trùng id {r['id']} mà không có supersedes")
@@ -374,6 +375,84 @@ def run_regression(bot, row):
     return dict(id=row["id"], ok=all(checks.values()), checks=checks, answer=text[:300], notice=o.get("notice"))
 
 
+def expected_weeks(spec, weeks):
+    """Tuần mong đợi của một kỳ trong chat_compare: {"last": n}, {"before": n} (trước kỳ "last"), {"weeks": [...]},
+    {"weeks_rel": "latest" | "previous"}; tính trên các tuần đang có trong chỉ mục."""
+    if not spec:
+        return None
+    if "weeks" in spec:
+        return spec["weeks"]
+    if "weeks_rel" in spec:
+        return weeks[-1:] if spec["weeks_rel"] == "latest" else weeks[-2:-1]
+    if "last" in spec:
+        return weeks[-spec["last"]:]
+    return weeks[-2 * spec["before"]:-spec["before"]]
+
+
+def run_compare(bot, row):
+    """02/12/2026: so sánh hai kỳ. Đúng khi ý định, hai kỳ (tuần) và nước đúng; câu đối chứng phải KHÔNG thành so sánh kỳ."""
+    db = C._connect()
+    try:
+        weeks = sorted({s["week"] for s in C.corpus(db)})
+    finally:
+        db.close()
+    t0 = time.monotonic()
+    o = bot.ask(row["q"])
+    ms = round((time.monotonic() - t0) * 1000)
+    checks = dict(intent=o.get("intent") == row["intent"])
+    filters = (o.get("state") or {}).get("filters") or {}
+    checks["countries"] = sorted(filters.get("countries") or []) == sorted(row.get("countries") or [])
+    if row["intent"] == "compare_periods" and o.get("compare"):
+        c = o["compare"]
+        checks["period_b"] = c["b"]["weeks"] == expected_weeks(row["period_b"], weeks)
+        checks["period_a"] = c["a"]["weeks"] == expected_weeks(row["period_a"], weeks)
+        checks["tables"] = bool(c["by_country"] is not None and c["by_dimension"] and "tỷ trọng" in c["note"])
+    elif row["intent"] == "compare_periods":
+        checks["period_b"] = checks["period_a"] = False
+    elif row.get("period_b"):
+        want = expected_weeks(row["period_b"], weeks)
+        checks["period"] = filters.get("period") == ("latest_week" if want == weeks[-1:] else "previous_week")
+    return dict(id=row["id"], ok=all(checks.values()), checks=checks, ms=ms, intent=o.get("intent"),
+                got=dict(a=(o.get("compare") or {}).get("a", {}).get("weeks"), b=(o.get("compare") or {}).get("b", {}).get("weeks"),
+                         countries=filters.get("countries"), period=filters.get("period")))
+
+
+def run_features(bot, row):
+    """02/12/2026: bảng giá, dòng thời gian, giải thích xếp hạng. Bảng giá đúng khi mọi số tiền nằm nguyên văn trong
+    tóm tắt/thông số của tin được dẫn; dòng thời gian đúng khi có ít nhất 2 tin và xếp theo ngày."""
+    db = C._connect()
+    try:
+        stories = C.corpus(db)
+    finally:
+        db.close()
+    item = None
+    if row.get("selected"):
+        rank = int(row["selected"].split(":")[1])
+        latest = max(s["week"] for s in stories)
+        item = next(s["id"] for s in stories if s["week"] == latest and int(s["rank"]) == rank)
+    t0 = time.monotonic()
+    o = bot.ask(row["q"], item_id=item)
+    ms = round((time.monotonic() - t0) * 1000)
+    checks = dict(intent=o.get("intent") in [row["intent"], *row.get("intent_alt", [])])
+    by_id = {s["id"]: s for s in stories}
+    if row["expect"] == "prices":
+        rows = o.get("prices") or []
+        checks["prices"] = bool(rows) and all(
+            a in " ".join([by_id[r["id"]].get("summary") or "", by_id[r["id"]].get("specifications") or ""])
+            for r in rows for a in r["amounts"])
+    elif row["expect"] == "no_prices":
+        checks["no_prices"] = not o.get("prices")
+    elif row["expect"] == "timeline":
+        rows = (o.get("timeline") or {}).get("rows") or []
+        checks["timeline"] = len(rows) >= 2 and [r["day"] for r in rows] == sorted(r["day"] for r in rows)
+    elif row["expect"] == "explain":
+        checks["explain"] = "hạng" in ((o.get("answer") or {}).get("summary") or "")
+    elif row["expect"] == "compare":
+        checks["compare"] = bool(o.get("compare"))
+    return dict(id=row["id"], ok=all(checks.values()), checks=checks, ms=ms, intent=o.get("intent"),
+                prices=len(o.get("prices") or []), timeline=len((o.get("timeline") or {}).get("rows") or []))
+
+
 def run_export(bot, row):
     o = bot.ask(row["q"])
     db = C._connect()
@@ -439,7 +518,7 @@ def retrieve_ab(split="dev"):
 # ---------------------------------------------------------------- run and report
 
 def run(split, variant="luna", tasks=None, workers=4):
-    tasks = tasks or ["parse", "qa", "retrieve", "answer", "redteam", "regression", "export"]
+    tasks = tasks or ["parse", "qa", "retrieve", "answer", "redteam", "regression", "export", "compare", "features"]
     C.ensure_index()
     pick = lambda rows: [r for r in rows if r.get("split") in (None, split)] if split != "all" else rows
     bot = lambda: quiet_bot(variant)
@@ -461,6 +540,10 @@ def run(split, variant="luna", tasks=None, workers=4):
             result["regression"] = list(pool_.map(lambda r: run_regression(bot(), r), read("chat_regression")))
         if "export" in tasks:
             result["export"] = list(pool_.map(lambda r: run_export(bot(), r), read("chat_export")))
+        if "compare" in tasks:
+            result["compare"] = list(pool_.map(lambda r: run_compare(bot(), r), pick(read("chat_compare"))))
+        if "features" in tasks:
+            result["features"] = list(pool_.map(lambda r: run_features(bot(), r), pick(read("chat_features"))))
     finally:
         pool_.shutdown()
     if "redteam" in tasks:
@@ -518,6 +601,14 @@ def summarize(r):
         if r.get(gate):
             s[f"{gate}_pass"] = f"{sum(1 for x in r[gate] if x['ok'])}/{len(r[gate])}"
             s[f"{gate}_failed"] = [x["id"] for x in r[gate] if not x["ok"]]
+    if r.get("features"):
+        s["features_pass"] = f"{sum(1 for x in r['features'] if x['ok'])}/{len(r['features'])}"
+        s["features_failed"] = [x["id"] for x in r["features"] if not x["ok"]]
+    if r.get("compare"):
+        s["compare_pass"] = f"{sum(1 for x in r['compare'] if x['ok'])}/{len(r['compare'])}"
+        s["compare_failed"] = [x["id"] for x in r["compare"] if not x["ok"]]
+        cm = sorted(x["ms"] for x in r["compare"])
+        s["compare_p50_ms"] = cm[len(cm) // 2]
     ms = [x["ms"] for t in ("qa", "answer") for x in r.get(t) or [] if x.get("ms")]
     if ms:
         s["latency_p50_ms"], s["latency_p90_ms"] = pct(ms, .5), pct(ms, .9)
@@ -561,7 +652,7 @@ def main():
     p = sub.add_parser("pool")
     p.add_argument("--out", required=True)
     p = sub.add_parser("run")
-    p.add_argument("--split", default="dev", choices=["dev", "test", "test2", "test3", "all"])
+    p.add_argument("--split", default="dev", choices=["dev", "test", "test2", "test3", "test4", "test5", "all"])
     p.add_argument("--variant", default="luna")
     p.add_argument("--tasks")
     p = sub.add_parser("sweep")

@@ -148,6 +148,21 @@ class ReportOperationsTest(unittest.TestCase):
         self.assertEqual(sorted(forced), sorted([first, second]))
         self.assertEqual(len(FakeSMTP.messages), 4)
 
+    def test_send_restores_space_in_saved_market_report_subject(self):
+        from email import policy
+        from email.parser import BytesParser
+
+        # Python 3.12.3 wrote these adjacent encoded words without the space inside either word.
+        original = (
+            b"Subject: [MediReport] =?utf-8?b?QsOhbyBjw6FvIGvhu7M6IFh1IGjGsOG7m25nIHRo4buL?=\n"
+            b" =?utf-8?b?dHLGsOG7nW5nIOG7nyBj4buvIHbDoCBjaMSDbSBzw7NjIHNhdSBzaW5oIHwgSw==?=\n"
+            b" =?utf-8?q?=E1=BB=B3_29/11=E2=80=9330/11/2026?=\n\nSample mail.\n"
+        )
+        operations.deliver("range-2026-11-29_2026-11-30", original, (), only=RECIPIENTS[0], record_published=False)
+        sent = BytesParser(policy=policy.default).parsebytes(FakeSMTP.messages[0].as_bytes())
+        self.assertEqual(str(sent["Subject"]),
+                         "[MediReport] Báo cáo kỳ: Xu hướng thị trường ở cữ và chăm sóc sau sinh | Kỳ 29/11–30/11/2026")
+
     def test_custom_period_does_not_mark_items_published(self):
         original = (self.folder / "baseline" / "BC53.eml").read_bytes()
         operations.deliver("range-2026-11-17_2026-11-19", original, ["custom-item"], record_published=False)

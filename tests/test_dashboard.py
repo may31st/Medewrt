@@ -381,7 +381,11 @@ class Bottlenecks(unittest.TestCase):
 
 class Billing(unittest.TestCase):
     def test_paid_and_free_routes(self):
-        self.assertEqual(D.billing_of({"mode": "apify_threads", "token_env": "BC53_APIFY_TOKEN_2"}), ("paid", "Apify · tài khoản 2"))
+        self.assertEqual(D.billing_of({"mode": "apify_threads", "token_env": "BC53_APIFY_TOKEN_2"}), ("paid", "Apify"))
+        total = D.apify_total({"a": dict(used=1.0, ceiling=4.5, plan=5.0, cycle_end="2026-12-18T23:59:59Z"),
+                               "b": dict(used=0.5, ceiling=4.5, plan=5.0, cycle_end="2026-12-31T23:59:59Z"),
+                               "c": dict(error="không đọc được Apify")})
+        self.assertEqual((total["name"], total["used"], total["ceiling"], total["cycle_end"]), ("Apify", 1.5, 9.0, "2026-12-18T23:59:59Z"))
         self.assertEqual(D.billing_of({"mode": "tikhub_tiktok"})[0], "paid")
         self.assertEqual(D.billing_of({"mode": "tikhub_tiktok", "access": "restricted"})[0], "inactive")
         self.assertEqual(D.billing_of({"mode": "brave_web"})[0], "free")
@@ -581,7 +585,7 @@ class Pipeline(unittest.TestCase):
             dict(started="2026-11-25T03:45:01Z", usd=10, actor="other/unrelated", status="SUCCEEDED"),
         ]
         keys = D.APIFY_ACCOUNTS
-        accounts = {keys[0]: dict(runs=runs), keys[1]: dict(runs=[])}
+        accounts = {keys[0]: dict(runs=runs), **{key: dict(runs=[]) for key in keys[1:]}}
         cost, count = D._pipeline_apify_cost(spans, accounts)
         self.assertEqual((str(cost), count), ("1.1029", 2))
         self.assertEqual(D._pipeline_apify_cost(spans, {keys[0]: accounts[keys[0]]}), (None, 0))

@@ -178,6 +178,28 @@ SAME_EVENT = {
     "same_event": noul("Do `item_a` and `item_b` report the same specific event (the same announcement, launch, "
                        "study, decision, programme or incident), not just the same topic?"),
 }
+# v2 (01/12/2026, docs/benchmarks/2026-12-01-same-event-v2.md): stage 3 also merges one article, column or post
+# republished by several outlets (a syndicated Korean column scored 0.16 under v1: a column has no "event"), and is
+# told that a shared format, series or advertiser is not enough (v1 merged drama episodes and podcast episodes).
+SAME_EVENT_V2 = {
+    "same_event": noul(
+        "Do `item_a` and `item_b` report the same specific event (the same announcement, launch, study, decision, "
+        "programme or incident), or are they the same article, column or post republished by different outlets "
+        "(substantially the same text by the same author)? Answer no when they only share a topic, a format, a "
+        "template, a series or an advertiser."),
+}
+
+# v3 (01/12/2026, owner's definition in data/golden/v1/GUIDELINE.md): parts of a series, attachments of one document
+# and different posts of one brand are different events. Used only after bench.py shows it is not worse.
+SAME_EVENT_V3 = {
+    "same_event": noul(
+        "Do `item_a` and `item_b` report the same specific event (the same announcement, launch, study, decision, "
+        "programme or incident), or are they the same article, column or post republished by different outlets "
+        "(substantially the same text by the same author)? Answer no when they only share a topic, a format, a "
+        "template or an advertiser. Also answer no for different episodes or parts of one series or drama (EP.1 and "
+        "EP.4, part 1 and part 4), for different files of one document (a notice and its annex or form, a guideline "
+        "and its revised copy), and for different posts or articles about one brand or product."),
+}
 
 
 def rr(a):
@@ -375,7 +397,10 @@ UNDISCLOSED_AD_V4 = noul(
 DETAIL_V4 = {**{name: q for name, q in QUESTIONS_V4.items() if name not in ROUTING_V4}, "usefulness_v3b": USEFULNESS_V3B,
              "undisclosed_ad": UNDISCLOSED_AD_V4}
 DETAIL_STAGE = "detail"
-FLOOR_USEFULNESS = 0.5  # kept story dropped when both usefulness questions expect less than this (option B, 24/11)
+# Kept story dropped when both usefulness questions expect less than this. 0.5 (option B, 24/11) -> 1.2 (owner, 01/12/2026):
+# on the 973 kept stories of 16-22/11, 0.5 dropped nothing more; 1.2 keeps 697 with 170 of the 173 the human audit found
+# useful (1.5: 517 and 166). Measured on a dev week; re-check on the test weeks.
+FLOOR_USEFULNESS = 1.7  # owner 01/12/2026 (was 1.2): 16/11 audit keeps 155/173 useful, file 697 -> 390 rows
 SCOPE_GUARD_ENABLED = False  # Candidate measured through configs/v4-scope-guard.json before rollout.
 _ANIMAL_SUBJECT = re.compile(
     r"\b(?:in|of|among)\s+(?:(?:chinese|holstein|dairy|beef|laboratory|lactating|postpartum)\s+){0,3}"
@@ -411,6 +436,24 @@ def scope_guard_reason(record):
         if fiction and not _REAL_ACCOUNT.search(main_text):
             return "Ngoài phạm vi: nội dung hư cấu"
     return None
+
+
+# 01/12/2026 (weeks 16-29/11): keyword-"low" comments whose post is not "high" were 564 Jev requests in two weeks for
+# 6 kept and none useful (2 of them in the human audit of 16-22/11, both not useful). They are dropped without a request.
+STRAY_COMMENT_REASON = "Bình luận mức low dưới bài không thuộc chủ đề (không hỏi Jev)"
+
+
+def stray_comment(record):
+    return (record.get("kind") == "comment" and record.get("relevance_hint") == "low"
+            and record.get("parent_relevance_hint") != "high")
+
+
+# Templated SEO advertorials: "结论前置 … 3个维度/3个硬指标 … 闭眼入/不踩坑 … +FAQ" (Weibo/Sina, 110 in week 23/11).
+_CONTENT_FARM = re.compile(r"[+＋]\s*FAQ\s*$")
+
+
+def content_farm(record):
+    return bool(_CONTENT_FARM.search(record.get("title") or ""))
 
 
 def route_v4(record, judged, t=THRESHOLDS_V4):

@@ -75,6 +75,7 @@ class Jev:
             raise ValueError("Ngưỡng Jev phải nằm giữa 0,5 và 1")
         self.key, self.model, self.max_calls, self.threshold = key.strip(), model, max_calls, threshold
         self.calls = []
+        self.refused = []  # stages turned away at max_calls: never sent, so they are not rows in `calls`
 
     def request(self, stage, prompt, data, questions):
         state = {"rubric": prompt, "input": data,
@@ -85,6 +86,7 @@ class Jev:
         payload = json.dumps(dict(model=self.model, state=state, questions=questions), ensure_ascii=False).encode()
         for attempt in range(1, ATTEMPTS + 1):
             if len(self.calls) >= self.max_calls:
+                self.refused.append(stage)
                 raise ModelError("Đã chạm giới hạn số lần gọi model")
             started, wall = time.monotonic(), time.time_ns()
             row = dict(provider="typesafe", stage=stage, model=self.model, attempt=attempt, status="invalid_response",

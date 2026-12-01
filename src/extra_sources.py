@@ -246,7 +246,7 @@ def collect_extra(source, days, limit, fetch, env=None):
         return tikhub_tiktok(source, key, cutoff, limit, fetch)
     if mode == "apify_tiktok":
         token, = require_keys(env, source.get("token_env", "BC53_APIFY_TOKEN"))  # one Apify account per route
-        check_budget(token, fetch, env)
+        check_budget(token, fetch, env, source)
         queries = [localized(source["scope"], lang) for lang in source["query_languages"]]
         return apify_search(queries, token, cutoff, limit, fetch, timestamp,
                             per_query=int(source.get("per_term", 1)), cap_usd=float(source.get("max_charge_usd", 0.15)),

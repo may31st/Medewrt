@@ -200,6 +200,10 @@ class LunaJudge:
     def calls(self):
         return self.luna.calls
 
+    @property
+    def refused(self):
+        return getattr(self.luna, "refused", [])
+
     def call(self, stage, state, questions):
         screening = set(SCOPES) <= set(questions)
         prompt = (SCREEN_PROMPT if screening else GENERIC_PROMPT) + "\n" + rubric(questions)

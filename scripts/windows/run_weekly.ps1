@@ -65,7 +65,7 @@ if (Test-Path $prevManifest) {
 $snapshot = Join-Path $weekDir "items-${from}_${through}.jsonl"
 $null = Invoke-Step "Xuất kho tin" @("python", "-X", "utf8", "-B", "src/collect.py", "export")
 $exportExit = Invoke-Step "Cắt tuần (snapshot)" (@("python", "-X", "utf8", "-B", "src/collect.py", "export", "--window-from", $from,
-    "--window-through", $through) + $cutoffArg + @("--output", $snapshot)) -Metric "snapshot"
+    "--window-through", $through) + $cutoffArg + @("--exclude-reported", "--output", $snapshot)) -Metric "snapshot"
 $null = Invoke-Step "Sức khỏe tuyến" @("python", "-X", "utf8", "-B", "src/route_health.py")
 # Source portfolio: topic gate for noisy general feeds, retire dead routes after 28 days (logged, reversible).
 $null = Invoke-Step "Danh mục nguồn" @("python", "-X", "utf8", "-B", "src/portfolio.py", "--apply")

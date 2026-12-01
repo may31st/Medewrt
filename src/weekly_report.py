@@ -42,6 +42,7 @@ from baseline_report import append_text, format_sheet, save_atomic
 import countries
 from countries import label as country_label
 from luna import ModelError
+from report_email import REPORT_EMAIL_POLICY
 from story import jaccard, normalized_title, registrable_domain, trigrams
 from url_blocklist import blocked, load as load_blocklist
 
@@ -78,6 +79,17 @@ có chi tiết chỉ ra nó: tên nước, thành phố, vùng, cơ quan, bệnh
 Không đoán theo ngôn ngữ. Không có chi tiết như vậy hoặc nhiều nước ngang nhau thì trả chuỗi rỗng.
 country_evidence: đoạn trích nguyên văn ngắn từ evidence chứa chi tiết đó, hoặc chuỗi rỗng.
 """.strip()
+# 01/12/2026 (docs/benchmarks/2026-12-01-summary-v2.md): titles name the subject and what happened, a post's or a story's
+# claim stays attributed; 38-43% of shown titles began "Bài viết về / Bài đăng ...". Appended verbatim as measured.
+TITLE_RULE = (' Tiêu đề nêu chủ thể cụ thể (tên cơ sở, thương hiệu, cơ quan, địa phương hoặc nhóm người) và điều xảy ra hoặc điều được nêu; không mở đầu bằng "Bài viết", "Bài đăng", "Bình luận", "Video" hay "Nghiên cứu về". Với nghiên cứu, nêu đối tượng và nội dung nghiên cứu; chỉ nêu kết quả khi nguồn có kết quả. Với trải nghiệm, ý kiến hay lời kể của một người đăng, hoặc truyện, phim, tiêu đề ghi rõ đó là lời người đăng hoặc nội dung truyện, không viết như một sự kiện đã được xác nhận.')
+DRAFT_PROMPT_V2B = DRAFT_PROMPT + TITLE_RULE
+# 01/12/2026 (self-grade of week 23/11: the top story's title began "大東建託"): a name written in a non-Latin script is
+# given in Latin letters first (its English name when the source has one, else a romanisation), the original in brackets.
+NAMES_RULE = (' Trong tiêu đề và tóm tắt, tên riêng viết bằng chữ không phải Latin (Hán, Kana, Hangul, Thái, Kirin…) phải '
+              'viết dạng chữ Latin trước (tên tiếng Anh nếu nguồn có, nếu không thì phiên âm), tên gốc để trong ngoặc ngay '
+              'sau, ví dụ Daito Kentaku (大東建託), Pyeongtaek (평택). Không mở đầu tiêu đề bằng chữ không phải Latin.')
+TITLE_NAMES = True  # bench can switch it off to compare
+DRAFT_PROMPT = DRAFT_PROMPT_V2B + NAMES_RULE
 # The report draft also names the country the text points to (18/11/2026): no extra model call.
 REPORT_DRAFT = schema(title_vi=STRING, summary_vi=STRING, evidence_quote=STRING, specifications=STRING,
                       feedback=STRING, country=STRING, country_evidence=STRING)
@@ -94,12 +106,14 @@ hai chữ và country_evidence là nguyên văn từ bài gốc. Nếu chỉ m�
 lại có căn cứ. Khi chưa thể kiểm chứng đủ, viết một câu trung tính, chỉ nêu ý chính mà đoạn đã chọn hỗ trợ.
 Đặt tên riêng nguyên dạng của nguồn trong ngoặc hoặc cách khỏi từ tiếng Việt bằng khoảng trắng.
 """.strip()
+# v2 (01/12/2026): reject only unsupported, contradicted or changed claims, not a shorter summary or a short excerpt.
+# On golden `summary` and 30 drafts Luna had rejected (week 16/11), v1 hid 11 of 13 faithful summaries.
 VERIFY_PROMPT = """
-Kiểm tra từng khẳng định trong tiêu đề, tóm tắt, thông số và phản hồi. Chỉ chấp nhận nếu mọi khẳng định được
-evidence hoặc other_sources hỗ trợ. Kiểm kỹ số, đơn vị, tên, hiệu quả; phân biệt chủ đề nghiên cứu với kết quả
-nghiên cứu; kiểm việc đổi đối tượng, phủ định, quan hệ nhân quả và phạm vi áp dụng; không chấp nhận khuyến nghị
-chiến lược hay lời khuyên y khoa không có trong nguồn. Trả supported=false nếu mâu thuẫn hoặc thiếu bằng chứng.
-Viết lý do tiếng Việt.
+Kiểm tra từng khẳng định trong tiêu đề, tóm tắt, thông số và phản hồi đối với evidence và other_sources. Trả
+supported=false chỉ khi có khẳng định không có trong nguồn, mâu thuẫn với nguồn, đổi số, đơn vị, tên hay đối tượng,
+biến chủ đề nghiên cứu thành kết quả, hoặc thêm khuyến nghị chiến lược hay lời khuyên y khoa không có trong nguồn.
+Không trả false chỉ vì bản tóm tắt ngắn hơn nguồn, bỏ bớt chi tiết, hay vì bằng chứng chỉ là một đoạn trích: mọi ý của
+tóm tắt có trong đoạn trích là đủ. Viết lý do tiếng Việt.
 """.strip()
 
 
@@ -136,6 +150,30 @@ def period_end(start):
 
 def period_word(start):
     return "kỳ" if isinstance(start, Span) else "tuần"
+
+
+def sent_addresses(monday):
+    """Addresses that already received this week (delivery.sqlite3 send_attempts)."""
+    import report_operations
+    try:
+        return sorted(e for e, state in report_operations.delivery_states(run_id(monday)).items() if state == "sent")
+    except Exception:  # noqa: BLE001 - no delivery database (fresh install, tests): nothing sent from here
+        return []
+
+
+def archive_sent(folder, sent_now, *, resend=False):
+    """01/12/2026: keep what readers received. sent/<UTC time>.eml is the message as sent (the Excel is attached inside),
+    sent/<UTC time>.json the SHA-256 of the week's files at that moment. Later rebuilds never touch sent/."""
+    import shutil
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = Path(folder) / "sent"
+    target.mkdir(parents=True, exist_ok=True)
+    hashes = {name: hashlib.sha256((Path(folder) / name).read_bytes()).hexdigest()
+              for name in ("BC53.eml", "BC53.xlsx", "decisions.json", "manifest.json") if (Path(folder) / name).is_file()}
+    if (Path(folder) / "BC53.eml").is_file():
+        shutil.copy2(Path(folder) / "BC53.eml", target / f"{stamp}.eml")
+    (target / f"{stamp}.json").write_text(json.dumps(dict(sent_at=stamp, recipients=len(sent_now), resend=resend,
+                                                          sha256=hashes), ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def run_id(start):
@@ -261,6 +299,7 @@ def stories(records):
 # a read of all 38 pairs in 0.70-0.85 on the 3 dev-0 weeks: ~30 same, 4 different (two articles on one topic, two podcast
 # episodes, two generic comment pairs), 4 unsure. Bench pinned: pair recall 0.31 -> 0.81, merged-pair precision 1.0.
 MERGE_AT, MERGE_MIN_SIMILARITY, MERGE_MAX_PAIRS, MERGE_GAP_DAYS = 0.7, 0.12, 800, 10
+MERGE_QUESTION = screen.SAME_EVENT_V3  # 01/12/2026: v3 (owner definition; bench v4-sjf-same-event-v3 not worse); v2, SAME_EVENT before
 # 25/11/2026: collectors' stand-in titles ("X public post", "Facebook public post") are not text; title-only X posts all
 # read "x public post", so 4,600 of their pairs scored 1.0 and filled the 800-pair cap on week 16/11 before any real pair.
 STAND_IN = re.compile(r"^\s*[\w.]+\s+public\s+(post|comment|video)\b", re.I)
@@ -276,7 +315,7 @@ def merge_same_event(jev, story_list, cache, workers=8, social=False):
     def one(pair):
         _, a, b = pair
         try:
-            return screen.ask(jev, "same_event", {"item_a": a[1], "item_b": b[1]}, screen.SAME_EVENT, cache)["same_event"]
+            return screen.ask(jev, "same_event", {"item_a": a[1], "item_b": b[1]}, MERGE_QUESTION, cache)["same_event"]
         except ModelError:
             return None
     return _merge(story_list, pairs, one, workers)
@@ -284,7 +323,8 @@ def merge_same_event(jev, story_list, cache, workers=8, social=False):
 
 def merge_candidates(story_list, social=False):
     """Pairs asked "same event?" at stage 3, most similar first, capped: [(similarity, a, b)] with a/b =
-    (story, text[:1500], language, trigrams, day). Also used by eval_week.py to sample pairs that were not merged."""
+    (story, text[:1500], language, trigrams, day, keyword-low). Also used by eval_week.py to sample pairs that were
+    not merged. Comments and pairs of two keyword-"low" stories are not candidates (01/12/2026)."""
     from itertools import combinations
     from story import TEXT_KINDS
     candidates = []
@@ -298,11 +338,21 @@ def merge_candidates(story_list, social=False):
         opening = normalized_title(STAND_IN.sub("", text[:400]))
         if len(opening) < MERGE_MIN_OPENING:
             continue
+        if lead.get("kind") == "comment":
+            # 01/12/2026: comments took 26-105 of the 800 asked pairs a week and gave 3 merges of kept stories in two
+            # weeks (16-29/11); a reply is not a report of an event.
+            continue
         day = str(lead.get("published_at") or lead.get("first_seen_at") or "")[:10]
-        candidates.append((s, text[:1500], lead.get("language"), trigrams(opening), day))
+        candidates.append((s, text[:1500], lead.get("language"), trigrams(opening), day,
+                           lead.get("relevance_hint") == "low"))
     pairs = []
     for a, b in combinations(candidates, 2):
         if a[2] != b[2]:
+            continue
+        if a[5] and b[5]:
+            # 01/12/2026: both keyword-"low": 161 and 76 of the 800 pairs (23/11, 16/11), 68 merges, every one of them
+            # in a story screening dropped afterwards. The cap is binding (115,443 candidates on 23/11), so these
+            # places go to pairs that can reach the report.
             continue
         if a[4] and b[4] and abs((date.fromisoformat(a[4]) - date.fromisoformat(b[4])).days) > MERGE_GAP_DAYS:
             continue
@@ -432,6 +482,9 @@ def detail_and_floor(jev, luna, kept, cache, workers=8, *, a_window=None):
     need_luna = []
     for story, detail in zip(kept, details):
         if detail is None:
+            # 01/12/2026: the screening answers are kept apart; before, they were wiped with the failed detail request,
+            # so 830 stories of week 23/11 lost scopes and flags as well as their score (call cap, #404).
+            story["screen_answers"] = story.get("answers")
             story["answers"] = None  # handled like a kept story without Jev answers
         else:
             story["answers"] = {**story["answers"], **detail}
@@ -441,7 +494,8 @@ def detail_and_floor(jev, luna, kept, cache, workers=8, *, a_window=None):
             if max(ranking_s.expected(detail["usefulness"]), story["j3b"]) < screen.FLOOR_USEFULNESS:
                 if a_window and not soft_excluded:
                     story["a_floor_candidate"] = True
-                story.update(route="drop", route_reason="Ít giá trị cho Khối Kinh doanh (Jev: hữu ích < 0,5)")
+                story.update(route="drop", route_reason="Ít giá trị cho Khối Kinh doanh (Jev: hữu ích < "
+                                                         f"{screen.FLOOR_USEFULNESS:g})".replace(".", ","))
                 continue
             if soft_excluded:
                 story.update(route="drop", route_reason="Jev: thuộc trường hợp loại trừ")  # same reason as route_v4
@@ -524,7 +578,7 @@ def draft_story(writer, story):
         written = " ".join(draft[k] for k in ("title_vi", "summary_vi", "specifications", "feedback"))
         numbers = unsupported_values(written, pool)
         if numbers:
-            problems.append("Có con số không thấy trong nguồn: " + ", ".join(numbers[:5]))
+            problems.append(NUMBER_PROBLEM + ": " + ", ".join(readable_number(float(n)) for n in numbers[:5]))
         problems += script_problems(draft, pool)
         return quote, problems
 
@@ -555,7 +609,7 @@ def draft_story(writer, story):
         return dict(draft=updated, quote=chosen.get("text", ""), quote_url=chosen.get("url"),
                     problems=problems, rewrites=context["rewrites"] + 1)
 
-    draft = writer.ask("draft", DRAFT_PROMPT, data, REPORT_DRAFT)
+    draft = writer.ask("draft", DRAFT_PROMPT if TITLE_NAMES else DRAFT_PROMPT_V2B, data, REPORT_DRAFT)
     quote, problems = checks(draft)
     context = dict(draft=draft, quote=quote, problems=problems, rewrites=0,
                    evidence=evidence, others=others, pool=pool, rewrite=rewrite, quote_url=None)
@@ -567,22 +621,37 @@ def draft_story(writer, story):
     return context
 
 
+# 01/12/2026 (self-grade 23/11: Luna wrote "Không có khẳng định sai" and still returned supported=false): the verifier
+# lists the unsupported claims verbatim; a rejection that names none is not a rejection.
+VERIFY_CLAIMS = True
+VERIFY_CLAIMS_PROMPT = VERIFY_PROMPT + (" Khi supported=false, chép nguyên văn từng khẳng định không có căn cứ vào "
+                                        "unsupported_claims; khi supported=true để mảng rỗng.")
+VERIFY_WITH_CLAIMS = schema(supported={"type": "boolean"}, reason=STRING,
+                            unsupported_claims={"type": "array", "items": STRING})
+
+
 def verify_story(verifier, context):
     """[] when the verifier accepts every claim of the draft, else the reason as a problem."""
     draft = context["draft"]
     shown = {k: draft[k] for k in ("title_vi", "summary_vi", "evidence_quote", "specifications", "feedback")}
+    data = dict(evidence=context["evidence"], other_sources=context["others"][:3], draft=shown)
     try:
-        checked = verifier.ask("verify", VERIFY_PROMPT, dict(evidence=context["evidence"],
-                                                             other_sources=context["others"][:3], draft=shown), VERIFY)
+        if VERIFY_CLAIMS:
+            checked = verifier.ask("verify", VERIFY_CLAIMS_PROMPT, data, VERIFY_WITH_CLAIMS)
+        else:
+            checked = verifier.ask("verify", VERIFY_PROMPT, data, VERIFY)
     except ModelError as exc:
         return ["Chưa kiểm chứng được: " + str(exc)]
     if checked["supported"] is True:
+        return []
+    if VERIFY_CLAIMS and not [c for c in checked.get("unsupported_claims") or [] if str(c).strip()]:
         return []
     reason = " ".join(checked["reason"].split())
     return ["Tóm tắt chưa được xác minh: " + (reason[:600] + "…" if len(reason) > 600 else reason)]
 
 
 VERIFY_ACCEPT, VERIFY_REJECT = 0.3, 0.7
+OVERCLAIM_REJECT = 0.85
 VERIFY_VI = {"unsupported": "có chi tiết nguồn không có", "contradicts": "mâu thuẫn với nguồn",
              "overclaim": "trình bày quá mức nguồn cho phép"}
 
@@ -599,6 +668,8 @@ def jev_verify(jev, context, cache):
     except ModelError:
         return "error", None, None
     worst = max(a, key=a.get)
+    if worst == "overclaim" and a[worst] < OVERCLAIM_REJECT and all(v < VERIFY_REJECT for k, v in a.items() if k != worst):
+        return "unsure", a, None  # 01/12/2026: 0.70-0.85 overclaims were faithful on golden; Luna decides
     if a[worst] >= VERIFY_REJECT:
         return "reject", a, f"Tóm tắt chưa được xác minh: Jev đánh giá {VERIFY_VI[worst]} ({a[worst]:.2f})"
     if all(v <= VERIFY_ACCEPT for v in a.values()):
@@ -616,15 +687,22 @@ def write_story(luna, story, verifier=None, jev=None, cache=None):
         return dict(title=lead.get("title") or "", summary=MISSING, problems=["Chưa tóm tắt được: " + str(exc)],
                     verified_by="none")
     def verify(current):
-        if current["problems"]:
-            return list(current["problems"]), "none", None
+        problems = list(current["problems"])
+        # 01/12/2026 (soft number check): when the only problem left is a number the code cannot find in the sources,
+        # the verifier reads the sources instead of hiding at once (a number may be derived or spelled out there).
+        numbers_only = bool(problems) and all(p.startswith(NUMBER_PROBLEM) for p in problems)
+        if problems and not numbers_only:
+            return problems, "none", None
         if jev is not None:
             verdict, answers, problem = jev_verify(jev, current, cache if cache is not None else screen.Cache(None))
             verified_by = "jev" if verdict in ("accept", "reject") else f"luna ({verdict})"
-            if problem:
-                return [problem], verified_by, answers
-            return ([] if verdict == "accept" else verify_story(verifier or luna, current)), verified_by, answers
-        return verify_story(verifier or luna, current), "luna", None
+            found = [problem] if problem else ([] if verdict == "accept" else verify_story(verifier or luna, current))
+        else:
+            found, verified_by, answers = verify_story(verifier or luna, current), "luna", None
+        if numbers_only:
+            context["numbers_reviewed"] = problems
+            found = problems + found if found else []  # keep the number reason only when the verifier also rejects
+        return found, verified_by, answers
 
     problems, verified_by, jev_answers = verify(context)
     if any(p.startswith("Tóm tắt chưa được xác minh:") for p in problems):
@@ -639,11 +717,32 @@ def write_story(luna, story, verifier=None, jev=None, cache=None):
                   specifications=draft["specifications"], feedback=draft["feedback"], quote=context["quote"],
                   problems=problems, text_country=grounded_country(draft, context["pool"]),
                   draft_evidence=dict(id=draft.get("evidence_id"), url=context["quote_url"], quote=context["quote"]),
-                  verified_by=verified_by, jev_verify=jev_answers, draft_rewrites=context["rewrites"], draft_shown=dict(
+                  verified_by=verified_by, jev_verify=jev_answers, draft_rewrites=context["rewrites"],
+                  numbers_reviewed=context.get("numbers_reviewed"), draft_shown=dict(
                       title_vi=draft["title_vi"], summary_vi=draft["summary_vi"]))
     if problems:  # keep the story, but never show text that failed a check (BRD 3.6: no information beyond the source)
-        result.update(title=lead.get("title") or MISSING, summary=MISSING, specifications="", feedback="")
+        result.update(title=fallback_title(lead, context.get("evidence")), summary=MISSING, specifications="", feedback="")
     return result
+
+
+PLACEHOLDER_TITLE = re.compile(r"^(?:\w+ public (?:post|video|comment|reply))$", re.IGNORECASE)
+FALLBACK_TITLES = True
+
+
+def fallback_title(lead, evidence=None):
+    """The source's own title when a summary is hidden. 01/12/2026: a title that is only a site name ("한방통신사") or a
+    platform placeholder ("TikTok public post") says nothing; the first sentence of the evidence (still source text) is
+    used instead, cut at 140 characters."""
+    title = " ".join((lead.get("title") or "").split())
+    if not FALLBACK_TITLES:
+        return title or MISSING
+    text = " ".join((evidence or lead.get("evidence_excerpt") or "").split())
+    useless = (not title or PLACEHOLDER_TITLE.match(title)
+               or (len(title) < 12 and title not in text))
+    if not useless or not text:
+        return title or MISSING
+    first = re.split(r"(?<=[.!?。！？])\s*", text, maxsplit=1)[0]
+    return first if len(first) <= 140 else first[:139].rstrip() + "…"
 
 
 def grounded_country(draft, pool):
@@ -702,11 +801,82 @@ class AuthorCountry:
         return code
 
 
-def story_country(story, author_country):
+YOUTUBE_VIDEO = re.compile(r"^https://(?:www\.|m\.)?youtube\.com/(?:watch\?v=|shorts/)([A-Za-z0-9_-]{11})(?:$|[?&])")
+
+
+class YouTubeChannels:
+    """Country a YouTube channel declares (channels.snippet.country), by video id, through the YouTube Data API on the
+    free quota: 2 requests per 50 videos. Cached in data/youtube_channel_country.json, misses too ("").
+    01/12/2026: on weeks 16-29/11 the channel's country matched the country named in the text for 101 of 133 videos
+    (76%, like the single-country languages) and gave one to 169 of 268 videos that had none."""
+
+    def __init__(self, path=ROOT / "data" / "youtube_channel_country.json", fetch=None, key=None):
+        import threading
+        self.path, self.fetch = Path(path), fetch or self._fetch
+        self.key = key if key is not None else os.environ.get("BC53_YOUTUBE_KEY") or _dotenv("BC53_YOUTUBE_KEY")
+        self.rows = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
+        self.lock = threading.Lock()
+
+    def _fetch(self, endpoint, ids):
+        from urllib.parse import urlencode
+        from urllib.request import Request, urlopen
+        query = urlencode({"part": "snippet", "id": ",".join(ids), "maxResults": 50})
+        request = Request(f"https://www.googleapis.com/youtube/v3/{endpoint}?{query}", headers={"X-Goog-Api-Key": self.key})
+        with urlopen(request, timeout=30) as response:
+            return json.load(response).get("items", [])
+
+    def prime(self, records):
+        """One lookup for every video not cached yet; network failures leave them uncached (tried next run)."""
+        ids = sorted({m.group(1) for r in records if (m := YOUTUBE_VIDEO.match(r.get("url") or ""))} - set(self.rows))
+        if not ids or not self.key:
+            return
+        try:
+            channel_of = {}
+            for start in range(0, len(ids), 50):
+                for item in self.fetch("videos", ids[start:start + 50]):
+                    channel_of[item["id"]] = item["snippet"]["channelId"]
+            channels = sorted(set(channel_of.values()))
+            country = {}
+            for start in range(0, len(channels), 50):
+                for item in self.fetch("channels", channels[start:start + 50]):
+                    country[item["id"]] = (item.get("snippet") or {}).get("country") or ""
+        except Exception:  # noqa: BLE001 - the report never waits on this lookup
+            return
+        with self.lock:
+            for video in ids:
+                self.rows[video] = country.get(channel_of.get(video), "")
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.rows, ensure_ascii=False, indent=0), encoding="utf-8")
+
+    def __call__(self, record):
+        if record.get("kind") == "comment":
+            return None  # a commenter is not the channel owner
+        match = YOUTUBE_VIDEO.match(record.get("url") or "")
+        code = self.rows.get(match.group(1)) if match else None
+        code = "GB" if code == "UK" else code
+        return code if code in countries.COUNTRIES else None
+
+
+def _dotenv(name):
+    path = ROOT / ".env"
+    if path.exists():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            if line.startswith(name + "="):
+                return line.split("=", 1)[1].strip()
+    return ""
+
+
+def story_country(story, author_country, channel_country=None):
     """(code, basis). Order: collection rules on the lead, then on other members; the country the draft found in
-    the text (with a quote); research: the authors' country (OpenAlex); a language spoken mainly in one country."""
+    the text (with a quote); research: the authors' country (OpenAlex); a YouTube video: its channel's country;
+    a language spoken mainly in one country."""
     for record in [story["lead"]] + [r for r in story["members"] if r is not story["lead"]]:
         if record.get("country"):
+            # 01/12/2026 (golden country, week 23/11): "a country named in the first 1500 characters" was right 5/13
+            # times (a Taiwanese brand in a Shenyang article, Italy in a British story); the draft's country, which
+            # reads the whole text and quotes it, wins over it (10/13).
+            if record.get("country_basis") == "text_body" and story.get("text_country"):
+                return story["text_country"]["code"], "text_model"
             return record["country"], record.get("country_basis") or "rules"
     if story.get("text_country"):
         return story["text_country"]["code"], "text_model"
@@ -715,6 +885,10 @@ def story_country(story, author_country):
         code = author_country(lead)
         if code in countries.COUNTRIES:
             return code, "author"
+    if channel_country is not None:
+        code = channel_country(lead)
+        if code:
+            return code, "channel"
     code = countries.language_country(lead.get("language"))
     return (code, "language") if code else (None, "unknown")
 
@@ -726,12 +900,23 @@ def country_cell(code, basis):
     return f"{country_label(code)} ({note})" if note else country_label(code)
 
 
+CALL_FLOOR, CALLS_PER_RECORD = 3000, 10
+
+
+def call_budget(records):
+    """Ceiling of live calls for each model client of one build: a guard against a runaway loop, not a spending plan.
+    The busiest client needs at most 9 successful calls per record (Luna); the rest of the margin is for retries.
+    A fixed 3,000 ran out on 30/11/2026 and left 830 of 1,381 stories without a ranking score."""
+    return CALL_FLOOR + CALLS_PER_RECORD * records
+
+
 class CachedModel:
     """Same request, same answer: a rerun of a week costs nothing and reproduces the same text."""
 
     def __init__(self, model, path):
         import threading
         self.model, self.path, self.calls = model, Path(path), model.calls
+        self.refused = getattr(model, "refused", [])
         self.lock = threading.Lock()
         self.rows = {}
         if self.path.exists():
@@ -757,10 +942,16 @@ class CachedModel:
 
 MULTIPLIERS = {"万": 1e4, "萬": 1e4, "vạn": 1e4, "만": 1e4, "億": 1e8, "억": 1e8, "千": 1e3, "천": 1e3, "mila": 1e3, "mil": 1e3, "nghìn": 1e3,
                "ngàn": 1e3, "k": 1e3, "triệu": 1e6, "million": 1e6, "millions": 1e6, "millones": 1e6, "juta": 1e6,
-               "milioni": 1e6, "miljoen": 1e6, "milhões": 1e6, "tỷ": 1e9, "billion": 1e9, "百万": 1e6}
+               "milioni": 1e6, "miljoen": 1e6, "milhões": 1e6, "tỷ": 1e9, "billion": 1e9, "百万": 1e6,
+               # 01/12/2026: Hungarian, Thai, Turkish and Indonesian scales seen in hidden summaries (3,3 millió;
+               # 16 ล้านบาท) or likely in the same sources.
+               "millió": 1e6, "milliárd": 1e9, "ล้าน": 1e6, "แสน": 1e5, "หมื่น": 1e4, "milyon": 1e6, "milyar": 1e9,
+               "miliar": 1e9, "ribu": 1e3, "rb": 1e3, "mln": 1e6, "mld": 1e9, "milliard": 1e9, "milliards": 1e9}
 UNITS = [re.escape(u) if u != "triệu" else r"triệu(?!\s+chứng\b)" for u in sorted(MULTIPLIERS, key=len, reverse=True)]
+# 01/12/2026: the letter check after a unit is Latin only (à-ɏ, Ḁ-ỹ hold every Vietnamese letter); "à-ỹ" also spanned
+# Thai, so "16 ล้านบาท" lost its unit and a correct "16 triệu baht" was hidden.
 VALUE = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)*)(?![\d])(?:\s*(" + "|".join(UNITS)
-                   + r")(?![a-zà-ỹ]))?", re.I)
+                   + r")(?![a-zà-ɏḀ-ỹ]))?", re.I)
 SPACED_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\d.,])")
 DOMAIN = re.compile(r"https?://[^\s<>()]+|(?<![\w@])(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,12}\b", re.I)
 KOREAN_SCALES = {"억": 1e8, "천만": 1e7, "만": 1e4, "천": 1e3}
@@ -772,6 +963,11 @@ ENGLISH_ONES = dict(zip("one two three four five six seven eight nine".split(), 
 ENGLISH_TENS = dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20, 100, 10)))
 ENGLISH_NUMBERS = {**ENGLISH_ONES, **ENGLISH_TENS, **dict(zip(
     "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(), range(10, 20)))}
+NUMBER_PROBLEM = "Có con số không thấy trong nguồn"
+# Words that stand for a number in the sources (01/12/2026): Spanish/Portuguese "cuarentena" is the 40-day postpartum
+# period, so a summary saying "40 ngày" is not inventing the 40.
+NUMBER_WORDS = {"cuarentena": 40.0, "quarentena": 40.0, "fortnight": 14.0, "quincena": 15.0}
+NUMBER_WORD = re.compile(r"(?<![\w])(" + "|".join(NUMBER_WORDS) + r")(?!\w)", re.IGNORECASE)
 ENGLISH_QUANTITY = re.compile(
     r"\b(" + "|".join(ENGLISH_NUMBERS) + r")(?:[- ](" + "|".join(ENGLISH_ONES) + r"))?"
     r"(?=[\s-]+(?:percent|days?|weeks?|months?|years?|states?|participants?|people|women|rooms?)\b)", re.I)
@@ -797,6 +993,7 @@ def values(text):
     text = DOMAIN.sub(" ", text or "")
     text = SPACED_THOUSANDS.sub(lambda match: re.sub(r"\s", "", match.group()), text)
     out = {korean_value(m["quantity"]) for m in KOREAN_VALUE.finditer(text)}
+    out |= {NUMBER_WORDS[m.group(1).lower()] for m in NUMBER_WORD.finditer(text)}
     text = KOREAN_VALUE.sub(" ", text)
     for match in ENGLISH_QUANTITY.finditer(text):
         first, second = (part.lower() if part else "" for part in match.groups())
@@ -825,8 +1022,15 @@ def unsupported_values(written, evidence):
         if value.is_integer() and 0 <= value <= 12:
             continue
         if not any(abs(value - k) <= 0.005 * max(abs(k), 1) for k in known):
-            missing.append(f"{value:g}")
+            missing.append(str(int(value)) if value.is_integer() else f"{value:g}")  # never "6e+09"
     return missing
+
+
+def readable_number(value):
+    """6000000000 -> "6.000.000.000", 41.1 -> "41,1": the reason is shown to readers, never "6e+09" (01/12/2026)."""
+    if float(value).is_integer():
+        return f"{int(value):,}".replace(",", ".")
+    return f"{value:,.6f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",").replace(" ", ".")
 
 
 # Scripts that are not Vietnamese: Greek, Cyrillic, Hebrew, Arabic, Devanagari, Thai, kana, CJK, Hangul.
@@ -895,7 +1099,8 @@ def scopes_of(a):
 
 
 def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, workers=8, snapshot_dir=WEEKLY,
-          cache=None, gated=None, author_country=None, variant=OFFICIAL_VARIANT, shadow_jev=None,
+          cache=None, gated=None, author_country=None, channel_country=None, previous_top=None,
+          variant=OFFICIAL_VARIANT, shadow_jev=None,
           selective_scope=True, scope_jev=None, parallel_a=False, sjf_only=False, detail_jev=None):
     """variant "v1": the report as sent until 19/11/2026. "v2" (docs/Jev Usage Review 2026-11-18.md): Jev also merges
     news stories (J2) and checks summaries before Luna (J1); battery screen-v2 adds the re-rank Nouls (J3, ranking R5,
@@ -915,6 +1120,8 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     jev_checks = v2 or v3  # J1 + J2
     cache = cache if cache is not None else screen.Cache()
     snapshot, manifest_path, extra_path = snapshot_paths(monday, snapshot_dir)
+    # 01/12/2026: a caller that stubs the OpenAlex lookup (tests) gets no YouTube lookup either, unless it passes one.
+    author_country_default = author_country is None
     author_country = AuthorCountry() if author_country is None else author_country
     if not snapshot.exists():
         raise FileNotFoundError(f"Chưa có snapshot tuần {snapshot.name}; chạy run_weekly.ps1 trước")
@@ -943,6 +1150,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         records = [r for r in records if r.get("window_basis") != "first_seen"
                    or datetime.fromisoformat(str(r.get("first_seen_at")).replace("Z", "+00:00")) < until]
     blocklist = load_blocklist() if blocklist is None else blocklist
+    weekly_run = history is None  # a custom period passes history=set(); read before it is filled below
     history = history_ids(exclude_week=monday) if history is None else history
     outcome = {}  # url -> outcome for sheet 2
 
@@ -973,11 +1181,17 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     mark("screen", "Sàng lọc", stories=len(fresh_stories), merges=len(merges))
     questions = screen.SCREEN_V4 if v4 else screen.QUESTIONS_V3 if v3 else screen.QUESTIONS_V2 if v2 else screen.QUESTIONS
     route_of = screen.route_v4 if v4 else screen.route
-    judged = screen.judge_all(jev, [s["lead"] for s in fresh_stories], workers=workers, cache=cache, questions=questions)
+    stray = {s["item_id"] for s in fresh_stories if v4 and screen.stray_comment(s["lead"])}
+    judged = screen.judge_all(jev, [s["lead"] for s in fresh_stories if s["item_id"] not in stray], workers=workers,
+                              cache=cache, questions=questions)
     judge_name = "Luna" if "luna" in str(getattr(jev, "model", "")) else "Jev"  # screen_luna.LunaJudge in the same seat
     to_luna = []
     dimension_of = screen.dimension_v3 if v3 else screen.dimension
     for story in fresh_stories:
+        if story["item_id"] in stray:
+            story.update(evidence=screen.evidence_for(story["lead"])[1], answers=None, jev_error=None, route="drop",
+                         route_reason=screen.STRAY_COMMENT_REASON, flags=[])
+            continue
         j = judged[story["lead"]["url"]]
         story.update(evidence=j["evidence"], answers=j["answers"], jev_error=j["error"])
         route, reason = route_of(story["lead"], j)
@@ -1036,9 +1250,16 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             story["flags_jev"] = (screen.flags_v4(a) if v4 else screen.flags_v3(a) if v3 else screen.flags_v2(a) if v2
                                   else screen.flags(a))
         else:
-            story["scopes"] = (story.get("luna") or {}).get("scopes") or []
+            screened = story.get("screen_answers")
+            story["scopes"] = (scopes_of(screened) if screened and "scope_confinement" in screened
+                               else (story.get("luna") or {}).get("scopes") or [])
             story["flags_jev"] = []
-        if "undisclosed_ad" in story["flags_jev"]:
+        if screen.content_farm(story["lead"]):
+            # 01/12/2026: templated SEO advertorials ("…3个维度…闭眼入…+FAQ"), 110 in week 23/11 (102 kept): product
+            # placement, level 1 at most in the golden guideline; penalised like an undisclosed ad, not dropped.
+            story["flags_jev"] = sorted(set(story["flags_jev"]) | {"undisclosed_ad"})
+            story["flags"].append("Bài SEO theo khuôn (trừ điểm)")
+        if "undisclosed_ad" in story["flags_jev"] and "Bài SEO theo khuôn (trừ điểm)" not in story["flags"]:
             story["flags"].append("Nghi quảng cáo trá hình (trừ điểm)")
         if "folk_practice" in story["flags_jev"]:
             story["flags"].append("Nội dung kiêng cữ dân gian (trừ điểm)")
@@ -1071,6 +1292,8 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             if sjf_only:
                 if "SJ" in official_scores:
                     story["scores"]["SJ"] = official_scores["SJ"]
+                if "J3B" in official_scores:  # 01/12/2026: J3BF is recorded alongside (never sent) for the step-2 decision
+                    story["scores"]["J3B"] = official_scores["J3B"]
             else:
                 story["scores"].update(official_scores)
 
@@ -1085,8 +1308,12 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         story.update(text)
         story["flags"] += text["problems"]
     mark("classify", "Quốc gia", kept=len(kept))
+    if channel_country is None and author_country_default:
+        channel_country = YouTubeChannels()
+    if channel_country is not None and hasattr(channel_country, "prime"):
+        channel_country.prime([s["lead"] for s in kept])
     with ThreadPoolExecutor(max_workers=4) as pool:
-        countries_found = list(pool.map(lambda s: story_country(s, author_country), kept))
+        countries_found = list(pool.map(lambda s: story_country(s, author_country, channel_country), kept))
     for story, (code, basis) in zip(kept, countries_found):
         story.update(country=code, country_basis=basis)
 
@@ -1097,7 +1324,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         rankings["R3"] = [s["item_id"] for s in diversified(order(kept, "R2"))]
     by_id = {s["item_id"]: s for s in kept}
     official = OFFICIAL
-    duplicates, sg_moved = {}, {}
+    duplicates, sg_moved, email_held = {}, {}, {}
     if sjf_only:
         sj = [s["item_id"] for s in ranking_s.order(kept, "SJ")]
         heads = [i for i in sj[:TIDY_TOP] if by_id[i]["scores"].get("SJ") is not None]
@@ -1106,7 +1333,35 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         official = "SJF"
         scored = [i for i in tidied if "SJ" in by_id[i]["scores"]]
         unscored = [i for i in tidied if "SJ" not in by_id[i]["scores"]]
-        rankings[official] = ranking_s.gate(scored, by_id) + unscored
+        # 01/12/2026: the email top holds neither stale stories nor events a previous email featured.
+        start = window.get("window_from")
+        stale_before = ((datetime.fromisoformat(start) - timedelta(days=STALE_DAYS)).timestamp() if start else None)
+        # 01/12/2026: the CLI always passes out_dir (reports/weekly/<week>), so "out_dir is None" never loaded the
+        # previous emails. Weekly builds into reports/weekly*/ read them; custom periods (history given) and tests do not.
+        weekly_folder = out_dir is None or Path(out_dir).parent.name.startswith("weekly")
+        previous = (previous_featured(monday) if previous_top is None and weekly_run and weekly_folder
+                    else (previous_top or []))
+        repeats = repeated_events(detail_jev, [by_id[i] for i in scored[:TIDY_TOP]], previous, cache, workers=workers)
+        for i, p in repeats.items():
+            by_id[i]["repeat_of"] = p["item_id"]
+            by_id[i]["flags"].append(f"Sự kiện đã nêu trong báo cáo kỳ {p['week']}")
+        rankings[official] = ranking_s.gate(scored, by_id, stale_before=stale_before, repeated=set(repeats)) + unscored
+        # 01/12/2026 (owner): J3BF, the same steps on J3B, recorded every week and never sent, so the step-2 decision
+        # (J3b in place of the usefulness question, ~21-28/12) reads four real weeks. Its own same-event clusters and
+        # repeat check (answers cached), so SJF is unchanged; repeat flags stay those of SJF.
+        j3b = [s["item_id"] for s in ranking_s.order(kept, "J3B")]
+        j_heads = [i for i in j3b[:TIDY_TOP] if by_id[i]["scores"].get("J3B") is not None]
+        j_clusters = same_event_clusters(detail_jev, [by_id[i] for i in sorted(j_heads)], cache, workers=workers)
+        j_tidied = tidy_top(j3b, by_id, j_clusters, head=0)
+        j_scored = [i for i in j_tidied if "J3B" in by_id[i]["scores"]]
+        j_repeats = repeated_events(detail_jev, [by_id[i] for i in j_scored[:TIDY_TOP]], previous, cache, workers=workers)
+        rankings["J3BF"] = (ranking_s.gate(j_scored, by_id, stale_before=stale_before, repeated=set(j_repeats))
+                            + [i for i in j_tidied if "J3B" not in by_id[i]["scores"]])
+        sg_moved["J3BF"] = [i for i in j_tidied[:ranking_s.EMAIL_TOP] if i not in rankings["J3BF"][:ranking_s.EMAIL_TOP]]
+        email_held = dict(
+            stale=[i for i in scored[:TIDY_TOP] if stale_before is not None
+                   and ranking_s.publication_time(by_id[i]["lead"]) < stale_before],
+            repeated=sorted(repeats))
         sg_moved[official] = [i for i in tidied[:ranking_s.EMAIL_TOP] if i not in rankings[official][:ranking_s.EMAIL_TOP]]
     elif v3:
         fresh = {s["item_id"]: freshness(s["lead"], reference) for s in kept}
@@ -1217,9 +1472,11 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
                                       recovered=sum(bool(s.get("draft_rewrites")) and not s.get("problems")
                                                     and s.get("summary", "").strip() not in ("", MISSING) for s in kept)),
                     jev_errors=sum(1 for c in jev_calls if c.get("status") != "ok"),
+                    call_limit_hits=dict(jev=sum(len(getattr(c, "refused", ())) for c in clients.values()),
+                                         luna=len(getattr(luna, "refused", ()))),
                     thresholds=(dict(screen.THRESHOLDS_V4, owner_rules=screen.OWNER_RULE_AT, floor_usefulness=screen.FLOOR_USEFULNESS)
                                 if v4 else screen.THRESHOLDS),
-                    sg_moved=sg_moved, stories=len(story_list), in_file=len(ranked),
+                    sg_moved=sg_moved, email_held=email_held, stories=len(story_list), in_file=len(ranked),
                     routes=dict(Counter(s["route"] for s in fresh_stories)), luna_classify=len(to_luna),
                     rankings=rankings, cost_usd=dict(jev=_usd(jev_calls), luna=_usd(luna.calls)),
                     calls=dict(jev=len(jev_calls), luna=len(luna.calls)), langfuse=telemetry.status(), overview=overview)
@@ -1240,6 +1497,8 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         manifest["scope_routing"] = scope_routing.summary(fresh_stories, screened, scope_queue, round(scope_seconds * 1000))
     decisions_out = [dict(item_id=s["item_id"], story_id=s["story_id"], url=s["lead"]["url"], route=s["route"],
                           route_reason=s["route_reason"], evidence=s.get("evidence"), answers=s.get("answers"),
+                          screen_answers=s.get("screen_answers"),
+                          repeat_of=s.get("repeat_of"),
                           scores=s.get("scores"), j3b=s.get("j3b"), jev_error=s.get("jev_error"),
                           flags=s.get("flags"), title=s.get("title") or s["lead"].get("title"),
                           original_title=s["lead"].get("title"), member_ids=s["member_ids"], duplicate_of=s.get("duplicate_of"),
@@ -1266,6 +1525,7 @@ RERANK_TOP = 20
 TIDY_TOP, TIDY_HEAD, TIDY_PER_COUNTRY, TIDY_SIMILAR = 25, 5, 2, 0.15
 # Demotion, not merging: on week 09-15/11 the two true duplicates scored 0.78-0.91 and the next pair 0.27.
 TIDY_SAME_AT = 0.6
+TIDY_EVIDENCE = True
 
 
 def rank_shadow(jev, stories_, cache, window, reference, workers=8):
@@ -1297,8 +1557,12 @@ def same_event_clusters(jev, stories_, cache, workers=8):
     """Pairs of top stories that report one event, judged by Jev on the Vietnamese title + summary (so posts in
     different languages compare). Candidates: same country or word overlap; Jev >= TIDY_SAME_AT. Returns item -> cluster."""
     from itertools import combinations
-    texts = {s["item_id"]: " ".join(x for x in (s.get("title") or "", s.get("summary") if s.get("summary") != MISSING
-                                                else "") if x) for s in stories_}
+    def text_of(s):
+        summary = s.get("summary") if s.get("summary") not in (None, "", MISSING) else ""
+        if not summary and TIDY_EVIDENCE:  # 01/12/2026: hidden summary -> the source text, so languages still compare
+            summary = " ".join((evidence_for(s["lead"])[0] or "").split())[:800] if s.get("lead") else ""
+        return " ".join(x for x in (s.get("title") or "", summary) if x)
+    texts = {s["item_id"]: text_of(s) for s in stories_}
     grams = {i: trigrams(normalized_title(t)) for i, t in texts.items()}
     country = {s["item_id"]: s.get("country") for s in stories_}
     pairs = [(a, b) for a, b in combinations(texts, 2)
@@ -1324,6 +1588,67 @@ def same_event_clusters(jev, stories_, cache, workers=8):
         if p is not None and p >= TIDY_SAME_AT:
             parent[root(b)] = root(a)
     return {i: root(i) for i in texts}
+
+
+# ---------- email freshness and repeats (01/12/2026, khâu 7) ----------
+STALE_DAYS = 7            # published this long before the window: kept in the file, not in the email top
+REPEAT_WEEKS, REPEAT_TOP = 2, 25
+REPEAT_SIMILAR, REPEAT_AT = 0.3, 0.7  # Vietnamese-title trigrams to ask; Jev same_event v2 to call it a repeat
+
+
+def previous_featured(monday, root=OUT, weeks=REPEAT_WEEKS, top=REPEAT_TOP):
+    """The official top `top` of the `weeks` previous reports: [{item_id, week, country, title, text}]."""
+    out = []
+    for k in range(1, weeks + 1):
+        week = monday - timedelta(days=7 * k)
+        folder = Path(root) / str(week)
+        try:
+            manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+            decisions = {d["item_id"]: d for d in json.loads((folder / "decisions.json").read_text(encoding="utf-8"))}
+        except (OSError, ValueError):
+            continue
+        for i in (manifest.get("rankings") or {}).get(manifest.get("official_ranking") or "SJF", [])[:top]:
+            d = decisions.get(i)
+            if not d:
+                continue
+            shown = d.get("draft_shown") or {}
+            title = shown.get("title_vi") or d.get("title") or ""
+            out.append(dict(item_id=i, week=str(week), country=d.get("country"), title=title,
+                            text=" ".join(x for x in (title, shown.get("summary_vi") or "") if x)))
+    return out
+
+
+def repeated_events(jev, stories, previous, cache, workers=8):
+    """{item_id: previous row} for stories reporting an event a previous email already featured. Candidates: the
+    same country (or none known) and Vietnamese titles at least REPEAT_SIMILAR alike; Jev (same_event v2) decides."""
+    if not previous:
+        return {}
+    grams = [(p, trigrams(normalized_title(p["title"]))) for p in previous]
+    pairs = []
+    for s in stories:
+        title = s.get("title") or ""
+        mine = trigrams(normalized_title(title))
+        text = " ".join(x for x in (title, s.get("summary") if s.get("summary") != MISSING else "") if x)
+        for p, g in grams:
+            if s.get("country") and p["country"] and s["country"] != p["country"]:
+                continue
+            if p["item_id"] != s["item_id"] and jaccard(mine, g) >= REPEAT_SIMILAR:
+                pairs.append((s["item_id"], text, p))
+
+    def one(pair):
+        _, text, p = pair
+        try:
+            return screen.ask(jev, "same_event_previous", {"item_a": text, "item_b": p["text"]}, MERGE_QUESTION,
+                              cache)["same_event"]
+        except ModelError:
+            return None
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        answers = list(pool.map(one, pairs))
+    found = {}
+    for (i, _, p), answer in zip(pairs, answers):
+        if answer is not None and answer >= REPEAT_AT and i not in found:
+            found[i] = p
+    return found
 
 
 def tidy_top(ranking, by_id, clusters, top=TIDY_TOP, head=TIDY_HEAD, per_country=TIDY_PER_COUNTRY):
@@ -1765,9 +2090,13 @@ def write_files(folder, monday, rows, overview, manifest):
     book.properties.subject = "Xu hướng thị trường ở cữ và chăm sóc sau sinh"
     book.properties.creator = "Hệ thống báo cáo MediReport"
     sheet = book.active
-    sheet.title = "Danh sách tin"
-    write_list_sheet(sheet, rows, period)
-    write_summary_sheet(book.create_sheet("Tổng hợp kỳ"), monday, rows, overview, manifest, period)
+    if rows:
+        sheet.title = "Danh sách tin"
+        write_list_sheet(sheet, rows, period)
+        write_summary_sheet(book.create_sheet("Tổng hợp kỳ"), monday, rows, overview, manifest, period)
+    else:  # owner 01/12/2026: a week with no news attaches "Tổng hợp kỳ" only, as the e-mail says
+        sheet.title = "Tổng hợp kỳ"
+        write_summary_sheet(sheet, monday, rows, overview, manifest, period)
     with NamedTemporaryFile(dir=folder, suffix=".xlsx", delete=False) as temporary:
         path = Path(temporary.name)
     try:
@@ -1995,7 +2324,7 @@ def compose_email(monday, rows, overview, attachment):
     """multipart/alternative (text + HTML) with the Excel attached. The plain part keeps the old wording
     ("5 tin điểm cao nhất", "không có tin mới") for the dashboard preview and for mail clients without HTML."""
     _, short_period = _period(monday)
-    email = EmailMessage()
+    email = EmailMessage(policy=REPORT_EMAIL_POLICY)
     if rows:
         email["Subject"] = f"[MediReport] Báo cáo {period_word(monday)}: Xu hướng thị trường ở cữ và chăm sóc sau sinh | Kỳ {short_period}"
     else:
@@ -2020,6 +2349,8 @@ def main():
     parser.add_argument("--through", dest="date_through", type=date.fromisoformat, help="custom period: last day")
     parser.add_argument("--resend", action="store_true", help="send: also send to addresses that already got this period")
     parser.add_argument("--rebuild", action="store_true", help="send: build again even if the folder exists")
+    parser.add_argument("--rebuild-sent", action="store_true",
+                        help="build: cho phép dựng lại kỳ tuần đã gửi (chỉ khi chủ dự án đã duyệt; ghi đè file đã gửi)")
     parser.add_argument("--backcut", action="store_true",
                         help="build from data/weekly-backcut (older weeks cut again from the store for ranking labels)")
     parser.add_argument("--judge", choices=["jev", "luna"], default=JUDGE,
@@ -2053,21 +2384,27 @@ def main():
         base = base.with_name(f"{base.name}-{args.variant}")
     folder = base / (monday.key if custom else str(monday))
     if args.action == "build" or args.rebuild or not (folder / "manifest.json").exists():
-        luna = CachedModel(Luna(env("OPENAI_API_KEY"), max_calls=3000), ROOT / "data" / "luna_cache.jsonl")
+        sent_to = sent_addresses(monday) if base == OUT and not custom else []
+        if sent_to and not args.rebuild_sent:
+            # 01/12/2026 (AGENTS.md rule, incident 26/11): the files of a sent week are what the readers received.
+            parser.error(f"Tuần {monday} đã gửi cho {len(sent_to)} địa chỉ; dựng lại sẽ ghi đè file đã gửi. "
+                         "Thêm --rebuild-sent nếu chủ dự án đã duyệt.")
+        snapshot_dir = args.snapshot_dir or (CUSTOM_SNAPSHOTS if custom else ROOT / "data" / "weekly-backcut" if args.backcut else WEEKLY)
+        limit = call_budget(len(read_jsonl(snapshot_paths(monday, snapshot_dir)[0])))
+        luna = CachedModel(Luna(env("OPENAI_API_KEY"), max_calls=limit), ROOT / "data" / "luna_cache.jsonl")
         scope_jev = detail_jev = None
         sjf_only = args.variant == OFFICIAL_VARIANT and not args.backcut
         if args.judge == "luna":
             import screen_luna
-            judge = screen_luna.make_judge(env("OPENAI_API_KEY"))
+            judge = screen_luna.make_judge(env("OPENAI_API_KEY"), max_calls=limit)
             cache = screen.Cache(None)  # every call already goes through the Luna cache; guardrail notes are recounted
         else:
             jev_key = env("TYPESAFE_API_KEY")
-            judge, cache = Jev(jev_key, max_calls=3000), None
+            judge, cache = Jev(jev_key, max_calls=limit), None
             if args.variant == "v4" and not args.backcut:
-                scope_jev = Jev(jev_key, max_calls=3000)
+                scope_jev = Jev(jev_key, max_calls=limit)
             if sjf_only:
-                detail_jev = Jev(jev_key, max_calls=3000)
-        snapshot_dir = args.snapshot_dir or (CUSTOM_SNAPSHOTS if custom else ROOT / "data" / "weekly-backcut" if args.backcut else WEEKLY)
+                detail_jev = Jev(jev_key, max_calls=limit)
         telemetry.configure()
         tags = [f"variant:{args.variant}", f"judge:{args.judge}"] + (["backcut"] if args.backcut else [])
         with telemetry.run("medireport-weekly-build", session_id=f"week-{monday}", tags=tags,
@@ -2081,12 +2418,17 @@ def main():
                                      sjf_only=sjf_only, detail_jev=detail_jev)
             trace.output = dict(folder=folder.name, in_file=manifest["in_file"], routes=manifest["routes"],
                                 cost_usd=manifest["cost_usd"], calls=manifest["calls"],
+                                call_limit_hits=manifest["call_limit_hits"],
                                 scope_routing=manifest.get("scope_routing"),
                                 top5=manifest["rankings"][manifest["official_ranking"]][:5])
         print(json.dumps(dict(folder=str(folder), in_file=manifest["in_file"], routes=manifest["routes"],
                               cost_usd=manifest["cost_usd"], calls=manifest["calls"],
+                              call_limit_hits=manifest["call_limit_hits"],
                               scope_routing=manifest.get("scope_routing"),
                               langfuse=telemetry.status()), ensure_ascii=False))
+        if any(manifest["call_limit_hits"].values()):
+            print(f"CẢNH BÁO: lượt dựng chạm trần {limit} lượt gọi, một số bước bị bỏ: {manifest['call_limit_hits']}",
+                  file=sys.stderr)
     if args.action == "send":
         import report_email
         import report_operations
@@ -2101,6 +2443,8 @@ def main():
                 send_at, send_clock = datetime.now(timezone.utc), perf_counter()
                 states = report_operations.deliver(run_id(monday), report_email.read(folder), ids, resend=args.resend,
                                                    record_published=not custom, sent_now=sent_now)
+                if sent_now:
+                    archive_sent(folder, sent_now, resend=args.resend)
                 if sent_now and not custom:
                     print("MEASURE " + json.dumps(dict(key="send", week=str(monday), started=send_at.isoformat(),
                           finished=datetime.now(timezone.utc).isoformat(), ms=round((perf_counter() - send_clock) * 1000),

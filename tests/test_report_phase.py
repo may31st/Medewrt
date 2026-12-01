@@ -129,7 +129,7 @@ class NumbersAndStories(unittest.TestCase):
                 self.assertEqual(W.unsupported_values(written, source), [])
         self.assertEqual(W.values("theo 20minutos.es và https://24horas.pt/tin/400"), set())
         self.assertEqual(W.values("7 triệu chứng"), {7})
-        self.assertEqual(W.unsupported_values("6 tỷ won", "6억원"), ["6e+09"])
+        self.assertEqual(W.unsupported_values("6 tỷ won", "6억원"), ["6000000000"])  # 01/12/2026: no "6e+09"
         self.assertEqual(W.unsupported_values("1.454 m²", "1천350㎡"), ["1454"])
 
     def test_values_understand_units(self):
@@ -304,6 +304,14 @@ class WeeklyReport(unittest.TestCase):
         message = W.compose_email(date(2026, 11, 9), rows, dict(countries={"Hàn Quốc": 7}, dimensions={"Dịch vụ mới": 7}),
                                   b"xlsx")
         self.assertTrue(str(message["Subject"]).startswith("[MediReport] Báo cáo tuần"))
+        from email import policy
+        from email.parser import BytesParser
+
+        period = W.Span(date(2026, 11, 29), date(2026, 11, 30))
+        custom = W.compose_email(period, rows, dict(countries={}, dimensions={}), b"xlsx")
+        subject = BytesParser(policy=policy.default).parsebytes(custom.as_bytes())["Subject"]
+        self.assertEqual(str(subject),
+                         "[MediReport] Báo cáo kỳ: Xu hướng thị trường ở cữ và chăm sóc sau sinh | Kỳ 29/11–30/11/2026")
         html = message.get_body(("html",)).get_content()
         plain = message.get_body(("plain",)).get_content()
         self.assertEqual(html.count("class=\"bc-num\""), 5)  # top 5 only
@@ -328,6 +336,12 @@ class WeeklyReport(unittest.TestCase):
             self.assertEqual(manifest["in_file"], 0)
             self.assertIn("không có tin mới", self.body(folder))
             self.assertTrue((folder / "BC53.xlsx").exists())
+            from openpyxl import load_workbook  # 01/12/2026: summary sheet only, as the e-mail says
+            book = load_workbook(folder / "BC53.xlsx", read_only=True)
+            self.assertEqual(book.sheetnames, ["Tổng hợp kỳ"])
+            book.close()
+            import dashboard_data
+            self.assertEqual(dashboard_data._report_excel_rows(folder / "BC53.xlsx"), [()])
 
     def test_line_separator_inside_text_keeps_the_record_whole(self):
         # 25/11: a post with a raw U+2028 broke str.splitlines() and the whole week's report.
@@ -368,7 +382,8 @@ class ScriptCheck(unittest.TestCase):
             def ask(self, stage, prompt, data, schema):
                 self.stages.append(stage)
                 if stage == "verify":
-                    return dict(supported="dự kiến" in data["draft"]["summary_vi"], reason="Nguồn chỉ nói dự kiến.")
+                    return dict(supported="dự kiến" in data["draft"]["summary_vi"], reason="Nguồn chỉ nói dự kiến.",
+                                unsupported_claims=[] if "dự kiến" in data["draft"]["summary_vi"] else ["đã mở cửa"])
                 fields = dict(title_vi="Trung tâm chăm sóc sau sinh", specifications="", feedback="",
                               country="", country_evidence="", summary_vi="Trung tâm đã mở cửa.")
                 if "source_sentences" not in data:
@@ -486,7 +501,8 @@ class ScriptCheck(unittest.TestCase):
             def ask(self, stage, prompt, data, schema):
                 self.stages.append(stage)
                 if stage == "verify":
-                    return dict(supported="dự kiến" in data["draft"]["summary_vi"], reason="Nguồn chỉ nói dự kiến mở.")
+                    return dict(supported="dự kiến" in data["draft"]["summary_vi"], reason="Nguồn chỉ nói dự kiến mở.",
+                                unsupported_claims=[] if "dự kiến" in data["draft"]["summary_vi"] else ["đã mở cửa"])
                 summary = "Trung tâm dự kiến mở cửa." if "previous_draft" in data else "Trung tâm đã mở cửa."
                 evidence = (dict(evidence_id=data["source_sentences"][0]["id"]) if "source_sentences" in data
                             else dict(evidence_quote="plans to open"))

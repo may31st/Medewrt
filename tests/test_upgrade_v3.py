@@ -135,9 +135,12 @@ class RulesV4(unittest.TestCase):
                          answers={n: 0.9 if n.startswith("scope") else 0.0 for n in screen.SCREEN_V4})
             W.detail_and_floor(Detail(u, j), FakeLuna(), [story], screen.Cache(None), workers=1)
             return story
+        low, high = screen.FLOOR_USEFULNESS - 0.3, screen.FLOOR_USEFULNESS + 0.2  # floor 1.2 since 01/12/2026
         self.assertEqual(run(0.3, 0.2)["route"], "drop")
-        self.assertEqual(run(0.3, 0.9)["route"], "keep")   # J3b sees a market signal: kept
-        self.assertEqual(run(0.9, 0.3)["route"], "keep")
+        self.assertEqual(run(low, low)["route"], "drop")
+        self.assertEqual(run(0.3, high)["route"], "keep")   # J3b sees a market signal: kept
+        self.assertEqual(run(high, 0.3)["route"], "keep")
+        self.assertIn(f"{screen.FLOOR_USEFULNESS:g}".replace(".", ","), run(0.3, 0.2)["route_reason"])
         kept = run(2.4, 2.7)
         self.assertEqual((kept["route"], kept["j3b"], kept["answers"]["dim_services"]), ("keep", 2.7, 0.9))
 
@@ -153,7 +156,7 @@ class RulesV4(unittest.TestCase):
             def call(self, stage, state, questions):
                 out = {n: {"type": "noul", "noul": 0.9 if n == "dim_services" else 0.05} for n, q in questions.items()
                        if q["type"] == "noul"}
-                out.update(usefulness=score(1.5), usefulness_v3b=score(self.j), specificity=score(1.0))
+                out.update(usefulness=score(screen.FLOOR_USEFULNESS + 0.2), usefulness_v3b=score(self.j), specificity=score(1.0))
                 return out
 
         def run(rule, j):
@@ -349,8 +352,10 @@ class BuildV3(unittest.TestCase):
         call = detail.call
         detail.call = lambda stage, state, questions: (calls.append(stage), call(stage, state, questions))[1]
         manifest, _, _ = self.build("v4", ScriptedJev(), sjf_only=True, detail_jev=detail)
-        self.assertEqual(set(manifest["rankings"]), {"SJF"})
-        self.assertEqual(set(manifest["sg_moved"]), {"SJF"})
+        self.assertEqual(set(manifest["rankings"]), {"SJF", "J3BF"})  # J3BF recorded alongside since 01/12/2026
+        self.assertEqual(set(manifest["sg_moved"]), {"SJF", "J3BF"})
+        self.assertEqual(set(manifest["rankings"]["J3BF"]), set(manifest["rankings"]["SJF"]))
+        self.assertEqual(manifest["official_ranking"], "SJF")
         self.assertEqual(calls.count(screen.DETAIL_STAGE), 2)
         self.assertTrue(set(calls) <= {screen.DETAIL_STAGE, "same_event_vi", "verify"})
         self.assertEqual(manifest["score_coverage"], {"scored": 2, "total": 2})
@@ -519,3 +524,68 @@ class JevRetries(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MergeCandidatesFocus(unittest.TestCase):
+    """01/12/2026: the 800-pair cap is binding; comments and pairs of two keyword-"low" stories never reached the report."""
+    def story(self, i, kind="article", tier="high", text="Yeongju raises postpartum care support to 1.5 million won from 2027"):
+        record = dict(url=f"https://news.example/{i}", title=f"t{i}", kind=kind, language="en", evidence_excerpt=text,
+                      model_input_allowed=True, published_at="2026-11-17", group=["search"], relevance_hint=tier)
+        return W._story(f"s{i}", [record])
+
+    def test_low_pairs_and_comments_are_not_asked(self):
+        def asked(stories):
+            jev = ScriptedJev({"same_event": 0.97})
+            W.merge_same_event(jev, stories, screen.Cache(None), social=True)
+            return len(jev.calls)
+        self.assertEqual(asked([self.story(1, tier="low"), self.story(2, tier="low")]), 0)
+        self.assertEqual(asked([self.story(1, tier="low"), self.story(2, tier="medium")]), 1)
+        self.assertEqual(asked([self.story(1, kind="comment"), self.story(2, kind="comment")]), 0)
+        self.assertEqual(asked([self.story(1), self.story(2)]), 1)
+
+
+class ScreenTuning(unittest.TestCase):
+    """01/12/2026 (khâu 4): screening answers survive a failed detail request; stray comments skip Jev; SEO farms."""
+    def build(self, records, jev, **options):
+        from test_report_phase import WeeklyReport
+        helper = WeeklyReport("test_empty_week_still_has_an_email")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        monday = helper.snapshot(folder, [helper.record(i, **extra) for i, extra in records])
+        out, manifest = W.build(monday, jev=jev, luna=FakeLuna(), out_dir=folder / "out", snapshot_dir=folder,
+                                blocklist=set(), history=set(), cache=screen.Cache(None), gated={},
+                                author_country=lambda record: None, variant="v4", sjf_only=True, **options)
+        return manifest, {r["url"]: r for r in json.loads((out / "decisions.json").read_text(encoding="utf-8"))}
+
+    def test_failed_detail_keeps_screening_scopes(self):
+        from luna import ModelError
+
+        class ExhaustedDetail(ScriptedJev):
+            def call(self, stage, state, questions):
+                raise ModelError("Đã chạm giới hạn số lần gọi model")
+
+        _, decisions = self.build([(1, {})], ScriptedJev({"scope_postpartum": 0.2}), detail_jev=ExhaustedDetail())
+        row = decisions["https://news1.example/a"]
+        self.assertIsNone(row["answers"])
+        self.assertEqual(row["screen_answers"]["scope_confinement"], 0.9)
+        self.assertEqual(row["scopes"], ["confinement"])
+
+    def test_stray_low_comment_is_dropped_without_a_request(self):
+        jev = ScriptedJev()
+        stray = dict(kind="comment", relevance_hint="low", parent_relevance_hint="medium", title="YouTube public comment",
+                     evidence_excerpt="What weight did you use: dumbbells or bottles?")
+        under_high = dict(stray, parent_relevance_hint="high")
+        _, decisions = self.build([(1, stray), (2, under_high), (3, {})], jev)
+        self.assertEqual(decisions["https://news1.example/a"]["route_reason"], screen.STRAY_COMMENT_REASON)
+        screened = [c for c in jev.calls if c["stage"] == "screen"]
+        self.assertEqual(len(screened), 2)
+
+    def test_seo_farm_titles_are_flagged_and_penalised(self):
+        farm = dict(title="产褥垫推荐哪个牌子好？60×90cm与30元档3维度实测说清+FAQ")
+        _, decisions = self.build([(1, farm), (2, {})], ScriptedJev())
+        row, plain = decisions["https://news1.example/a"], decisions["https://news2.example/a"]
+        self.assertIn("Bài SEO theo khuôn (trừ điểm)", row["flags"])
+        self.assertNotIn("Nghi quảng cáo trá hình (trừ điểm)", row["flags"])
+        self.assertLess(row["scores"]["SJ"], plain["scores"]["SJ"])
+        self.assertFalse(screen.content_farm(dict(title="FAQ: postpartum care in Korea")))
