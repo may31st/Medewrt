@@ -30,7 +30,7 @@ import schedule_admin
 import scope_review_queue
 import chatbot
 import dashboard_data as data
-from delivery import recipient_settings
+from delivery import excel_emails, import_recipients, recipient_settings
 from filters import matches
 import subscriptions
 import url_blocklist
@@ -540,13 +540,13 @@ class Dashboard(BaseHTTPRequestHandler):
         self.redirect("/#/overview", headers=[("Set-Cookie", auth.cookie_header(auth.create_session(user)))])
 
     def do_POST(self):
-        if self.path not in {"/api/recipients", "/api/blocklist", "/api/blocklist/import", "/api/jobs", "/api/profile", "/api/chat", "/api/chat-history",
+        if self.path not in {"/api/recipients", "/api/recipients/import", "/api/blocklist", "/api/blocklist/import", "/api/jobs", "/api/profile", "/api/chat", "/api/chat-history",
                              "/api/login", "/api/logout", "/api/schedules/change", "/api/subscriptions", "/api/scope-review",
                              "/api/subscriptions/preview", "/api/subscriptions/test", "/api/email"}:
             self.send_error(404)
             return
         host = self.headers.get("Host")
-        importing = self.path == "/api/blocklist/import"
+        importing = self.path in {"/api/blocklist/import", "/api/recipients/import"}
         content_type = url_blocklist.EXCEL_TYPE if importing else "application/json"
         if (not self.is_local_host() or self.headers.get("Origin") != f"http://{host}"
                 or self.headers.get_content_type() != content_type):
@@ -559,7 +559,12 @@ class Dashboard(BaseHTTPRequestHandler):
                     return
                 if not 0 < length <= url_blocklist.MAX_EXCEL_BYTES:
                     raise ValueError("Hãy chọn một tệp Excel .xlsx, dung lượng tối đa 5 MB.")
-                self.send_json(url_blocklist.change(url_blocklist.excel_entries(self.rfile.read(length))))
+                payload = self.rfile.read(length)
+                if self.path == "/api/recipients/import":
+                    result = import_recipients(excel_emails(payload))
+                    self.send_json(dict(data.recipients_view(), **result))
+                else:
+                    self.send_json(url_blocklist.change(url_blocklist.excel_entries(payload)))
                 return
             max_length = {"/api/blocklist": 16_384, "/api/email": report_email.MAX_REQUEST}.get(self.path, 4096)
             if not 0 < length <= max_length:

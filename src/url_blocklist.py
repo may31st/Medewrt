@@ -2,6 +2,7 @@
 import json
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from io import BytesIO
@@ -175,10 +176,11 @@ def change(values, *, remove=False):
     return dict(entries=ordered, added=added, duplicates=duplicates, invalid=invalid, removed=removed)
 
 
-def excel_entries(payload):
+@contextmanager
+def open_excel(payload):
+    """An uploaded .xlsx after the safety checks; any read failure becomes a ValueError the page can show."""
     from openpyxl import load_workbook
 
-    values = []
     try:
         with ZipFile(BytesIO(payload)) as archive:
             files = archive.infolist()
@@ -193,20 +195,26 @@ def excel_entries(payload):
         try:
             if sum(sheet.max_row for sheet in workbook.worksheets) > 10_000:
                 raise ValueError("Tệp Excel được chứa tối đa 10.000 dòng.")
-            for sheet in workbook.worksheets:
-                first = next(sheet.iter_rows(max_row=1, max_col=min(sheet.max_column, 100)))
-                heading = next((cell for cell in first if str(cell.value).strip().casefold() in URL_HEADERS), None)
-                column = heading.column if heading else 1
-                for (cell,) in sheet.iter_rows(min_row=2 if heading else 1, min_col=column, max_col=column):
-                    value = (cell.hyperlink.target if cell.hyperlink else None) or cell.value
-                    if value is not None and str(value).strip():
-                        values.append(value)
+            yield workbook
         finally:
             workbook.close()
     except ValueError:
         raise
     except Exception as exc:
         raise ValueError("Không đọc được tệp Excel. Hãy chọn một tệp .xlsx hợp lệ.") from exc
+
+
+def excel_entries(payload):
+    values = []
+    with open_excel(payload) as workbook:
+        for sheet in workbook.worksheets:
+            first = next(sheet.iter_rows(max_row=1, max_col=min(sheet.max_column, 100)))
+            heading = next((cell for cell in first if str(cell.value).strip().casefold() in URL_HEADERS), None)
+            column = heading.column if heading else 1
+            for (cell,) in sheet.iter_rows(min_row=2 if heading else 1, min_col=column, max_col=column):
+                value = (cell.hyperlink.target if cell.hyperlink else None) or cell.value
+                if value is not None and str(value).strip():
+                    values.append(value)
     if not values:
         raise ValueError("Tệp Excel chưa có đường dẫn để nhập.")
     return values

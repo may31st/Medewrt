@@ -387,6 +387,9 @@ dialog::backdrop { background: rgba(8, 20, 16, .35); -webkit-backdrop-filter: bl
 .toggle[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
 .toggle[aria-checked="true"]::after { transform: translateX(16px); }
 .inline-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.recipient-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0 8px; }
+.import-notice { overflow-wrap: anywhere; }
+.import-notice:empty { display: none; }
 .block-forms { display: grid; gap: 18px; }
 .block-forms .hint { margin: 4px 0 8px; }
 .block-input { width: 23rem; max-width: 100%; }

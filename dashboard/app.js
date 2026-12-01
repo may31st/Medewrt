@@ -1586,6 +1586,7 @@
   }
 
   /* ================= Accounts ================= */
+  let importNotice = ""; // result of the last Excel import, shown once after the list reloads
   async function accounts() {
     const d = await api("/api/recipients");
     const err = h("p", { class: "error", role: "alert" });
@@ -1598,6 +1599,27 @@
     const form = h("form", { class: "inline-form", onsubmit: (e) => { e.preventDefault(); const v = e.target.email.value.trim(); if (v) change({ email: v, add: true }); } },
       h("input", { type: "email", name: "email", placeholder: "ten@gmail.com", required: true, "aria-label": "Địa chỉ Gmail mới", style: { minWidth: "260px" } }),
       h("button", { class: "button primary", type: "submit" }, "Thêm người nhận"));
+    const notice = h("p", { class: "hint import-notice", role: "status", text: importNotice });
+    importNotice = "";
+    const importExcel = async (file) => {
+      err.textContent = notice.textContent = "";
+      if (!/\.xlsx$/i.test(file.name) || file.size > 5 * 1024 * 1024) { err.textContent = "Hãy chọn một tệp Excel .xlsx, dung lượng tối đa 5 MB."; return; }
+      if (!await confirmBox("Nhập Gmail từ Excel?", [h("p", null, "Tệp: ", h("b", { text: file.name })),
+        h("p", { text: "Địa chỉ mới được bật ngay: nhận email báo cáo tuần và đăng nhập được dashboard với quyền nhân viên. Địa chỉ đã có giữ nguyên trạng thái bật hoặc tắt." })], "Nhập danh sách")) return;
+      upload.disabled = true;
+      notice.textContent = "Đang nhập…";
+      try {
+        const r = await api("/api/recipients/import", { method: "POST", headers: {
+          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }, body: file });
+        importNotice = [`Đã thêm ${num(r.added)} địa chỉ.`,
+          r.duplicates ? `${num(r.duplicates)} địa chỉ đã có hoặc lặp trong tệp.` : "",
+          r.invalid ? `Bỏ qua ${num(r.invalid)} ô không phải Gmail hợp lệ: ${r.invalid_samples.join(", ")}${r.invalid > r.invalid_samples.length ? "…" : ""}` : ""].filter(Boolean).join(" ");
+        refresh();
+      } catch (e) { notice.textContent = ""; err.textContent = e.message; upload.disabled = false; }
+    };
+    const picker = h("input", { type: "file", accept: ".xlsx", hidden: true,
+      onchange: (e) => { const file = e.target.files[0]; e.target.value = ""; if (file) importExcel(file); } });
+    const upload = h("button", { type: "button", class: "button", "aria-describedby": "recipient-excel-hint", onclick: () => picker.click() }, "Tải file Excel lên");
     const table = sheet(h("div", { class: "section-head" }, h("h2", { text: "Người nhận" }), h("p", { text: "Chỉ nhận địa chỉ @gmail.com. Mỗi địa chỉ nhận một lần cho mỗi tuần." })),
       h("div", { class: "table-scroll" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, h("th", { text: "Địa chỉ" }), h("th", { text: "Nhận báo cáo" }), h("th", { text: "Lần gửi gần đây" }), h("th", null, h("span", { class: "sr", text: "Thao tác" })))),
@@ -1606,7 +1628,9 @@
           h("td", null, h("button", { type: "button", class: "toggle", role: "switch", "aria-checked": String(r.enabled), "aria-label": `Nhận báo cáo: ${r.email}`, onclick: () => change({ email: r.email, enabled: !r.enabled }) })),
           h("td", null, r.attempts.length ? r.attempts.slice(0, 3).map((a) => h("span", { class: `chip ${a.state === "sent" ? "good" : a.state === "failed" ? "bad" : ""}`, style: { marginRight: "6px" } }, `${a.run}: ${a.state}`)) : h("span", { class: "muted", text: "Chưa gửi lần nào" })),
           h("td", { class: "num" }, h("button", { type: "button", class: "button danger", onclick: async () => { if (await confirmBox("Xoá người nhận?", [h("p", null, "Bạn có chắc chắn muốn xoá ", h("b", { text: r.email }), " khỏi danh sách nhận báo cáo?"), h("p", { text: "Có thể thêm lại sau." })], "Xoá")) change({ email: r.email, remove: true }); } }, "Xóa"))))))),
-      h("div", { style: { marginTop: "16px" } }, form), err,
+      h("div", { class: "recipient-add" }, form, upload, picker),
+      h("p", { class: "hint", id: "recipient-excel-hint", text: "Nhập nhiều địa chỉ từ tệp .xlsx (tối đa 5 MB): đặt trong cột “Gmail” hoặc “Email”, mỗi địa chỉ một dòng. Hệ thống đọc mọi trang tính đang hiện." }),
+      notice, err,
       h("p", { class: "hint source", style: { marginTop: "12px" }, text: "Nguồn: data/delivery.sqlite3 (recipients, send_attempts)" }));
     return [head, evidence(table)];
   }

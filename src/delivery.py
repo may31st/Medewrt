@@ -1,9 +1,17 @@
 """Recipients and confirmed delivery history for BC53."""
+import re
 import sqlite3
+import unicodedata
 from contextlib import closing
 from pathlib import Path
 
+import url_blocklist
+
 DATABASE = Path(__file__).resolve().parents[1] / "data" / "delivery.sqlite3"
+GMAIL = re.compile(r"[a-z0-9._%+-]+@gmail\.com")
+# Column titles that name the address column, most specific first.
+EMAIL_HEADERS = ("gmail", "địa chỉ gmail", "gmail nhân viên", "email", "e-mail", "địa chỉ email",
+                 "email nhân viên", "mail", "thư điện tử")
 
 
 def connect(path):
@@ -37,6 +45,63 @@ def recipient_settings(path=None, *, email=None, enabled=None, remove=False, add
             db.execute("UPDATE recipients SET enabled=? WHERE email=?", (int(enabled), email))
         return [{"email": email, "enabled": bool(enabled)} for email, enabled in
                 db.execute("SELECT email, enabled FROM recipients ORDER BY email")]
+
+
+def _cell_email(cell):
+    text = str(cell.value if cell.value is not None else "").strip()
+    link = (cell.hyperlink.target or "") if cell.hyperlink else ""
+    # What the sheet shows wins; Excel often keeps an old mailto: link after a cell is retyped.
+    if "@" not in text and link.casefold().startswith("mailto:"):
+        text = link.split("?")[0]
+    return text[7:].strip() if text.casefold().startswith("mailto:") else text
+
+
+def excel_emails(payload):
+    """Cell texts that should be addresses, from every visible sheet of an uploaded .xlsx."""
+    values = []
+    with url_blocklist.open_excel(payload) as workbook:
+        for sheet in workbook.worksheets:
+            if sheet.sheet_state != "visible":
+                continue
+            rows = list(sheet.iter_rows(max_col=min(sheet.max_column, 100)))
+            headings = []
+            for number, row in enumerate(rows[:10]):
+                for cell in row:
+                    title = " ".join(unicodedata.normalize("NFC", str(cell.value or "")).casefold().split())
+                    if title in EMAIL_HEADERS:
+                        headings.append((EMAIL_HEADERS.index(title), number, cell.column))
+            if headings:
+                _, number, column = min(headings)
+                found = [_cell_email(row[column - 1]) for row in rows[number + 1:]]
+                values += [text for text in found if text]
+                continue
+            found = [(cell.column, text) for row in rows for cell in row if "@" in (text := _cell_email(cell))]
+            if len({column for column, _ in found}) > 1:
+                raise ValueError(f"Trang tính “{sheet.title}” có email ở nhiều cột. "
+                                 "Hãy đặt tiêu đề “Gmail” cho cột cần nhập.")
+            values += [text for _, text in found]
+    if not values:
+        raise ValueError("Tệp Excel chưa có địa chỉ Gmail để nhập.")
+    return values
+
+
+def import_recipients(values, path=None):
+    """Adds the new Gmail addresses, switched on. Addresses already listed keep their on/off state."""
+    added = duplicates = 0
+    invalid = []
+    with closing(connect(path or DATABASE)) as db, db:
+        known = {email.casefold() for (email,) in db.execute("SELECT email FROM recipients")}
+        for value in values:
+            email = value.strip().lower()  # Google sign-in compares in lower case
+            if not GMAIL.fullmatch(email):
+                invalid.append(value[:80])
+            elif email in known:
+                duplicates += 1
+            else:
+                db.execute("INSERT INTO recipients VALUES (?, 1)", (email,))
+                known.add(email)
+                added += 1
+    return dict(added=added, duplicates=duplicates, invalid=len(invalid), invalid_samples=invalid[:5])
 
 
 def delivery_history(path=None, *, run_id=None):
