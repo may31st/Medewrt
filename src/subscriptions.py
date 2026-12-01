@@ -275,27 +275,152 @@ def public_base_url():
     return "http://localhost:8768"
 
 
-def compose(week, sections, base_url=None, test=False):
-    end = date.fromisoformat(week) + timedelta(days=6)
+EMAIL_TOP = 5
+
+
+def report_row(story):
+    """A dashboard story back in the weekly Excel row shape (same columns as BC53.xlsx)."""
+    import countries
+    from weekly_report import BOTH_SCOPES, MISSING
+
+    scopes = [s for s in story.get("scopes") or [] if s and s != MISSING]
+    basis = (story.get("evidence") or {}).get("country_basis")
+    return dict(title=story.get("title") or MISSING, summary=story.get("summary") or MISSING,
+                scopes=BOTH_SCOPES if len(set(scopes)) == 2 else scopes[0] if scopes else MISSING,
+                dimension=story.get("dimension") or MISSING,
+                country=story.get("country_cell") or story.get("country") or MISSING,
+                country_basis=countries.BASIS_NOTE.get(basis, "") if story.get("country_code") else "",
+                language=story.get("language") or MISSING, url=story.get("url") or "",
+                links="\n".join(story.get("links") or []), published=story.get("published") or MISSING,
+                observed=story.get("observed") or "", independent=story.get("independent"), score=story.get("score"),
+                specifications=story.get("specifications") or "", feedback=story.get("feedback") or "",
+                check="\n".join(story.get("check") or []), groups=", ".join(story.get("groups") or []) or MISSING,
+                item_id=story.get("id"), rank=story.get("rank") or 10 ** 6)
+
+
+def section_rows(section, stories):
+    """The run's stories as weekly rows, in the official report order."""
+    by_id = {s["id"]: s for s in stories or []}
+    rows = [report_row(by_id.get(item["id"]) or item) for item in section["items"]]
+    return sorted(rows, key=lambda row: row["rank"])
+
+
+def attachment_name(section, week):
+    slug = re.sub(r"[^a-z0-9]+", "-", fold(section["name"])).strip("-")[:40] or "lich"
+    return f"MediReport-{slug}-{week}.xlsx"
+
+
+def section_workbook(section, rows, period):
+    from io import BytesIO
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font
+
+    from baseline_report import append_text
+    from weekly_report import NAVY, _print_setup, write_list_sheet
+
+    book = Workbook()
+    book.properties.title = f"MediReport · {section['name']} · Kỳ {period}"
+    book.properties.creator = "Hệ thống báo cáo MediReport"
+    book.active.title = "Danh sách tin"
+    write_list_sheet(book.active, rows, period)
+    info = book.create_sheet("Thông tin lịch")
+    info.column_dimensions["A"].width, info.column_dimensions["B"].width = 22, 80
+    for label, value in (("Lịch", section["name"]), ("Bộ lọc", filters_label(section["filters"])), ("Kỳ", period),
+                         ("Số tin khớp bộ lọc", section["matched"]), ("Số tin trong file", len(rows)),
+                         ("Ghi chú", "Tin đã gửi ở kỳ trước của lịch này không lặp lại. Thứ tự theo báo cáo tuần.")):
+        append_text(info, [label, value])
+        for cell in info[info.max_row]:
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+        info.cell(info.max_row, 1).font = Font(name="Calibri", size=11, bold=True, color=NAVY)
+    _print_setup(info, f"MediReport · {section['name']}", landscape=False)
+    out = BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def compose(week, sections, base_url=None, test=False, stories=None):
+    """Same layout as the weekly report email: top 5 stories per schedule, the full list in the Excel attachment."""
+    from html import escape
+
+    import weekly_report as W
+
+    monday = date.fromisoformat(str(week))
+    end = monday + timedelta(days=6)
+    period = f"{monday:%d/%m}–{end:%d/%m/%Y}"
+    long_period = f"{monday:%d/%m} – {end:%d/%m/%Y}"
+    if stories is None:
+        stories = report_rows(monday) or []
+    base = base_url or public_base_url()
     prefix = "[MediReport] Thử lịch" if test else "[MediReport] Lịch theo dõi"
+    names = ", ".join(s["name"] for s in sections)
     label = sections[0]["name"] if len(sections) == 1 else f"{len(sections)} lịch"
-    period = f"{date.fromisoformat(week):%d/%m}–{end:%d/%m/%Y}"
     email = EmailMessage()
-    email["Subject"] = f'{prefix} · {label} · {period}'
-    lines = [f"Kỳ {period}"]
+    email["Subject"] = f"{prefix}: {label} | Kỳ {period}"
+    p = "margin:0 0 10px;font-size:14px;line-height:1.6;color:#1f2a44;"
+    small = "margin:0 0 6px;font-size:13px;color:#5b6475;"
+    link = "color:#1a4fa0;"
+    th = "padding:8px;font-size:12px;font-weight:bold;color:#5b6475;text-align:left;border-bottom:2px solid #1f2a44;"
+    intro = f"Hệ thống MediReport xin gửi Anh/Chị tin theo lịch {names} kỳ {long_period}."
+    text = [W.GREETING, "", intro]
+    html = [f'<p style="{p}">{escape(W.GREETING)}</p>',
+            f'<p style="{p}">Hệ thống MediReport xin gửi Anh/Chị tin theo lịch <b>{escape(names)}</b> kỳ '
+            f'<b>{escape(long_period)}</b>.</p>']
+    if test:
+        text.append("Đây là thư thử, dùng báo cáo tuần gần nhất.")
+        html.append(f'<p style="{small}">Đây là thư thử, dùng báo cáo tuần gần nhất.</p>')
+    attachments, preheader = [], ""
     for section in sections:
-        lines += ["", section["name"], filters_label(section["filters"])]
-        if not section["items"]:
-            lines.append("Không có tin mới khớp bộ lọc." if not section["matched"]
-                         else "Kỳ này đã đạt giới hạn số tin trong email.")
-        for i, item in enumerate(section["items"], 1):
-            meta = [item["country"], ", ".join(item["platforms"])]
-            if item["level"] is not None:
-                meta.append(f"Hữu ích {item['level']:.2f}/3")
-            lines.extend(("", f"{i}. {item['title']}", " · ".join(filter(None, meta)), item["summary"], item["url"]))
-        page = f"{base_url or public_base_url()}/#/subscriptions?id={section['id']}"
-        lines.extend(("", f"Sửa lịch: {page}", f"Tắt lịch: {page}&action=disable"))
-    email.set_content("\n".join(lines))
+        rows = section_rows(section, stories)
+        page = f"{base}/#/subscriptions?id={section['id']}"
+        filters = filters_label(section["filters"])
+        text += ["", section["name"], "=" * 60, f"Bộ lọc: {filters}"]
+        html.append(f'<h2 style="font-size:16px;color:#1f2a44;margin:22px 0 6px;">{escape(section["name"])}</h2>'
+                    f'<p style="{small}">Bộ lọc: {escape(filters)}</p>')
+        if not rows:
+            note = ("Không có tin mới khớp bộ lọc." if not section["matched"]
+                    else "Các tin khớp bộ lọc đã được gửi ở kỳ trước.")
+            text.append(note)
+            html.append(f'<p style="{p}">{escape(note)}</p>')
+        else:
+            name = attachment_name(section, monday)
+            attachments.append((name, section_workbook(section, rows, period)))
+            counts = f"Kỳ này có {section['matched']} tin khớp bộ lọc. "
+            counts += (f"Danh sách đầy đủ có trong file đính kèm {name}." if len(rows) == section["matched"] else
+                       f"File đính kèm {name} gồm {len(rows)} tin điểm cao nhất theo giới hạn số tin của lịch, "
+                       "không lặp tin đã gửi ở kỳ trước.")
+            top = rows[:W.EMAIL_TOP]
+            preheader = preheader or f"{len(top)} tin nổi bật kỳ {long_period}: {top[0]['title']}"
+            text += [counts, "", f"{len(top)} tin nổi bật", "-" * 60]
+            for index, row in enumerate(top, 1):
+                text.append(f"{index}. {row['title']}")
+                meta = " | ".join(f"{k}: {v}" for k, v in W._meta(row))
+                if meta:
+                    text.append(f"   {meta}")
+                text.append(f"   {W._shown(row.get('summary')) or 'Tóm tắt đang chờ kiểm tra; xem link gốc.'}")
+                if note := W._check_note(row):
+                    text.append(f"   Cần kiểm tra: {note}")
+                text += [f"   Link: {row['url']}", ""]
+            html.append(
+                f'<p style="{small}">{escape(counts)}</p>'
+                f'<h3 style="font-size:15px;color:#1f2a44;margin:14px 0 8px;">{len(top)} tin nổi bật</h3>'
+                '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                'style="border-collapse:collapse;border:1px solid #e3e8f0;">'
+                f'<tr class="bc-head" style="background:#f0f3f8;"><th style="{th}text-align:center;">STT</th>'
+                f'<th style="{th}">Nội dung</th><th class="bc-meta-h" style="{th}">Thông tin</th></tr>'
+                f'{"".join(W.story_rows_html(top))}</table>')
+        text += [f"Sửa lịch: {page}", f"Tắt lịch: {page}&action=disable"]
+        html.append(f'<p style="{small}margin-top:10px;"><a href="{escape(page, quote=True)}" style="{link}">Sửa lịch</a>'
+                    f' · <a href="{escape(page + "&action=disable", quote=True)}" style="{link}">Tắt lịch</a></p>')
+    text += ["", W.DISCLAIMER, "", *W.SIGNATURE, "", W.AUTO_NOTE]
+    html.append(f'<p style="{p}margin-top:18px;">{escape(W.SIGNATURE[0])}<br><b>{escape(W.SIGNATURE[1])}</b></p>')
+    title = sections[0]["name"] if len(sections) == 1 else f"{len(sections)} lịch theo dõi"
+    email.set_content("\n".join(text))
+    email.add_alternative(W.email_document(preheader or f"Lịch theo dõi kỳ {long_period}", "MEDIREPORT · LỊCH THEO DÕI",
+                                           title, f"Kỳ {long_period}", "".join(html)), subtype="html")
+    for name, payload in attachments:
+        email.add_attachment(payload, maintype="application",
+                             subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename=name)
     return email
 
 

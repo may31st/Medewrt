@@ -1888,12 +1888,72 @@ def email_text(monday, rows, overview):
     return "\n".join(lines)
 
 
+def story_rows_html(rows):
+    """Table rows (STT · Nội dung · Thông tin) of the weekly email; reused by personal schedule emails."""
+    from html import escape
+    trs = []
+    for index, row in enumerate(rows, 1):
+        url = row["url"] if str(row["url"]).startswith(("http://", "https://")) else ""
+        title = escape(row["title"])
+        title = (f"<a href=\"{escape(url, quote=True)}\" style=\"color:#1a4fa0;text-decoration:none;\">{title}</a>"
+                 if url else title)
+        summary = escape(_shown(row.get("summary")) or "Tóm tắt đang chờ kiểm tra; xem link gốc.")
+        note = _check_note(row)
+        note_html = (f"<div style=\"margin-top:6px;font-size:12px;color:#9a5b00;\">Cần kiểm tra: {escape(note)}</div>"
+                     if note else "")
+        meta = "".join(f"<div style=\"margin-bottom:4px;\"><span style=\"color:#8a93a3;\">{escape(k)}</span><br>"
+                       f"{escape(v)}</div>" for k, v in _meta(row))
+        shade = "#ffffff" if index % 2 else "#f7f9fc"
+        trs.append(
+            f"<tr style=\"background:{shade};\">"
+            f"<td class=\"bc-num\" valign=\"top\" style=\"padding:12px 8px;border-bottom:1px solid #e3e8f0;"
+            f"font-size:16px;font-weight:bold;color:#1f2a44;text-align:center;width:28px;\">{index}</td>"
+            f"<td class=\"bc-content\" valign=\"top\" style=\"padding:12px 8px;border-bottom:1px solid #e3e8f0;\">"
+            f"<div style=\"font-size:15px;font-weight:bold;line-height:1.4;margin-bottom:6px;\">{title}</div>"
+            f"<div style=\"font-size:13px;line-height:1.55;color:#33405a;\">{summary}</div>{note_html}</td>"
+            f"<td class=\"bc-meta\" valign=\"top\" style=\"padding:12px 8px;border-bottom:1px solid #e3e8f0;"
+            f"font-size:12px;color:#33405a;width:140px;\">{meta}</td></tr>")
+    return trs
+
+
+def email_document(preheader, kicker, title, period_line, body):
+    """Email shell shared by the weekly report and personal schedules: navy header, white card, disclaimer footer."""
+    from html import escape
+    font = "font-family:Arial,'Segoe UI',Helvetica,sans-serif;"
+    return (
+        "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        # Phones: the "Thông tin" column moves under the story instead of squeezing it (Gmail app and iOS Mail
+        # honour this; clients that drop <style> keep the 3-column table).
+        "<style>@media only screen and (max-width:600px){"
+        "tr.bc-head{display:none!important;}"
+        "td.bc-num,td.bc-content,td.bc-meta{display:block!important;width:auto!important;border-bottom:none!important;}"
+        "td.bc-num{text-align:left!important;padding:14px 10px 0!important;font-size:13px!important;color:#5b6475!important;}"
+        "td.bc-content{padding:4px 10px 6px!important;}"
+        "td.bc-meta{padding:0 10px 14px!important;border-bottom:1px solid #e3e8f0!important;}"
+        "td.bc-meta div{display:inline-block;margin:0 14px 4px 0!important;}}</style></head>"
+        f"<body style=\"margin:0;padding:0;background:#eef2f7;{font}\">"
+        f"<div style=\"display:none;max-height:0;overflow:hidden;opacity:0;\">{escape(preheader)}</div>"
+        "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#eef2f7;\">"
+        "<tr><td align=\"center\" style=\"padding:20px 10px;\">"
+        "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "
+        "style=\"max-width:720px;background:#ffffff;border-radius:8px;\">"
+        "<tr><td style=\"background:#1f2a44;border-radius:8px 8px 0 0;padding:18px 22px;\">"
+        f"<div style=\"font-size:12px;letter-spacing:1px;color:#b9c4d8;\">{escape(kicker)}</div>"
+        "<div style=\"font-size:19px;font-weight:bold;color:#ffffff;margin-top:4px;\">"
+        f"{escape(title)}</div>"
+        f"<div style=\"font-size:13px;color:#dfe6f2;margin-top:4px;\">{escape(period_line)}</div></td></tr>"
+        f"<tr><td style=\"padding:20px 22px 22px;\">{body}</td></tr>"
+        "<tr><td style=\"padding:14px 22px;border-top:1px solid #e3e8f0;font-size:12px;color:#8a93a3;"
+        f"line-height:1.5;\">{escape(DISCLAIMER)}<br>{escape(AUTO_NOTE)}</td></tr>"
+        "</table></td></tr></table></body></html>")
+
+
 def email_html(monday, rows, overview):
     """HTML part: inline styles and table layout only, so Gmail and Outlook render it the same."""
     from html import escape
     long_period, _ = _period(monday)
-    font = "font-family:Arial,'Segoe UI',Helvetica,sans-serif;"
-    p = "margin:0 0 10px;font-size:14px;line-height:1.6;color:#1f2a44;"
+    p ="margin:0 0 10px;font-size:14px;line-height:1.6;color:#1f2a44;"
     greeting = f"<p style=\"{p}\">{escape(GREETING)}</p>"
     closing = (f"<p style=\"{p}margin-top:18px;\">{escape(SIGNATURE[0])}<br><b>{escape(SIGNATURE[1])}</b></p>")
     if not rows:
@@ -1905,28 +1965,7 @@ def email_html(monday, rows, overview):
         head, dims = _overview_line(rows, overview)
         top, score_note = _email_selection(rows, overview)
         score_html = f'<p style="{p}">{escape(score_note)}</p>' if score_note else ""
-        trs = []
-        for index, row in enumerate(top, 1):
-            url = row["url"] if str(row["url"]).startswith(("http://", "https://")) else ""
-            title = escape(row["title"])
-            title = (f"<a href=\"{escape(url, quote=True)}\" style=\"color:#1a4fa0;text-decoration:none;\">{title}</a>"
-                     if url else title)
-            summary = escape(_shown(row.get("summary")) or "Tóm tắt đang chờ kiểm tra; xem link gốc.")
-            note = _check_note(row)
-            note_html = (f"<div style=\"margin-top:6px;font-size:12px;color:#9a5b00;\">Cần kiểm tra: {escape(note)}</div>"
-                         if note else "")
-            meta = "".join(f"<div style=\"margin-bottom:4px;\"><span style=\"color:#8a93a3;\">{escape(k)}</span><br>"
-                           f"{escape(v)}</div>" for k, v in _meta(row))
-            shade = "#ffffff" if index % 2 else "#f7f9fc"
-            trs.append(
-                f"<tr style=\"background:{shade};\">"
-                f"<td class=\"bc-num\" valign=\"top\" style=\"padding:12px 8px;border-bottom:1px solid #e3e8f0;"
-                f"font-size:16px;font-weight:bold;color:#1f2a44;text-align:center;width:28px;\">{index}</td>"
-                f"<td class=\"bc-content\" valign=\"top\" style=\"padding:12px 8px;border-bottom:1px solid #e3e8f0;\">"
-                f"<div style=\"font-size:15px;font-weight:bold;line-height:1.4;margin-bottom:6px;\">{title}</div>"
-                f"<div style=\"font-size:13px;line-height:1.55;color:#33405a;\">{summary}</div>{note_html}</td>"
-                f"<td class=\"bc-meta\" valign=\"top\" style=\"padding:12px 8px;border-bottom:1px solid #e3e8f0;"
-                f"font-size:12px;color:#33405a;width:140px;\">{meta}</td></tr>")
+        trs = story_rows_html(top)
         dims_html = (f"<p style=\"margin:0 0 6px;font-size:13px;color:#5b6475;\">Số tin theo nhóm: "
                      f"{escape(' · '.join(dims))}.</p>" if dims else "")
         th = ("padding:8px;font-size:12px;font-weight:bold;color:#5b6475;text-align:left;"
@@ -1948,33 +1987,8 @@ def email_html(monday, rows, overview):
             f"<p style=\"{p}margin-top:18px;\">File đính kèm <b>{ATTACHMENT}-{monday}.xlsx</b> gồm sheet \"Danh sách tin\" "
             f"({len(rows)} tin, xếp theo điểm từ cao xuống thấp) và sheet \"Tổng hợp kỳ\".</p>{closing}")
         preheader = f"{len(top)} tin nổi bật kỳ {long_period}: {rows[0]['title']}"
-    return (
-        "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        # Phones: the "Thông tin" column moves under the story instead of squeezing it (Gmail app and iOS Mail
-        # honour this; clients that drop <style> keep the 3-column table).
-        "<style>@media only screen and (max-width:600px){"
-        "tr.bc-head{display:none!important;}"
-        "td.bc-num,td.bc-content,td.bc-meta{display:block!important;width:auto!important;border-bottom:none!important;}"
-        "td.bc-num{text-align:left!important;padding:14px 10px 0!important;font-size:13px!important;color:#5b6475!important;}"
-        "td.bc-content{padding:4px 10px 6px!important;}"
-        "td.bc-meta{padding:0 10px 14px!important;border-bottom:1px solid #e3e8f0!important;}"
-        "td.bc-meta div{display:inline-block;margin:0 14px 4px 0!important;}}</style></head>"
-        f"<body style=\"margin:0;padding:0;background:#eef2f7;{font}\">"
-        f"<div style=\"display:none;max-height:0;overflow:hidden;opacity:0;\">{escape(preheader)}</div>"
-        "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#eef2f7;\">"
-        "<tr><td align=\"center\" style=\"padding:20px 10px;\">"
-        "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "
-        "style=\"max-width:720px;background:#ffffff;border-radius:8px;\">"
-        "<tr><td style=\"background:#1f2a44;border-radius:8px 8px 0 0;padding:18px 22px;\">"
-        "<div style=\"font-size:12px;letter-spacing:1px;color:#b9c4d8;\">MEDIREPORT · BÁO CÁO TUẦN</div>"
-        "<div style=\"font-size:19px;font-weight:bold;color:#ffffff;margin-top:4px;\">"
-        "Xu hướng thị trường ở cữ và chăm sóc sau sinh</div>"
-        f"<div style=\"font-size:13px;color:#dfe6f2;margin-top:4px;\">Kỳ {escape(long_period)}</div></td></tr>"
-        f"<tr><td style=\"padding:20px 22px 22px;\">{body}</td></tr>"
-        "<tr><td style=\"padding:14px 22px;border-top:1px solid #e3e8f0;font-size:12px;color:#8a93a3;"
-        f"line-height:1.5;\">{escape(DISCLAIMER)}<br>{escape(AUTO_NOTE)}</td></tr>"
-        "</table></td></tr></table></body></html>")
+    return email_document(preheader, "MEDIREPORT · BÁO CÁO TUẦN", "Xu hướng thị trường ở cữ và chăm sóc sau sinh",
+                          f"Kỳ {long_period}", body)
 
 
 def compose_email(monday, rows, overview, attachment):

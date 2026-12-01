@@ -19,6 +19,10 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(sub, "enabled_recipients", lambda: {STAFF["email"], OTHER["email"]})
 
 
+def plain(message):
+    return message.get_body(preferencelist=("plain",)).get_content()
+
+
 def create(name="Lịch ở cữ", user=STAFF, **fields):
     return sub.change(user, {"action": "create", "name": name, **fields}, now=CREATED)
 
@@ -81,7 +85,7 @@ def test_dispatch_waits_for_report_and_sends_empty_once(monkeypatch):
         list(pool.map(lambda _: sub.dispatch(DUE, send=send), range(2)))
     assert len(sent) == 1
     assert sent[0][1] == STAFF["email"]
-    assert "Không có tin mới" in sent[0][2].get_content()
+    assert "Không có tin mới" in plain(sent[0][2])
     for item in (first, second):
         assert sub.history(STAFF, item["id"])[0]["status"] == "sent"
 
@@ -246,8 +250,40 @@ def test_email_links_use_public_dashboard_origin(monkeypatch):
     section = dict(id="abc", name="Lịch", filters={}, items=[], matched=0)
     monkeypatch.setattr(dashboard_auth, "_env", lambda: {
         "BC53_DASHBOARD_OAUTH_REDIRECT_URI": "https://report.example.com/auth/google/callback"})
-    body = sub.compose("2026-11-23", [section]).get_content()
+    body = plain(sub.compose("2026-11-23", [section], stories=[]))
     assert "https://report.example.com/#/subscriptions?id=abc" in body
     assert "localhost" not in body
     monkeypatch.setattr(dashboard_auth, "_env", lambda: {})
-    assert "http://localhost:8768/#/subscriptions?id=abc" in sub.compose("2026-11-23", [section]).get_content()
+    assert "http://localhost:8768/#/subscriptions?id=abc" in plain(sub.compose("2026-11-23", [section], stories=[]))
+
+
+def test_email_matches_weekly_layout_top_five_and_excel(monkeypatch):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    import dashboard_auth
+
+    monkeypatch.setattr(dashboard_auth, "_env", lambda: {})
+    stories = [dict(id=f"s{i}", rank=10 - i, title=f"Tin {i}", summary=f"Tóm tắt {i}", scopes=["Ở cữ"],
+                    dimension="Dịch vụ mới", country="Hàn Quốc", country_cell="Hàn Quốc", country_code="KR",
+                    language="Tiếng Hàn", url=f"https://news.example/{i}", links=[], published="2026-11-25",
+                    observed="2026-11-25", independent=1, score=2.0, check=[], groups=["Mạng xã hội"])
+               for i in range(7)]
+    items = [dict(id=s["id"], title=s["title"]) for s in stories]
+    section = dict(id="abc", name="Lịch ở cữ MXH", filters={}, items=items, matched=9)
+    message = sub.compose("2026-11-23", [section], stories=stories)
+    assert message["Subject"] == "[MediReport] Lịch theo dõi: Lịch ở cữ MXH | Kỳ 23/11–29/11/2026"
+    html = message.get_body(preferencelist=("html",)).get_content()
+    assert "MEDIREPORT · LỊCH THEO DÕI" in html and html.count('class="bc-num"') == 5
+    assert html.index("Tin 6") < html.index("Tin 2")  # report order, not stored order
+    assert "Tin 1" not in html and "gồm 7 tin điểm cao nhất" in html
+    text = plain(message)
+    assert "5 tin nổi bật" in text and "Quốc gia: Hàn Quốc" in text
+    files = [part for part in message.iter_attachments()]
+    assert [part.get_filename() for part in files] == ["MediReport-lich-o-cu-mxh-2026-11-23.xlsx"]
+    book = load_workbook(BytesIO(files[0].get_content()))
+    assert book.sheetnames == ["Danh sách tin", "Thông tin lịch"]
+    sheet = book["Danh sách tin"]
+    assert [sheet.cell(r, 2).value for r in range(2, 9)] == [f"Tin {i}" for i in range(6, -1, -1)]
+    assert sheet.cell(1, 2).value == "Tiêu đề" and sheet.cell(2, 8).hyperlink.target == "https://news.example/6"
