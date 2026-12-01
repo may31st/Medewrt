@@ -573,8 +573,7 @@
       if (params[key]) query.set(key, params[key]);
     }
     if (params.follow) query.set("filters", params.follow);
-    const isAdmin = me.role === "admin";
-    const tabs = ["list", "funnel", "compare", "email", ...(isAdmin ? ["scope-review"] : [])];
+    const tabs = ["list", "funnel", "compare", "email"];
     const tab = mondays.length === 1 && tabs.includes(params.tab) ? params.tab : "list";
     const request = new URLSearchParams(query);
     request.set("weeks", mondays.join(","));
@@ -602,58 +601,12 @@
       single ? h("dl", { class: "facts report-facts" }, [
         ["Tin trong báo cáo", num(single.meta.in_file)], ["Tin đã sàng lọc", num(single.meta.stories)], ["Bài thu được", num(single.meta.collected)],
       ].map(([k, v]) => h("div", null, h("dt", { text: k }), h("dd", { text: v })))) : null,
-      single ? h("div", { class: "tabs", role: "tablist" }, [["list", "Danh sách tin"], ["funnel", "Phễu sàng lọc"], ["compare", "So sánh xếp hạng"], ["email", "Email"], ...(isAdmin ? [["scope-review", "Rà phạm vi"]] : [])].map(([k, l]) =>
+      single ? h("div", { class: "tabs", role: "tablist" }, [["list", "Danh sách tin"], ["funnel", "Phễu sàng lọc"], ["compare", "So sánh xếp hạng"], ["email", "Email"]].map(([k, l]) =>
         h("button", { role: "tab", type: "button", "aria-selected": String(tab === k), onclick: () => setParams({ tab: k === "list" ? null : k }) }, l))) : null);
     if (tab === "funnel") { const f = funnel(single); evidence(f[0]); return [head, f]; }
     if (tab === "compare") return [head, compare(single)];
     if (tab === "email") return [head, await emailView(single)];
-    if (tab === "scope-review") return [head, await scopeReview(single.meta.monday)];
     return [head, evidence(storyList(result, params, setParams, !single))];
-  }
-
-  async function scopeReview(week) {
-    const panel = sheet();
-    const labels = { exclude: "Đề xuất loại", keep: "Đề xuất giữ", pending: "Cần rà thêm" };
-    const statuses = { exclude: "Đã duyệt loại", keep: "Đã duyệt giữ", pending: "Cần rà thêm" };
-    const url = "/api/scope-review";
-    async function render(message = "") {
-      const { items } = await api(url + "?week=" + encodeURIComponent(week));
-      const feedback = h("p", { role: "status", text: message });
-      const entries = items.map((item) => ({
-        item,
-        select: h("input", { type: "checkbox", "aria-label": `Chọn tin ${item.rank}` }),
-      }));
-      const selectAll = h("button", { class: "button", type: "button", onclick: () => {
-        for (const entry of entries) entry.select.checked = entry.item.proposal === "exclude" && !entry.item.decision;
-      } }, "Chọn đề xuất loại chưa duyệt");
-      const actions = [["keep", "Duyệt giữ"], ["exclude", "Duyệt loại"], ["pending", "Để rà thêm"]].map(([decision, label]) =>
-        h("button", { class: "button", type: "button", onclick: async () => {
-          const ids = entries.filter((entry) => entry.select.checked).map((entry) => entry.item.id);
-          if (!ids.length) { feedback.textContent = "Hãy chọn ít nhất một tin."; return; }
-          if (decision === "exclude" && !await confirmBox("Duyệt loại các tin đã chọn?",
-            [h("p", { text: `Lưu quyết định rà soát cho ${ids.length} tin.` })], "Duyệt loại")) return;
-          actions.forEach((button) => { button.disabled = true; });
-          try {
-            const result = await post(url, { week, ids, decision });
-            await render(`Đã lưu quyết định cho ${result.saved} tin.`);
-          } catch (error) {
-            feedback.textContent = error.message;
-            actions.forEach((button) => { button.disabled = false; });
-          }
-        } }, label));
-      panel.replaceChildren(h("h2", { text: "Rà phạm vi" }), feedback,
-        items.length ? h("p", { class: "muted", text: `${items.filter((item) => !item.decision).length} tin chờ duyệt · Quyết định lưu riêng cho kỳ này.` }) :
-          h("p", { text: "Kỳ này chưa có danh sách rà phạm vi." }),
-        items.length ? h("div", { class: "filters" }, selectAll, actions) : null,
-        entries.map(({ item, select }) => h("section", { class: "sheet" },
-          h("label", null, select, h("strong", { text: ` ${item.rank}. ${item.title}` })),
-          h("p", { text: [labels[item.proposal], statuses[item.decision], item.reason].filter(Boolean).join(" · ") }),
-          item.excerpt ? h("details", null, h("summary", { text: "Đoạn nguồn" }), h("p", { text: item.excerpt })) :
-            h("p", { class: "muted", text: "Chưa có đoạn nguồn dùng để rà." }),
-          item.url ? h("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", text: "Mở nguồn gốc" }) : null)));
-    }
-    await render();
-    return panel;
   }
 
   function storyList(result, params, setParams, multi) {
