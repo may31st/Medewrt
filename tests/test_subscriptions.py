@@ -238,3 +238,16 @@ def test_export_respects_owner_and_writes_title_as_text(monkeypatch):
         assert (cell.value, cell.data_type) == ("=1+1", "s")
     finally:
         book.close()
+
+
+def test_email_links_use_public_dashboard_origin(monkeypatch):
+    import dashboard_auth
+
+    section = dict(id="abc", name="Lịch", filters={}, items=[], matched=0)
+    monkeypatch.setattr(dashboard_auth, "_env", lambda: {
+        "BC53_DASHBOARD_OAUTH_REDIRECT_URI": "https://report.example.com/auth/google/callback"})
+    body = sub.compose("2026-11-23", [section]).get_content()
+    assert "https://report.example.com/#/subscriptions?id=abc" in body
+    assert "localhost" not in body
+    monkeypatch.setattr(dashboard_auth, "_env", lambda: {})
+    assert "http://localhost:8768/#/subscriptions?id=abc" in sub.compose("2026-11-23", [section]).get_content()

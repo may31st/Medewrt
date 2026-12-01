@@ -265,7 +265,17 @@ def digest_item(story):
                 platforms=story.get("platforms") or [], level=level, url=url)
 
 
-def compose(week, sections, base_url="http://localhost:8768", test=False):
+def public_base_url():
+    """Dashboard origin for links in emails: the Google callback's origin, else the local dashboard."""
+    import dashboard_auth
+
+    configured = urlsplit(dashboard_auth._env().get("BC53_DASHBOARD_OAUTH_REDIRECT_URI", ""))
+    if configured.scheme == "https" and configured.hostname:
+        return f"https://{configured.netloc}"
+    return "http://localhost:8768"
+
+
+def compose(week, sections, base_url=None, test=False):
     end = date.fromisoformat(week) + timedelta(days=6)
     prefix = "[MediReport] Thử lịch" if test else "[MediReport] Lịch theo dõi"
     label = sections[0]["name"] if len(sections) == 1 else f"{len(sections)} lịch"
@@ -283,7 +293,7 @@ def compose(week, sections, base_url="http://localhost:8768", test=False):
             if item["level"] is not None:
                 meta.append(f"Hữu ích {item['level']:.2f}/3")
             lines.extend(("", f"{i}. {item['title']}", " · ".join(filter(None, meta)), item["summary"], item["url"]))
-        page = f"{base_url}/#/subscriptions?id={section['id']}"
+        page = f"{base_url or public_base_url()}/#/subscriptions?id={section['id']}"
         lines.extend(("", f"Sửa lịch: {page}", f"Tắt lịch: {page}&action=disable"))
     email.set_content("\n".join(lines))
     return email

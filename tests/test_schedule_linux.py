@@ -76,7 +76,9 @@ def test_lightsail_units_catch_up_and_send_after_cutoff():
     from pathlib import Path
 
     units = Path(__file__).resolve().parents[1] / "deploy" / "lightsail"
-    for name in ("cutoff", "report"):
+    for name in ("cutoff", "report", "digests"):
         assert "Persistent=true" in (units / f"medireport-{name}.timer").read_text(encoding="utf-8").splitlines()
     report = (units / "medireport-report.service").read_text(encoding="utf-8")
     assert "After=network-online.target medireport-cutoff.service" in report.splitlines()
+    digests = (units / "medireport-digests.service").read_text(encoding="utf-8")
+    assert "weekly-linux.lock" in digests and "src/subscriptions.py dispatch" in digests
