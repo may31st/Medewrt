@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import time
 from contextlib import closing
@@ -22,6 +21,7 @@ from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
 
 
+import store
 from apify_sources import ApifyBudget
 from article_text import Robots, enrich
 from countries import affiliation_country, attribute
@@ -49,10 +49,8 @@ NCBI = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 
 
 def connect(path, check_same_thread=True):
-    db = sqlite3.connect(path, check_same_thread=check_same_thread)
-    db.execute("PRAGMA foreign_keys=ON")
-    if str(path) != ":memory:":
-        db.execute("PRAGMA journal_mode=WAL")  # worker threads read while the main thread writes
+    # WAL: worker threads read while the main thread writes
+    db = store.connect(path, check_same_thread=check_same_thread, foreign_keys=True, wal=True)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS items (
             url TEXT PRIMARY KEY, last_hash TEXT NOT NULL, observed_at TEXT NOT NULL
@@ -73,7 +71,7 @@ def connect(path, check_same_thread=True):
         -- 03/12/2026: "newest revision per URL" (export, route_health) scanned the table once per row: 42.6 s -> 46 ms
         CREATE INDEX IF NOT EXISTS revisions_url_id ON revisions(url, id);
     """)
-    if "duration_ms" not in {row[1] for row in db.execute("PRAGMA table_info(runs)")}:
+    if "duration_ms" not in store.columns(db, "runs"):
         db.execute("ALTER TABLE runs ADD COLUMN duration_ms INTEGER")
     return db
 

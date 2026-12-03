@@ -66,6 +66,45 @@ class CompareBot(unittest.TestCase):
         self.assertEqual(o["interpreted"]["period"], "tuần 16/11/2026 so với tuần 09/11/2026")
         self.assertEqual([x["stage"] for x in o["calls"]], ["chat_route"])  # chỉ router; số liệu tính bằng mã
 
+    def test_selected_story_does_not_scope_questions_about_report_totals(self):
+        selected = "b" * 64
+        old = {"filters": {"countries": ["JP"]}}
+        item_turn = dict(question="Vì sao tin này đứng top 1?", intent="explain_rank", item_id=selected)
+        question = "So sánh số tin kỳ 16–22/11/2026 với kỳ 09–15/11/2026."
+
+        def classify(data):
+            self.assertFalse(data["selected_item"])
+            self.assertEqual(data["previous"], {})
+            self.assertNotIn("recent_turns", data)
+            return route(intent="item_question")
+
+        bot = C.Chatbot("luna", luna=FakeLuna(chat_route=classify), index_path=self.path, today=date(2026, 11, 26))
+        compared = bot.ask(question, item_id=selected, state=old, history=[item_turn])
+        self.assertEqual(compared["intent"], "compare_periods")
+        self.assertEqual((compared["compare"]["b"]["matched"], compared["compare"]["a"]["matched"]), (2, 1))
+
+        bot = C.Chatbot("luna", luna=FakeLuna(chat_route=route(intent="item_question", countries=["VN"], period="custom",
+                                                             date_from="2026-11-09", date_to="2026-11-15")),
+                        index_path=self.path, today=date(2026, 11, 26))
+        counted = bot.ask("Trong kỳ mới có bao nhiêu tin của Việt Nam", item_id=selected,
+                          state=compared["state"], history=[dict(question=question, intent="compare_periods")])
+        self.assertEqual(counted["intent"], "stats")
+        self.assertEqual(counted["stats"]["total"], 1)
+        self.assertEqual(counted["refs"][0]["id"], "c" * 64)
+
+    def test_rank_explanation_can_mention_the_previous_period_with_a_story_selected(self):
+        luna = FakeLuna(chat_route=route(intent="explain_rank", period="latest_week"))
+        bot = C.Chatbot("luna", luna=luna, index_path=self.path, today=date(2026, 11, 26))
+        o = bot.ask("Vì sao tin này xếp hạng cao so với kỳ trước?", item_id="a" * 64)
+        self.assertEqual(o["intent"], "explain_rank")
+
+    def test_count_in_a_selected_story_can_still_refer_to_its_content(self):
+        luna = FakeLuna(chat_route=route(intent="item_question"), chat_item=dict(found=False, points=[], quotes=[]))
+        bot = C.Chatbot("luna", luna=luna, index_path=self.path, today=date(2026, 11, 26))
+        o = bot.ask("Bài này nói có bao nhiêu trung tâm công lập?", item_id="a" * 64)
+        self.assertEqual(o["intent"], "item_question")
+        self.assertTrue(luna.seen["chat_route"]["selected_item"])
+
     def test_country_filter_applies_to_both_periods(self):
         luna = FakeLuna(chat_route=route(intent="compare_periods", countries=["KR"]))
         bot = C.Chatbot("luna", luna=luna, embed=fake_embed, index_path=self.path, today=date(2026, 11, 26))
@@ -164,8 +203,46 @@ class Features(unittest.TestCase):
         self.assertEqual(o["intent"], "explain_rank")
         self.assertTrue(o["answer"]["summary"].startswith("Tin đứng hạng 1/2"))
         self.assertEqual(o["refs"][0]["id"], "a" * 64)
+        low = self.bot(luna).ask("Tại sao tin này điểm thấp", item_id="a" * 64)
+        self.assertEqual(low["intent"], "explain_rank")
+        self.assertEqual(low["refs"][0]["id"], "a" * 64)
         normal = self.bot(FakeLuna(chat_route=route(intent="item_question"), chat_item=dict(found=False, points=[], quotes=[])))
         self.assertEqual(normal.ask("Bài này nêu giá không?", item_id="a" * 64)["intent"], "item_question")
+        self.assertEqual(normal.ask("Vì sao giá thấp?", item_id="a" * 64)["intent"], "item_question")
+
+    def test_selected_item_detail_after_rank_keeps_current_intent(self):
+        luna = FakeLuna(chat_route=route(intent="item_question"),
+                        chat_item=dict(found=False, points=[], quotes=[]))
+        history = [dict(question="Tại sao tin này đứng top 1?", intent="explain_rank", item_id="a" * 64)]
+        o = self.bot(luna).ask("Bài có nêu mức giá cụ thể không?", item_id="a" * 64, history=history)
+        self.assertEqual(o["intent"], "item_question")
+        self.assertIn("mức giá", luna.seen["chat_item"]["question"])
+        self.assertEqual(o["refs"][0]["id"], "a" * 64)
+
+    def test_short_rank_followup_still_explains_another_story(self):
+        luna = FakeLuna(chat_route=route(intent="item_question", item_rank=2, period="latest_week"))
+        history = [dict(question="Tại sao tin này đứng top 1?", intent="explain_rank", item_id="a" * 64)]
+        o = self.bot(luna).ask("Còn tin số 2?", history=history)
+        self.assertEqual(o["intent"], "explain_rank")
+        self.assertEqual(o["refs"][0]["id"], "c" * 64)
+
+    def test_help_works_in_a_conversation_without_intercepting_item_content(self):
+        luna = FakeLuna(chat_route=route(intent="item_question"), chat_item=dict(found=False, points=[], quotes=[]))
+        history = [dict(question="Tại sao tin này đứng top 1?", intent="explain_rank", item_id="a" * 64)]
+        bot = self.bot(luna)
+        self.assertEqual(bot.ask("Chào Kite, bạn có chức năng gì?", history=history)["intent"], "help")
+        self.assertEqual(bot.ask("Thiết bị này có chức năng gì?", item_id="a" * 64, history=history)["intent"], "item_question")
+
+    def test_ranked_suggestion_uses_the_latest_report_with_or_without_country_filter(self):
+        luna = FakeLuna(chat_route=route(intent="search", countries=["KR"], period="all"),
+                        chat_item=dict(found=False, points=[], quotes=[]))
+        bot = self.bot(luna)
+        item = bot.ask("Tin số 1 toàn cầu kỳ mới nhất nói về việc gì?")
+        self.assertEqual(item["intent"], "item_question")
+        self.assertEqual(item["interpreted"]["countries"], [])
+        self.assertEqual(item["refs"][0]["id"], "a" * 64)
+        item = bot.ask("Tin số 1 của Hàn Quốc kỳ mới nhất nói về việc gì?")
+        self.assertEqual(item["interpreted"]["countries"], ["Hàn Quốc"])
 
     def test_explain_rank_reads_scores(self):
         s = dict(id="s", week="2026-11-23", rank=2, check=[], evidence=dict(
@@ -173,10 +250,20 @@ class Features(unittest.TestCase):
             scope_postpartum=0.99, route_reason="Mức high", members=3))
         week = [dict(s, id="a", rank=1, evidence=dict(scores=dict(SJ=3.0))), s, dict(s, id="c", rank=3, evidence=dict(scores=dict(SJ=2.98)))]
         lines = C.explain_rank(s, week)
-        self.assertIn("thuộc 5 tin đầu email", lines[0])
-        self.assertTrue(any("Không bị trừ điểm" in x for x in lines))
+        self.assertNotIn("email", lines[0])
+        self.assertTrue(any("2,99" in x for x in lines))
         self.assertTrue(any("gộp từ 3 bài" in x for x in lines))
-        self.assertTrue(any("gần như ngang nhau" in x for x in lines))
+        self.assertTrue(any("hạng 1" in x and "3,00" in x for x in lines))
+
+    def test_analysis_leader_explains_equal_score_using_independent_sources(self):
+        first = dict(week="2026-11-23", rank=1, independent=2, analysis=True, check=[],
+                     evidence=dict(scores=dict(SJ=3), usefulness=3, j3b=2.98))
+        second = dict(first, rank=2, independent=1)
+        lines = C.explain_rank(first, [first, second])
+        self.assertIn("bản phân tích", lines[0])
+        self.assertTrue(any("2 nguồn độc lập" in x and "1 nguồn" in x for x in lines))
+        self.assertTrue(any("J3b" in x and "2,98" in x for x in lines))
+        self.assertNotIn("S = —", " ".join(lines))
 
 
 class FollowUps(unittest.TestCase):

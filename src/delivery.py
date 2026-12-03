@@ -1,10 +1,10 @@
 """Recipients and confirmed delivery history for BC53."""
 import re
-import sqlite3
 import unicodedata
 from contextlib import closing
 from pathlib import Path
 
+import store
 import url_blocklist
 
 DATABASE = Path(__file__).resolve().parents[1] / "data" / "delivery.sqlite3"
@@ -15,8 +15,7 @@ EMAIL_HEADERS = ("gmail", "địa chỉ gmail", "gmail nhân viên", "email", "e
 
 
 def connect(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path)
+    db = store.connect(path, create_dir=True)
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS recipients(email TEXT PRIMARY KEY, enabled INTEGER NOT NULL)")
@@ -38,7 +37,7 @@ def recipient_settings(path=None, *, email=None, enabled=None, remove=False, add
         if remove:
             db.execute("DELETE FROM recipients WHERE email=?", (email,))
         elif add:
-            inserted = db.execute("INSERT OR IGNORE INTO recipients VALUES (?, 1)", (email,))
+            inserted = db.execute("INSERT INTO recipients VALUES (?, 1) ON CONFLICT DO NOTHING", (email,))
             if not inserted.rowcount:
                 raise ValueError("Địa chỉ này đã có trong danh sách.")
         elif email is not None:
@@ -109,10 +108,10 @@ def delivery_history(path=None, *, run_id=None):
     path = path or DATABASE
     if not path.exists():
         return []
-    with closing(sqlite3.connect(path)) as db:
+    with closing(store.connect(path)) as db:
         if run_id is None:
-            rows = db.execute("SELECT sent_at FROM deliveries ORDER BY sent_at")
-        else:
-            rows = db.execute("SELECT sent_at FROM deliveries WHERE message_id GLOB ? ORDER BY sent_at",
-                              (f"<{run_id}.*@gmail.com>",))
-        return [stamp for (stamp,) in rows]
+            return [stamp for (stamp,) in db.execute("SELECT sent_at FROM deliveries ORDER BY sent_at")]
+        # Same match as the former `message_id GLOB '<run_id.*@gmail.com>'`, done in Python (GLOB is SQLite-only).
+        head, tail = f"<{run_id}.", "@gmail.com>"
+        return [stamp for message_id, stamp in db.execute("SELECT message_id, sent_at FROM deliveries ORDER BY sent_at")
+                if len(message_id) >= len(head) + len(tail) and message_id.startswith(head) and message_id.endswith(tail)]

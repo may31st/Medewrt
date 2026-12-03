@@ -194,12 +194,12 @@ def read_jsonl(path):
 def gated_counts(window_from, until):
     """Records the topic gate dropped at collection time in the window, per source (portfolio.py / relevance.gate).
     Counted per collection run, so an item gated on two days counts twice: an upper bound."""
-    import sqlite3
+    import store
     path = ROOT / "data" / "collection.sqlite3"
     if not path.exists():
         return Counter()
     out = Counter()
-    with sqlite3.connect(path) as db:
+    with store.connect(path) as db:
         for source, detail in db.execute("SELECT source_id, detail FROM runs WHERE observed_at>=? AND observed_at<?",
                                          (window_from, until)):
             match = re.search(r"gated_low=(\d+)", detail or "")
@@ -214,17 +214,17 @@ def history_ids(exclude_week=None):
     import delivery
     if not delivery.DATABASE.exists():
         return set()
-    import sqlite3
+    import store
     from contextlib import closing
-    with closing(sqlite3.connect(delivery.DATABASE)) as db:  # `with connect()` chỉ commit, không đóng kết nối
+    with closing(store.connect(delivery.DATABASE)) as db:  # `with connect()` chỉ commit, không đóng kết nối
         try:
             ids = {row[0] for row in db.execute("SELECT item_id FROM published_items")}
-        except sqlite3.OperationalError:
+        except store.OperationalError:
             return set()
         if exclude_week:
             try:
                 own = {row[0] for row in db.execute("SELECT item_id FROM published_weeks WHERE week=?", (str(exclude_week),))}
-            except sqlite3.OperationalError:
+            except store.OperationalError:
                 own = set()
             ids -= own
         return ids
@@ -1126,6 +1126,11 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     if not snapshot.exists():
         raise FileNotFoundError(f"Chưa có snapshot tuần {snapshot.name}; chạy run_weekly.ps1 trước")
     stage_ms = Counter()
+    stage_calls = defaultdict(list)
+    clients = {id(client): client for client in (jev, detail_jev, shadow_jev, scope_jev if selective_scope else None)
+               if client is not None}
+    call_lists = {id(client.calls): client.calls for client in (*clients.values(), luna)}
+    call_offsets = {key: len(calls) for key, calls in call_lists.items()}
     active_stage = None
     stage_started = perf_counter()
 
@@ -1134,6 +1139,8 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         now = perf_counter()
         if active_stage:
             stage_ms[active_stage] += (now - stage_started) * 1000
+            stage_calls[active_stage].extend(call for key, calls in call_lists.items() for call in calls[call_offsets[key]:])
+        call_offsets.update((key, len(calls)) for key, calls in call_lists.items())
         active_stage, stage_started = key, now
         if name:
             telemetry.stage(name, **metadata)
@@ -1458,8 +1465,6 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     if gated is None:
         gated = gated_counts(window.get("window_from", ""), window.get("snapshot_at", "9999"))
     overview = sheet2(records, extra, outcome, ranked, window, gated)
-    clients = {id(client): client for client in (jev, detail_jev, shadow_jev, scope_jev if selective_scope else None)
-               if client is not None}
     jev_calls = [call for client in clients.values() for call in client.calls]
     manifest = dict(week=str(monday), built_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     snapshot=snapshot.name, snapshot_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(),
@@ -1517,6 +1522,10 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     write_files(folder, monday, rows, overview, manifest)
     mark(None)
     manifest["stage_ms"] = {key: round(ms) for key, ms in stage_ms.items()}
+    manifest["stage_model_costs"] = {
+        key: dict(usd=_usd(calls), missing_usage=sum(call.get("estimated_usd") is None for call in calls))
+        for key, calls in stage_calls.items()
+    }
     (folder / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     return folder, manifest
 

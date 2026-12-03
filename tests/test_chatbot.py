@@ -85,6 +85,11 @@ class Helpers(unittest.TestCase):
         self.assertEqual(C.unsupported_numbers("giá 3.200.000 won", "가격 3,200,000원"), [])
         self.assertEqual(C.unsupported_numbers("giá 3.500.000 won", "가격 3,200,000원"), ["3500000"])
 
+    def test_numbers_match_fullwidth_digits_in_japanese_sources(self):
+        excerpt = "２０２７年２月に開設。助産師が２４時間常駐。１００戸、５棟。"
+        self.assertEqual(C.unsupported_numbers("Mở tháng 2/2027, 24 giờ, 100 căn và 5 tòa", excerpt), [])
+        self.assertEqual(C.unsupported_numbers("Túc trực 48 giờ", excerpt), ["48"])
+
     def test_quote_must_be_in_source(self):
         self.assertTrue(C.quote_in("2주 182만원으로", "이용료는 2주 182만원으로 민간의"))
         self.assertFalse(C.quote_in("2주 200만원", "이용료는 2주 182만원으로 민간의"))
@@ -175,6 +180,36 @@ class Bot(unittest.TestCase):
         self.assertEqual(o["intent"], "item_question")
         self.assertEqual([q["quote"] for q in o["quotes"]], ["2주 182만원으로"])
         self.assertEqual(o["dropped"][0]["reason"], "quote_not_in_source")
+
+    def test_item_translates_foreign_prose_and_preserves_the_original_quote(self):
+        quote = "속초 공공산후조리원 이용료는 2주 182만원으로 민간의 절반 수준이다."
+        claim = "공공산후조리원의 이용료는 2주 182만원이다."
+        translated = "Trung tâm ở cữ công lập thu 182 vạn won cho 2 tuần."
+        reply = dict(found=True, points=[dict(text=claim, source_ids=["S1"]),
+                                         dict(text="Nguồn nói về cơ sở ở cữ tại Sokcho (속초).", source_ids=["S1"])],
+                     quotes=[dict(quote=quote, translation=quote)])
+        luna = FakeLuna(chat_route=route(intent="item_question"), chat_item=reply,
+                        chat_item_vi=dict(translations=[dict(index=0, text=translated), dict(index=1, text=translated)]),
+                        chat_verify=dict(verdicts=[dict(index=0, verdict="supported"), dict(index=1, verdict="supported")]))
+        o = self.bot(luna).ask("Tin nêu những thông tin và con số nào?", item_id="a" * 64)
+        self.assertEqual([p["text"] for p in o["answer"]["points"]], [translated, reply["points"][1]["text"]])
+        self.assertEqual(o["quotes"], [dict(quote=quote, translation=translated)])
+        self.assertEqual(len(luna.seen["chat_item_vi"]["fragments"]), 2)
+        self.assertEqual(luna.seen["chat_verify"]["claims"][0]["text"], translated)
+
+    def test_item_hides_foreign_prose_if_translation_fails(self):
+        quote = "속초 공공산후조리원 이용료는 2주 182만원으로 민간의 절반 수준이다."
+        foreign = "東京都大田区の施設を開設する計画です。"
+        luna = FakeLuna(chat_route=route(intent="item_question"),
+                        chat_item=dict(found=True, points=[dict(text=foreign, source_ids=["S1"])],
+                                       quotes=[dict(quote=quote, translation=quote)]),
+                        chat_item_vi=dict(translations=[dict(index=0, text=foreign)]))
+        o = self.bot(luna).ask("Nguồn nêu gì?", item_id="a" * 64)
+        self.assertEqual(o["answer"]["points"], [])
+        self.assertEqual(o["quotes"], [dict(quote=quote, translation="")])
+        self.assertIn("tiếng Việt", o["notice"])
+        self.assertNotIn(foreign, str(o["dropped"]))
+        self.assertNotIn("chat_verify", luna.seen)
 
     def test_item_question_without_answer_says_missing(self):
         luna = FakeLuna(chat_route=route(intent="item_question"), chat_item=dict(found=False, answer="", quotes=[]))
@@ -306,6 +341,16 @@ class Bot(unittest.TestCase):
         self.assertTrue(o["notice"].startswith(C.MISSING))
         self.assertFalse(o["retrieval"]["gate"]["passed"])
         self.assertEqual([c["stage"] for c in luna.calls], ["chat_route"])  # Luna không viết khi cổng chặn
+
+    def test_jev_search_judges_content_without_already_applied_period_filters(self):
+        question = "Tìm tin về Sokcho tại Hàn Quốc trong tuần 16/11/2026."
+        luna = FakeLuna(chat_route=route(query="Sokcho", keywords=["Sokcho"], countries=["KR"], period="latest_week"),
+                        chat_answer=dict(summary="", missing="", points=[]))
+        with mock.patch.object(C, "jev_relevance", return_value={"a" * 64: 0.9}) as relevance:
+            out = self.jev_bot(luna, FakeJev()).ask(question)
+        self.assertEqual(relevance.call_args.args[1], "Sokcho")
+        self.assertTrue(out["retrieval"]["gate"]["passed"])
+        self.assertEqual(luna.seen["chat_answer"]["question"], question)
 
     def test_jev_reranks_and_settles_claims(self):
         def answer(data):

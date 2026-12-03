@@ -1,21 +1,22 @@
 """Kite conversation history (26/11/2026).
 
-Every Kite turn asked from the dashboard is saved in data/chat/history.sqlite3: one row per conversation and one
-row per message (the question, and Kite's full answer as JSON so it can be redrawn exactly). The owner can reopen,
-delete one conversation, or delete them all from the Kite page.
+Kite stores each question and its full answer as JSON. The admin keeps the existing history.sqlite3 database.
+Each staff account uses its own database under data/chat/history-staff and can only manage its conversations.
 
     python -X utf8 -B chat_history.py list           # danh sách hội thoại
     python -X utf8 -B chat_history.py delete <id>    # xoá một hội thoại
     python -X utf8 -B chat_history.py clear          # xoá toàn bộ lịch sử
 """
+import hashlib
 import json
 import re
-import sqlite3
 import sys
 import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+
+import store
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 PATH = ROOT / "data" / "chat" / "history.sqlite3"
@@ -38,13 +39,32 @@ def _now():
 
 
 def _connect(path=None):
-    path = Path(path or PATH)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=30)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
+    db = store.connect(Path(path or PATH), timeout=30, rows=True, foreign_keys=True, create_dir=True)
     db.executescript(SCHEMA)
     return db
+
+
+def account_path(user):
+    if user["role"] == "admin":
+        return PATH
+    email = (user.get("email") or "").strip().casefold()
+    if user["role"] != "staff" or not email:
+        raise PermissionError("Không xác định được tài khoản Kite.")
+    key = hashlib.sha256(email.encode()).hexdigest()
+    return PATH.parent / "history-staff" / f"{key}.sqlite3"
+
+
+def owns_export(filename, path):
+    # Read the JSON in Python: json_extract is SQLite-only (PostgreSQL plan, X19).
+    with closing(_connect(path)) as db:
+        for (data,) in db.execute("SELECT data FROM messages WHERE role = 'bot' AND data IS NOT NULL"):
+            try:
+                export = (json.loads(data) or {}).get("export")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(export, dict) and export.get("file") == filename:
+                return True
+        return False
 
 
 def check_id(value):

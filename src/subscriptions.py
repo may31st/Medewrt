@@ -2,7 +2,6 @@
 import argparse
 import json
 import re
-import sqlite3
 import unicodedata
 from collections import defaultdict
 from contextlib import closing
@@ -14,7 +13,9 @@ from uuid import uuid4
 
 import dashboard_data as data
 import delivery
+import store
 from filters import fold, matches
+from report_email import REPORT_EMAIL_POLICY
 
 DATABASE = Path(__file__).resolve().parents[1] / "data" / "subscriptions.sqlite3"
 VN = timezone(timedelta(hours=7))
@@ -46,10 +47,7 @@ CREATE TABLE IF NOT EXISTS digest_batches (
 
 
 def connect():
-    DATABASE.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(DATABASE, timeout=15)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
+    db = store.connect(DATABASE, timeout=15, rows=True, foreign_keys=True, create_dir=True)
     db.executescript(SCHEMA)
     return db
 
@@ -207,7 +205,7 @@ def report_rows(week):
         _, kind = data.week_folder(str(week))
     except FileNotFoundError:
         return None
-    return data.bundle(str(week))["stories"] if kind == "official" else None
+    return data.bundle(str(week), analysis=True)["stories"] if kind == "official" else None
 
 
 def matching_rows(stories, filters):
@@ -262,7 +260,7 @@ def digest_item(story):
         url = ""
     return dict(id=story["id"], member_ids=story.get("member_ids") or [story["id"]],
                 title=story["title"], summary=story.get("summary") or data.MISSING, country=story.get("country"),
-                platforms=story.get("platforms") or [], level=level, url=url)
+                platforms=story.get("platforms") or [], level=level, url=url, analysis=story.get("analysis", False))
 
 
 def public_base_url():
@@ -355,7 +353,7 @@ def compose(week, sections, base_url=None, test=False, stories=None):
     prefix = "[MediReport] Thử lịch" if test else "[MediReport] Lịch theo dõi"
     names = ", ".join(s["name"] for s in sections)
     label = sections[0]["name"] if len(sections) == 1 else f"{len(sections)} lịch"
-    email = EmailMessage()
+    email = EmailMessage(policy=REPORT_EMAIL_POLICY)
     email["Subject"] = f"{prefix}: {label} | Kỳ {period}"
     p = "margin:0 0 10px;font-size:14px;line-height:1.6;color:#1f2a44;"
     small = "margin:0 0 6px;font-size:13px;color:#5b6475;"
@@ -519,7 +517,7 @@ def finish_batch(db, batch_id, status, now):
     for run in runs:
         if status == "sent":
             ids = {mid for item in json.loads(run["items"]) for mid in item["member_ids"]}
-            db.executemany("INSERT OR IGNORE INTO subscription_items VALUES (?, ?)",
+            db.executemany("INSERT INTO subscription_items VALUES (?, ?) ON CONFLICT DO NOTHING",
                            [(run["sub_id"], mid) for mid in ids])
         db.execute("UPDATE subscription_runs SET status=?, finished_at=? WHERE sub_id=? AND batch_id=?",
                    (status, now.isoformat(), run["sub_id"], batch_id))

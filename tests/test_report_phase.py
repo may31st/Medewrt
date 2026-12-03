@@ -24,11 +24,12 @@ def answers(scope=0.9, exclude=0.05, dims=(0.9, 0.1, 0.1, 0.1), usefulness=2.0, 
 class FakeJev:
     model = "fake-jev"
 
-    def __init__(self, scope=0.9):
+    def __init__(self, scope=0.9, estimated_usd=0.0):
         self.calls, self.scope = [], scope
+        self.estimated_usd = estimated_usd
 
     def call(self, stage, state, questions):
-        self.calls.append(dict(stage=stage, estimated_usd=0.0))
+        self.calls.append(dict(stage=stage, estimated_usd=self.estimated_usd))
         out = {}
         for name, q in questions.items():
             if q["type"] == "noul":
@@ -40,11 +41,12 @@ class FakeJev:
 
 
 class FakeLuna:
-    def __init__(self):
+    def __init__(self, estimated_usd=0.0):
         self.calls = []
+        self.estimated_usd = estimated_usd
 
     def ask(self, stage, prompt, data, schema):
-        self.calls.append(dict(stage=stage, estimated_usd=0.0))
+        self.calls.append(dict(stage=stage, estimated_usd=self.estimated_usd))
         if stage == "classify":
             return dict(scopes=["postpartum_care"], dimension="services", reason="ok", disposition="keep")
         if stage == "draft":
@@ -227,11 +229,19 @@ class WeeklyReport(unittest.TestCase):
                        self.record(3, url="https://blocked.example/x"),
                        dict(self.record(4), kind="post", group=["social_community"], model_input_allowed=False)]
             monday = self.snapshot(tmp, records)
-            folder, manifest = W.build(monday, jev=FakeJev(), luna=FakeLuna(), out_dir=tmp / "out", snapshot_dir=tmp,
+            folder, manifest = W.build(monday, jev=FakeJev(estimated_usd=0.001), luna=FakeLuna(estimated_usd=None),
+                                       out_dir=tmp / "out", snapshot_dir=tmp,
                                        blocklist={"blocked.example"}, history=set(), cache=screen.Cache(tmp / "c.jsonl"),
                                        gated={}, author_country=lambda record: None)
             self.assertEqual(set(manifest["stage_ms"]), {"merge", "screen", "write", "classify", "rank", "export"})
             self.assertTrue(all(ms >= 0 for ms in manifest["stage_ms"].values()))
+            costs = manifest["stage_model_costs"]
+            self.assertEqual(set(costs), set(manifest["stage_ms"]))
+            self.assertGreater(costs["screen"]["usd"], 0)
+            self.assertGreater(costs["write"]["missing_usage"], 0)
+            self.assertEqual(costs["classify"], {"usd": 0, "missing_usage": 0})
+            self.assertAlmostEqual(sum(row["usd"] for row in costs.values()), manifest["cost_usd"]["jev"])
+            self.assertEqual(json.loads((folder / "manifest.json").read_bytes())["stage_model_costs"], costs)
             book = load_workbook(folder / "BC53.xlsx")
             self.assertEqual(book.sheetnames, ["Danh sách tin", "Tổng hợp kỳ"])
             sheet = book["Danh sách tin"]

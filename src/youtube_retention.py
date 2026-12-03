@@ -15,10 +15,11 @@ yt-dlp routes (youtube_ytdlp) do not use the API and are not covered by these po
 import argparse
 import hashlib
 import json
-import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
+
+import store
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 API_MODES = {"youtube_search"}
@@ -127,7 +128,7 @@ def main():
     api_routes = {key for key, entry in registry.items() if entry.get("mode") in API_MODES}
     now = datetime.now(timezone.utc)
     key = os.environ.get("BC53_YOUTUBE_KEY", "").strip()
-    db = sqlite3.connect(args.data_dir / "collection.sqlite3")
+    db = store.connect(args.data_dir / "collection.sqlite3")
     try:
         if key:
             stats = refresh(db, api_routes, key, lambda url, headers: collect.get(url, headers=headers, timeout=30), now)
