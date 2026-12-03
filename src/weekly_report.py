@@ -35,6 +35,7 @@ import ranking_a
 import ranking_s
 import scope_routing
 import screen
+import taxonomy
 import telemetry
 from baseline import (CLASSIFY, CLASSIFY_RUBRIC, DRAFT, SPEC, STRING, VERIFY, VN, canonical, evidence_for,
                       schema, unsupported_numbers)
@@ -52,9 +53,8 @@ OUT = ROOT / "reports" / "weekly"
 MISSING = "[Chưa có thông tin]"
 GROUPS = {"newsletter_website": "Newsletter & website", "web_crawl": "Web crawl định kỳ",
           "search": "Search engine", "social_community": "Mạng xã hội & cộng đồng"}
-DIMENSIONS_VI = {"services": "Dịch vụ mới", "demand": "Nhu cầu khách hàng",
-                 "products": "Sản phẩm & công nghệ", "market": "Thị trường & chuyên môn"}
-SCOPES_VI = {"confinement": "Ở cữ", "postpartum_care": "Chăm sóc sau sinh"}
+DIMENSIONS_VI = taxonomy.dimension_names()
+SCOPES_VI = taxonomy.scope_names()
 OFFICIAL = "R2"  # score of the v1/v2 variants; R0 is the BRD reference
 OFFICIAL_SCORE = "SJ"  # v3 from 25/11/2026: formula S + J3b gate (ranking_s.py, docs/Ranking Summary 2026-11-25.md)
 JUDGE = "jev"    # screening judge used for the sent report; "luna" (screen_luna.py) is built alongside to compare

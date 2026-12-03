@@ -25,6 +25,7 @@ import country_catalog as catalog
 import report_email
 import schedule_linux
 import store
+import taxonomy
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 REPORTS = ROOT / "reports"
@@ -35,10 +36,10 @@ GROUPS = {"newsletter_website": "Newsletter & website", "web_crawl": "Web crawl 
           "search": "Search engine", "social_community": "Mạng xã hội & cộng đồng"}
 UNKNOWN_GROUP = "Chưa rõ nhóm nguồn"
 GROUP_ORDER = ("Search engine", "Newsletter & website", "Mạng xã hội & cộng đồng", "Web crawl định kỳ")
-DIMENSIONS = ("Dịch vụ mới", "Nhu cầu khách hàng", "Sản phẩm & công nghệ", "Thị trường & chuyên môn")
+DIMENSIONS = tuple(taxonomy.dimension_names().values())
 SCOPE_KINDS = ("Chỉ ở cữ", "Chỉ chăm sóc sau sinh", "Cả hai")
 # collect.py candidate_scopes: the scope of the search query that found an item (not a judgement of its text)
-ARTICLE_SCOPES = {"confinement": "Ở cữ", "postpartum_care": "Chăm sóc sau sinh"}
+ARTICLE_SCOPES = taxonomy.scope_names()
 HEADERS = {"Tiêu đề": "title", "Tóm tắt tiếng Việt": "summary", "Chiều thông tin": "dimension", "Phạm vi": "scopes",
            "Quốc gia": "country_cell", "Ngôn ngữ gốc": "language", "Link gốc": "url", "Link cùng nội dung": "links",
            "Ngày đăng": "published", "Ngày thu thập": "observed", "Số nguồn độc lập": "independent",

@@ -33,6 +33,7 @@ import numpy as np
 
 import dashboard_data as dd
 import store
+import taxonomy
 import telemetry
 from filters import fold, matches
 
@@ -56,7 +57,7 @@ VARIANTS = {
 }
 DEFAULT_VARIANT = "jev"  # 26/11 vòng 2: bản jev đạt đủ luật quyết định trên test3 (docs/benchmarks/2026-11-26-kite-jev.md)
 CODE_VERSION = "chat-20"  # đổi khi thay prompt hoặc luật xử lý để bỏ kết quả lưu đệm cũ
-SCOPE_VI = {"confinement": "Ở cữ", "postpartum_care": "Chăm sóc sau sinh"}
+SCOPE_VI = taxonomy.scope_names()
 REFUSALS = {
     "medical_advice": "Trợ lý chỉ tra cứu tin thị trường, không tư vấn y khoa. Với câu hỏi sức khỏe, hãy hỏi bác sĩ.",
     "strategy_advice": "Trợ lý chỉ nêu dữ kiện từ các tin đã thu, không đưa khuyến nghị chiến lược (BRD 3.6). "

@@ -21,6 +21,7 @@ from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
 
 
+import taxonomy
 import store
 from apify_sources import ApifyBudget
 from article_text import Robots, enrich
@@ -73,6 +74,7 @@ def connect(path, check_same_thread=True):
     """)
     if "duration_ms" not in store.columns(db, "runs"):
         db.execute("ALTER TABLE runs ADD COLUMN duration_ms INTEGER")
+    taxonomy.sync(db)  # 03/12/2026, giai đoạn B: bảng scopes, dimensions, scope_dimensions
     return db
 
 
