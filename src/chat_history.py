@@ -2,6 +2,8 @@
 
 Kite stores each question and its full answer as JSON. The admin keeps the existing history.sqlite3 database.
 Each staff account uses its own database under data/chat/history-staff and can only manage its conversations.
+PostgreSQL (MEDIREPORT_DB=postgres, giai đoạn E): mọi tài khoản chung bảng kite.conversations, phân biệt bằng cột owner
+('admin' hoặc sha256 email, đúng tên file cũ); đường dẫn vẫn là cách gọi tài khoản, mọi câu SQL lọc theo owner.
 
     python -X utf8 -B chat_history.py list           # danh sách hội thoại
     python -X utf8 -B chat_history.py delete <id>    # xoá một hội thoại
@@ -21,6 +23,8 @@ import store
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 PATH = ROOT / "data" / "chat" / "history.sqlite3"
 ID = re.compile(r"[0-9a-f]{32}")
+OWNER = re.compile(r"[0-9a-f]{64}")  # sha256 email của nhân viên
+ADMIN = "admin"
 CONTEXT_TURNS = 3
 
 SCHEMA = """
@@ -38,10 +42,34 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _target(path=None):
+    """(đích mở bằng store.connect, owner). SQLite: mỗi file một tài khoản, owner None (không lọc). PostgreSQL:
+    PATH -> owner 'admin', PATH/../history-staff/<sha256>.sqlite3 -> owner <sha256>, cùng miền kite_history.
+    File khác (test, bản sao) vẫn là SQLite."""
+    path = Path(path or PATH)
+    if store.backend() == "postgres":
+        # PATH và đường dẫn của miền (store.DATABASES, test có thể trỏ sang chỗ khác) đều là tài khoản admin; mọi
+        # đường dẫn store.connect coi là miền kite_history đều phải có owner, không thì INSERT thiếu owner.
+        homes = {Path(p).resolve() for p in (PATH, store.DATABASES["kite_history"])}
+        if path.resolve() in homes:
+            return "kite_history", ADMIN
+        if path.parent.resolve() in {h.parent / "history-staff" for h in homes} and OWNER.fullmatch(path.stem) \
+                and path.suffix == ".sqlite3":
+            return "kite_history", path.stem
+    return path, None
+
+
 def _connect(path=None):
-    db = store.connect(Path(path or PATH), timeout=30, rows=True, foreign_keys=True, create_dir=True)
-    db.executescript(SCHEMA)
-    return db
+    """(kết nối, owner). owner None: không lọc theo tài khoản (SQLite, mỗi file một tài khoản)."""
+    target, owner = _target(path)
+    db = store.connect(target, timeout=30, rows=True, foreign_keys=True, create_dir=True)
+    store.ensure_schema(db, SCHEMA)  # PostgreSQL: migrations/postgres/0005_kite.sql + 0006 (cột owner)
+    return db, owner
+
+
+def _mine(owner, alias=""):
+    """Điều kiện lọc theo tài khoản (PostgreSQL) và tham số của nó; SQLite: không có."""
+    return (f" AND {alias}owner = ?", (owner,)) if owner else ("", ())
 
 
 def account_path(user):
@@ -56,8 +84,11 @@ def account_path(user):
 
 def owns_export(filename, path):
     # Read the JSON in Python: json_extract is SQLite-only (PostgreSQL plan, X19).
-    with closing(_connect(path)) as db:
-        for (data,) in db.execute("SELECT data FROM messages WHERE role = 'bot' AND data IS NOT NULL"):
+    db, owner = _connect(path)
+    mine, args = _mine(owner, "c.")
+    with closing(db):
+        for (data,) in db.execute("SELECT m.data FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+                                  f"WHERE m.role = 'bot' AND m.data IS NOT NULL{mine}", args):
             try:
                 export = (json.loads(data) or {}).get("export")
             except (ValueError, AttributeError):
@@ -81,15 +112,21 @@ def _title(question):
 def save_turn(conversation_id, question, answer, item_title=None, variant=None, path=None):
     """Append one question and its answer. A missing or unknown id starts a new conversation; returns the id."""
     now = _now()
-    with closing(_connect(path)) as db, db:
+    db, owner = _connect(path)
+    mine, args = _mine(owner)
+    with closing(db), db:
         if conversation_id:
             check_id(conversation_id)
-            if not db.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone():
+            if not db.execute(f"SELECT 1 FROM conversations WHERE id = ?{mine}", (conversation_id, *args)).fetchone():
                 conversation_id = None
         if not conversation_id:
             conversation_id = uuid.uuid4().hex
-            db.execute("INSERT INTO conversations (id, title, variant, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                       (conversation_id, _title(question), variant, now, now))
+            if owner:
+                db.execute("INSERT INTO conversations (id, title, variant, created_at, updated_at, owner) "
+                           "VALUES (?, ?, ?, ?, ?, ?)", (conversation_id, _title(question), variant, now, now, owner))
+            else:
+                db.execute("INSERT INTO conversations (id, title, variant, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                           (conversation_id, _title(question), variant, now, now))
         db.execute("INSERT INTO messages (conversation_id, role, text, item_title, created_at) VALUES (?, 'user', ?, ?, ?)",
                    (conversation_id, question, item_title, now))
         db.execute("INSERT INTO messages (conversation_id, role, data, created_at) VALUES (?, 'bot', ?, ?)",
@@ -101,11 +138,13 @@ def save_turn(conversation_id, question, answer, item_title=None, variant=None, 
 
 def routing_context(conversation_id, path=None):
     """Read the latest completed turns of the selected conversation for routing."""
-    with closing(_connect(path)) as db:
-        rows = db.execute("""SELECT m.role, m.text, m.data, c.state FROM messages m
+    db, owner = _connect(path)
+    mine, args = _mine(owner, "c.")
+    with closing(db):
+        rows = db.execute(f"""SELECT m.role, m.text, m.data, c.state FROM messages m
                              JOIN conversations c ON c.id = m.conversation_id
-                             WHERE c.id = ? ORDER BY m.id DESC LIMIT ?""",
-                          (check_id(conversation_id), CONTEXT_TURNS * 2)).fetchall()
+                             WHERE c.id = ?{mine} ORDER BY m.id DESC LIMIT ?""",
+                          (check_id(conversation_id), *args, CONTEXT_TURNS * 2)).fetchall()
     state = json.loads(rows[0]["state"]) if rows and rows[0]["state"] else None
     turns = []
     for user, bot in zip(rows[1::2][::-1], rows[::2][::-1]):
@@ -127,17 +166,22 @@ def routing_context(conversation_id, path=None):
 
 
 def list_conversations(path=None):
-    with closing(_connect(path)) as db:
-        rows = db.execute("""SELECT c.id, c.title, c.variant, c.created_at, c.updated_at,
+    db, owner = _connect(path)
+    mine, args = _mine(owner, "c.")
+    with closing(db):
+        rows = db.execute(f"""SELECT c.id, c.title, c.variant, c.created_at, c.updated_at,
                                     (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.role = 'user') AS questions
-                             FROM conversations c ORDER BY c.updated_at DESC, c.created_at DESC""").fetchall()
+                             FROM conversations c WHERE 1 = 1{mine} ORDER BY c.updated_at DESC, c.created_at DESC""",
+                          args).fetchall()
     return dict(conversations=[dict(r) for r in rows])
 
 
 def get_conversation(conversation_id, path=None):
     check_id(conversation_id)
-    with closing(_connect(path)) as db:
-        c = db.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+    db, owner = _connect(path)
+    mine, args = _mine(owner)
+    with closing(db):
+        c = db.execute(f"SELECT * FROM conversations WHERE id = ?{mine}", (conversation_id, *args)).fetchone()
         if not c:
             raise FileNotFoundError(conversation_id)
         msgs = db.execute("SELECT role, text, item_title, data, created_at FROM messages WHERE conversation_id = ? ORDER BY id",
@@ -150,16 +194,20 @@ def get_conversation(conversation_id, path=None):
 
 def delete_conversation(conversation_id, path=None):
     check_id(conversation_id)
-    with closing(_connect(path)) as db, db:
-        gone = db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,)).rowcount
+    db, owner = _connect(path)
+    mine, args = _mine(owner)
+    with closing(db), db:
+        gone = db.execute(f"DELETE FROM conversations WHERE id = ?{mine}", (conversation_id, *args)).rowcount
     if not gone:
         raise FileNotFoundError(conversation_id)
     return list_conversations(path)
 
 
 def clear(path=None):
-    with closing(_connect(path)) as db, db:
-        db.execute("DELETE FROM conversations")
+    db, owner = _connect(path)
+    mine, args = _mine(owner)
+    with closing(db), db:
+        db.execute(f"DELETE FROM conversations WHERE 1 = 1{mine}", args)
     return list_conversations(path)
 
 

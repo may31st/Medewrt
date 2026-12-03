@@ -145,8 +145,12 @@ def snapshot(target, dest, schema=None, batch=5000):
     dest.unlink(missing_ok=True)
     with closing(sqlite3.connect(dest)) as out, closing(connect(target, readonly=True)) as db:
         out.executescript(schema)
+        # bảng ảo FTS5 (Kite, giai đoạn E) chép như bảng thường; bảng phụ của nó (fts_data, fts_idx...) SQLite tự dựng
+        virtual = [name for (name,) in out.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                                   "AND sql LIKE 'CREATE VIRTUAL%'")]
         tables = [name for (name,) in out.execute("SELECT name FROM sqlite_master WHERE type='table' "
-                                                  "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+                                                  "AND name NOT LIKE 'sqlite_%' ORDER BY name")
+                  if not any(name.startswith(v + "_") for v in virtual)]
         db._raw.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         try:
             for table in tables:
