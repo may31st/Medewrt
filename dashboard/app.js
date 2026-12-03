@@ -131,6 +131,7 @@
     const token = ++renderToken;
     clearInterval(pollTimer);
     Charts.hideTip();
+    hideLabelTip();
     document.querySelectorAll("#nav a").forEach((a) => (a.dataset.page === page ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
     const [group, name] = PAGES[page];
     document.getElementById("crumb-group").textContent = group;
@@ -387,7 +388,11 @@
           e.duplicate_of ? ["Trùng sự kiện với", e.duplicate_of.slice(0, 12)] : null,
         ])),
       s.check.length ? h("section", null, h("h3", { text: "Cần kiểm tra" }), h("ul", { class: "checks" }, s.check.map((c) => h("li", { text: c })))) : null,
-      h("div", { class: "inline-form" }, h("button", { type: "button", class: "button primary", onclick: () => { closeDrawer(); go("kite", { item: s.id, week }); } },
+      h("div", { class: "inline-form" }, h("button", { type: "button", class: "button primary", onclick: () => {
+        closeDrawer();
+        resetKiteChat();
+        go("kite", { item: s.id, week, analysis: s.analysis ? "1" : null });
+      } },
         icon("kite"), "Hỏi Kite về tin này")),
       h("p", { class: "hint source" }, `Nguồn: BC53.xlsx và decisions.json tuần ${vnDate(week)} · mã tin ${s.id.slice(0, 12)}`));
   }
@@ -419,8 +424,11 @@
     const [info, o] = await Promise.all([periods(), api(`/api/overview?period=${encodeURIComponent(period)}`)]);
     const prevLabel = o.key && o.key[0] === "month" ? "tháng trước" : "tuần trước";
     const change = (p) => go("overview", { period: p === "latest" ? null : p });
+    const aggregate = period === "all" || period.startsWith("month:");
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, pageHeading("overview"), h("p", { class: "lede" }, h("strong", { text: o.label }))),
+      h("div", null, pageHeading("overview"), aggregate ? h("p", { class: "lede" }, h("strong", { text: o.label }),
+        o.analysis ? analysisChip(o.mondays.length === 1) : null,
+        o.released_collected != null ? h("span", { class: "muted", text: `${num(o.released_collected)} bài theo bản phát hành` }) : null) : null),
       periodControl(period, info, change, false)));
     head.classList.add("page-bar");
     const kpis = h("div", { class: "kpis kpi-row overview-kpis" }, o.kpis.map((k) => h("div", { class: "kpi glass" },
@@ -462,7 +470,7 @@
     const groups = chartCard("Nhóm nguồn", groupHint, (box) =>
       Charts.columns(box, {
         labels: o.groups.map((g) => g.name),
-        series: [{ name: "Bài thu được", values: o.groups.map((g) => g.collected) }, { name: "Còn lại sau sàng lọc", values: o.groups.map((g) => g.kept) }],
+        series: [{ name: o.analysis ? "Bài đầu vào" : "Bài thu được", values: o.groups.map((g) => g.collected) }, { name: "Còn lại sau sàng lọc", values: o.groups.map((g) => g.kept) }],
         source: "Nguồn: manifest.json → overview.groups",
         summary: o.groups.map((g) => `${g.name}, thu được ${num(g.collected)} bài, còn lại ${num(g.kept)} bài`).join(". "),
       }));
@@ -561,6 +569,10 @@
   }
 
   /* ================= Report ================= */
+  function analysisChip(single) {
+    return h("span", { class: "chip accent" }, single ? "Bản phân tích cập nhật" : "Có kỳ đã phân tích lại");
+  }
+
   async function report(params) {
     const info = await periods();
     const period = params.period || "latest";
@@ -591,15 +603,22 @@
     const watch = query.size ? h("button", { type: "button", class: "button", onclick: () =>
       go("subscriptions", { new: "1", seed: JSON.stringify(seed), week: single?.meta.monday }) }, "Tạo lịch từ bộ lọc này") : null;
     const setParams = (patch) => go("report", Object.assign({}, params, patch));
-    const label = single ? `Tuần ${vnDate(single.meta.monday)} – ${vnDate(single.meta.sunday)}` : `${result.weeks.length} tuần · ${period === "all" ? "toàn bộ" : "tháng " + period.slice(6)}`;
-    const kinds = [...new Set(result.weeks.map((week) => week.kind))];
-    const head = sheet(h("div", { class: "page-head" },
-      h("div", null, pageHeading("report"), h("p", { class: "lede" }, h("strong", { text: label }), kindChip(kinds))),
+    const label = single ? null : `${result.weeks.length} tuần · ${period === "all" ? "toàn bộ" : "tháng " + period.slice(6)}`;
+    const kind = kindChip([...new Set(result.weeks.map((week) => week.kind))]);
+    const analyzing = !!single?.meta.analysis;
+    const downloadQuery = single ? `week=${single.meta.monday}${analyzing ? "&analysis=1" : ""}` : "";
+    const head = sheet(h("div", { class: "page-head report-head" },
+      h("div", null, pageHeading("report"), label || kind ? h("p", { class: "lede" },
+        label ? h("strong", { text: label }) : null, kind,
+        !single && result.weeks.some((week) => week.analysis) ? analysisChip(false) : null) : null),
       h("div", { class: "head-tools" }, periodControl(period, info, (p) => go("report", { period: p === "latest" ? null : p })), watch,
-        single ? h("a", { class: "button", href: `/download?week=${single.meta.monday}&file=BC53.xlsx` }, icon("download"), "Excel") : null,
-        single && single.meta.has_eml ? h("a", { class: "button", href: `/download?week=${single.meta.monday}&file=BC53.eml` }, icon("download"), "Email") : null)),
+        single ? h("div", { class: "head-tools" },
+          h("a", { class: "button", href: `/download?${downloadQuery}&file=BC53.xlsx` }, icon("download"), "Excel"),
+          single?.meta.has_eml ? h("a", { class: "button", href: `/download?${downloadQuery}&file=BC53.eml` }, icon("download"), "Email") : null) : null)),
       single ? h("dl", { class: "facts report-facts" }, [
-        ["Tin trong báo cáo", num(single.meta.in_file)], ["Tin đã sàng lọc", num(single.meta.stories)], ["Bài thu được", num(single.meta.collected)],
+        [analyzing ? "Tin trong bản phân tích" : "Tin trong báo cáo", num(single.meta.in_file)],
+        ["Tin đã sàng lọc", num(single.meta.stories)],
+        [analyzing ? "Bài đầu vào phân tích" : "Bài thu được", num(single.meta.collected)],
       ].map(([k, v]) => h("div", null, h("dt", { text: k }), h("dd", { text: v })))) : null,
       single ? h("div", { class: "tabs", role: "tablist" }, tabs.map(([k, l]) =>
         h("button", { role: "tab", type: "button", "aria-selected": String(tab === k), onclick: () => setParams({ tab: k === "list" ? null : k }) }, l))) : null);
@@ -641,7 +660,7 @@
       rows.length ? h("div", { class: "table-scroll" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, h("th", { class: "num", text: "#" }), h("th", { text: "Tin" }), multi ? h("th", { text: "Tuần" }) : null,
           h("th", { text: "Quốc gia" }), h("th", { text: "Chiều" }), h("th", { text: "Phạm vi" }), h("th", { class: "num", text: "Điểm" }), h("th", null, h("span", { class: "sr", text: "Nguồn" })))),
-        h("tbody", null, rows.map((s) => h("tr", { class: "rowlink", tabindex: "0", onclick: (e) => { if (!e.target.closest("a")) openStory(s.week, s.id); }, onkeydown: (e) => { if (e.key === "Enter") openStory(s.week, s.id); } },
+        h("tbody", null, rows.map((s) => h("tr", { class: "rowlink", tabindex: "0", onclick: (e) => { if (!e.target.closest("a")) openStory(s.week, s.id, s.analysis); }, onkeydown: (e) => { if (e.key === "Enter") openStory(s.week, s.id, s.analysis); } },
           h("td", { class: "num", text: String(s.rank) }),
           h("td", null, h("div", { class: "cell-title", text: s.title }), h("div", { class: "cell-sub", text: s.review_pending_summary ? "Tóm tắt đang chờ kiểm chứng" : s.summary }),
             s.check.length ? h("span", { class: "chip warn", style: { marginTop: "6px" } }, `${s.check.length} điểm cần kiểm tra`) : null),
@@ -659,7 +678,7 @@
   function funnel(b) {
     const m = b.meta;
     const steps = [
-      { name: "Bài thu được trong tuần", value: m.collected },
+      { name: m.analysis ? "Bài đầu vào phân tích" : "Bài thu được trong tuần", value: m.collected },
       { name: "Tin sau gộp trùng", value: m.stories },
       { name: "Giữ sau sàng lọc", value: (m.routes || {}).keep || 0 },
       { name: "Trong báo cáo", value: m.in_file },
@@ -668,20 +687,28 @@
     const reasons = Object.entries(m.drop_reasons).map(([name, value]) => ({ name, value }));
     return [
       h("div", { class: "grid-2-even" },
-        chartCard("Phễu sàng lọc", "Từ bài thu được đến tin trong báo cáo.", (box) => Charts.bars(box, { items: steps, source: "Nguồn: manifest.json (overview.groups, stories, routes, in_file)", summary: "Phễu sàng lọc", colorIndex: 0, unit: "bài" })),
-        chartCard("Lý do bị loại", "Mỗi tin bị loại ghi một lý do trong decisions.json.", (box) => Charts.bars(box, { items: reasons, source: "Nguồn: decisions.json → route_reason", summary: "Số tin theo lý do bị loại", colorIndex: 2 }))),
-      chartCard("Theo nhóm nguồn", "Bài thu được, bị loại và còn lại của từng nhóm.", (box) => Charts.columns(box, {
+        chartCard("Phễu sàng lọc", m.analysis ? "Từ đầu vào đến danh sách tin của bản phân tích." : "Từ bài thu được đến tin trong báo cáo.", (box) => Charts.bars(box, { items: steps, source: "Nguồn: manifest.json (overview.groups, stories, routes, in_file)", summary: "Phễu sàng lọc", colorIndex: 0, unit: "bài" })),
+        chartCard("Lý do bị loại", "Mỗi tin bị loại ghi một lý do trong decisions.json.", (box) => {
+          Charts.bars(box, { items: reasons, source: "Nguồn: decisions.json → route_reason", summary: "Số tin theo lý do bị loại", colorIndex: 2 });
+          for (const label of box.querySelectorAll(".hbar-name")) {
+            label.addEventListener("pointerenter", () => showLabelTip(label, label.textContent));
+            label.addEventListener("pointerleave", hideLabelTip);
+          }
+        })),
+      chartCard("Theo nhóm nguồn", m.analysis ? "Đầu vào, số bị loại và số còn lại trong bản phân tích." : "Bài thu được, bị loại và còn lại của từng nhóm.", (box) => Charts.columns(box, {
         labels: groups.map(([g]) => g),
-        series: [{ name: "Thu được", values: groups.map(([, c]) => c.collected) }, { name: "Bị loại", values: groups.map(([, c]) => c.dropped) }, { name: "Còn lại", values: groups.map(([, c]) => c.kept) }],
+        series: [{ name: m.analysis ? "Đầu vào" : "Thu được", values: groups.map(([, c]) => c.collected) }, { name: "Bị loại", values: groups.map(([, c]) => c.dropped) }, { name: "Còn lại", values: groups.map(([, c]) => c.kept) }],
         source: "Nguồn: manifest.json → overview.groups", summary: "Bài theo nhóm nguồn",
       })),
     ];
   }
 
   async function emailView(b) {
-    const heading = h("h2", { text: "Nội dung email" });
+    const heading = h("h2", { text: b.meta.analysis ? "Nội dung email phân tích" : "Nội dung email" });
     if (!b.meta.has_eml) return sheet(heading, h("p", { class: "hint", text: "Tuần này chưa có email báo cáo." }));
-    const email = await api("/api/email?week=" + b.meta.monday);
+    const email = await api("/api/email?" + new URLSearchParams({
+      week: b.meta.monday, ...(b.meta.analysis ? { analysis: "1" } : {}),
+    }));
     let body = email.body;
     const groupLine = /^Số tin theo nhóm:/m;
     const addScope = Object.keys(b.scope_counts).length > 0 && groupLine.test(body) && !/^Số tin theo phạm vi:/m.test(body);
@@ -708,16 +735,18 @@
     homecare: "Hộ sinh, doula & chăm sóc tại nhà", nanny: "Bảo mẫu & người chăm ở cữ", research: "Nghiên cứu khoa học",
     complication: "Biến chứng & sức khỏe người mẹ", leave: "Nghỉ thai sản & việc làm" };
   const STATUS = { up: ["good", "Tăng"], new: ["accent", "Mới xuất hiện"], down: ["bad", "Giảm"], steady: ["", "Ổn định"] };
-  async function openStory(week, id) {
+  async function openStory(week, id, analysis = false) {
     const token = renderToken;
+    const params = new URLSearchParams({ week, id });
+    if (analysis) params.set("analysis", "1");
     try {
-      const story = await api("/api/report-story?" + new URLSearchParams({ week, id }));
+      const story = await api("/api/report-story?" + params);
       if (token === renderToken) storyDrawer(story, week);
     } catch (error) {
       if (token === renderToken) openDrawer("Không tải được chi tiết tin", h("p", { text: error.message }));
     }
   }
-  const storyButton = (s, rank) => h("button", { type: "button", class: "story", onclick: () => openStory(s.week, s.id) },
+  const storyButton = (s, rank) => h("button", { type: "button", class: "story", onclick: () => openStory(s.week, s.id, s.analysis) },
     h("span", { class: "story-rank", text: rank != null ? String(rank) : String(s.rank) }),
     h("span", null, h("span", { class: "story-title", text: s.title }),
       h("span", { class: "story-meta" }, h("span", { text: countryLabel(s.country) }), h("span", { text: s.dimension }), h("span", { text: `tuần ${shortWeek(s.week)}` }))),
@@ -728,7 +757,7 @@
     const baseText = t.base_weeks.length ? `${t.base_weeks.length} tuần có dữ liệu trước đó (${t.base_weeks.map(shortWeek).join(", ")})` : "không có tuần trước để so";
     const head = sheet(h("div", { class: "page-head" },
       h("div", null, pageHeading("trends"),
-        h("p", { class: "lede" }, h("strong", { text: `Tuần ${vnDate(t.week)}` }), h("span", { class: "muted", text: `${num(t.stories)} tin, so với ${baseText}` }))),
+        h("p", { class: "lede" }, h("strong", { text: `Tuần ${vnDate(t.week)}` }), h("span", { class: "muted", text: `${num(t.stories)} tin, so với ${baseText}` }), t.analysis ? analysisChip(true) : null)),
       h("div", { class: "head-tools" }, h("select", { "aria-label": "Chọn tuần", onchange: (e) => go("trends", { week: e.target.value }) },
         t.weeks.map((w) => h("option", { value: w, selected: w === t.week }, `Tuần ${vnDate(w)}`))))));
     const period = `week:${t.week}`;
@@ -774,7 +803,8 @@
     const d = await api(`/api/country-trends${params.country ? `?country=${encodeURIComponent(params.country)}` : ""}`);
     const c = d.detail;
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, pageHeading("countries"), h("p", { class: "lede", text: `Xu hướng theo quốc gia. Tuần mới nhất ${vnDate(d.latest)} so với trung bình ${d.base_weeks.length} tuần có dữ liệu trước đó.` })),
+      h("div", null, pageHeading("countries"), h("p", { class: "lede" }, `Xu hướng theo quốc gia. Tuần mới nhất ${vnDate(d.latest)} so với trung bình ${d.base_weeks.length} tuần có dữ liệu trước đó.`,
+        d.analysis ? analysisChip(false) : null)),
       h("div", { class: "head-tools" }, h("select", { "aria-label": "Chọn quốc gia", onchange: (e) => go("countries", { country: e.target.value }) },
         d.countries.map((x) => h("option", { value: x.name, selected: c && x.name === c.name }, `${x.name} (${num(x.total)})`))),
         c ? link("profiles", { country: c.name }, h("span", { class: "button" }, "Hồ sơ quốc gia →")) : null)));
@@ -1019,13 +1049,14 @@
      Tra cứu các tin đã vào báo cáo. Mỗi ý có số nguồn bấm được; ý không có nguồn thì không hiện.
      Máy chủ lưu các lượt đã trả lời và lấy ngữ cảnh theo mã hội thoại. */
   const kite = { log: [], conv: null, busy: false, variant: "jev" };
-  const KITE_SUGGEST = [
-    "Giá gói trung tâm ở cữ ở Hàn Quốc thế nào?",
-    "Có bao nhiêu tin về sức khỏe tinh thần sau sinh trong 4 tuần gần nhất?",
-    "So sánh số tin về chăm sóc sau sinh tại nhà giữa các nước, kể cả Việt Nam",
-    "Xuất file Excel các tin về ở cữ ở Đài Loan và Hàn Quốc trong 4 tuần gần nhất",
-  ];
-  const KITE_ITEM_SUGGEST = ["Bài này nêu những con số nào?", "Giá và gói dịch vụ là gì?", "Ai thực hiện, ở đâu, khi nào?"];
+  function resetKiteChat() {
+    kite.log = [];
+    kite.conv = null;
+    kite.busy = false;
+  }
+  const KITE_QUESTIONS = ["nói về việc gì?", "nhắc đến những ai hoặc tổ chức nào?", "có những chi tiết nào đáng chú ý?"];
+  const kiteSuggestions = (item) => KITE_QUESTIONS.map((question) =>
+    (item ? "Tin này " : "Tin số 1 toàn cầu kỳ mới nhất ") + question);
   const DROP_REASON = {
     no_source: "không có nguồn", unsupported: "nguồn không nói điều này", contradicts: "trái với nguồn",
     quote_not_in_source: "câu trích không có trong bài",
@@ -1049,7 +1080,7 @@
     const refs = new Map((o.refs || []).map((r) => [r.n, r]));
     const cite = (n) => {
       const r = refs.get(n);
-      return h("button", { type: "button", class: "cite", title: r ? r.title : "", onclick: () => r && openStory(r.week, r.id) }, `[${n}]`);
+      return h("button", { type: "button", class: "cite", title: r ? r.title : "", onclick: () => r && openStory(r.week, r.id, r.analysis) }, `[${n}]`);
     };
     const a = o.answer;
     if (a && a.summary) parts.push(h("p", { class: "kite-summary", text: a.summary }));
@@ -1110,7 +1141,7 @@
     if (o.refs && o.refs.length) parts.push(h("details", { class: "kite-refs", open: !o.stats && !o.compare },
       h("summary", { text: o.stats ? `Xem ${o.refs.length} tin mới nhất` : `Nguồn (${o.refs.length})` }),
       h("ol", { class: "profile-refs" }, o.refs.map((r) => h("li", null,
-        h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, r.id) }, `${r.title} · ${countryLabel(r.country)} · tuần ${shortWeek(r.week)}`),
+        h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, r.id, r.analysis) }, `${r.title} · ${countryLabel(r.country)} · tuần ${shortWeek(r.week)}`),
         r.flags.length ? h("span", { class: "chip warn", style: { marginLeft: "6px" } }, "Cần kiểm tra") : null)))));
     const checked = a ? a.points.length : 0, dropped = (o.dropped || []).length;
     parts.push(h("p", { class: "kite-meta" }, [o.coverage && o.coverage.note, o.variant_name, o.cached ? "trả từ bộ nhớ đệm" : secs(o.elapsed_ms),
@@ -1125,7 +1156,7 @@
   async function kitePage(params) {
     let item = null;
     if (params.item && params.week) {
-      try { item = await api("/api/report-story?" + new URLSearchParams({ week: params.week, id: params.item })); } catch { item = null; }
+      try { item = await api("/api/report-story?" + new URLSearchParams({ week: params.week, id: params.item, analysis: params.analysis === "1" ? "1" : "" })); } catch { item = null; }
     }
     let history;
     try { history = await api("/api/chat-history"); } catch { /* history is optional: the chat still works */ }
@@ -1160,12 +1191,20 @@
         h("button", { type: "button", class: "ghost icon-only kite-hist-del", "aria-label": `Xoá hội thoại: ${c.title}`, title: "Xoá hội thoại", onclick: () => removeConv(c) }, icon("close"))))
         : [h("li", { class: "kite-hist-empty", text: "Chưa có hội thoại nào. Câu hỏi của bạn sẽ được lưu ở đây." })]));
     }
-    const newChat = () => { kite.conv = null; kite.log = []; err.textContent = ""; paint(); paintHistory(); input.focus(); };
+    const newChat = () => { resetKiteChat(); sendBtn.disabled = false; err.textContent = ""; paint(); paintHistory(); input.focus(); };
+    const startNewChat = () => {
+      item = null;
+      input.value = "";
+      newChat();
+      if (params.item) go("kite");
+    };
     async function openConv(id) {
       if (kite.busy) return;
       histErr.textContent = "";
+      const log = kite.log;
       try {
         const c = await api(`/api/chat-history?id=${id}`);
+        if (kite.log !== log || kite.busy || !histList.isConnected) return;
         kite.conv = c.id; kite.variant = c.variant || kite.variant;
         kite.log = c.messages.map((m) => (m.role === "user" ? { role: "user", text: m.text, item: m.item } : { role: "bot", data: m.data }));
         variantSel.value = kite.variant; err.textContent = ""; paint(); paintHistory();
@@ -1194,34 +1233,43 @@
       if (!text || kite.busy) return;
       err.textContent = ""; kite.busy = true; sendBtn.disabled = true;
       const log = kite.log;
-      log.push({ role: "user", text, item: item && item.title });
+      const turn = { role: "user", text };
+      log.push(turn);
       const pending = { role: "bot", pending: true };
       log.push(pending); paint(); input.value = "";
       try {
         const o = await post("/api/chat", { message: text, item: item ? item.id : null, item_title: item ? item.title : null,
           variant: kite.variant, conversation: kite.conv });
+        if (o.intent === "item_question" || o.intent === "explain_rank") turn.item = item?.title;
         pending.pending = false; pending.data = o;
-        if (o.conversation && kite.log === log) kite.conv = o.conversation;
+        if (kite.log !== log) return;
+        if (o.conversation) kite.conv = o.conversation;
         paint();
         try { history = await api("/api/chat-history"); paintHistory(); } catch { /* list refresh is best effort */ }
       } catch (e) {
         log.splice(log.indexOf(pending), 1);
         if (kite.log === log) err.textContent = e.message;
-      } finally { kite.busy = false; sendBtn.disabled = false; if (!pending.data) paint(); input.focus(); }
+      } finally {
+        if (kite.log === log) {
+          kite.busy = false; sendBtn.disabled = false;
+          if (!pending.data) paint();
+          if (input.isConnected) input.focus();
+        }
+      }
     };
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(input.value); } });
     const form = h("form", { class: "kite-form", onsubmit: (e) => { e.preventDefault(); ask(input.value); } }, input, sendBtn);
-    const suggestions = h("div", { class: "kite-suggest" }, (item ? KITE_ITEM_SUGGEST : KITE_SUGGEST).map((q) =>
+    const suggestions = h("div", { class: "kite-suggest" }, kiteSuggestions(item).map((q) =>
       h("button", { type: "button", class: "chip", onclick: () => ask(q) }, q)));
     const head = sheet(h("div", { class: "page-head" },
       h("div", null, pageHeading("kite"),
         h("p", { class: "lede", text: "Tra cứu các tin đã vào báo cáo MediReport: hỏi về một tin, tìm tin theo vấn đề, đếm, so sánh theo nước, so sánh hai kỳ, xuất file Excel." })),
       h("div", { class: "head-tools" }, variantSel)),
       item ? h("div", { class: "kite-context" }, h("span", { class: "chip accent" }, "Đang hỏi về tin"),
-        h("button", { type: "button", class: "linkish", onclick: () => openStory(params.week, item.id) }, item.title),
+        h("button", { type: "button", class: "linkish", onclick: () => openStory(params.week, item.id, item.analysis) }, item.title),
         h("button", { type: "button", class: "linkish", onclick: () => go("kite") }, "Bỏ chọn tin")) : null);
     const historyCard = sheet(h("div", { class: "section-head kite-hist-head" }, h("h2", { text: "History" }), clearBtn),
-      h("button", { type: "button", class: "button primary kite-new", onclick: newChat }, h("span", { "aria-hidden": "true", text: "+" }), "New chat"),
+      h("button", { type: "button", class: "button primary kite-new", onclick: startNewChat }, h("span", { "aria-hidden": "true", text: "+" }), "New chat"),
       histList, histErr);
     historyCard.classList.add("kite-history");
     paint(); paintHistory();
@@ -1389,7 +1437,7 @@
           }
           results.replaceChildren(h("p", { class: "digest-total", text: num(p.matched) + " tin khớp" }),
             ...(p.stories.length ? [h("ol", null, p.stories.map((s) => h("li", null,
-              button(s.title, () => openStory(p.week, s.id), "linkish"),
+              button(s.title, () => openStory(p.week, s.id, s.analysis), "linkish"),
               h("div", { class: "cell-sub", text: [countryLabel(s.country), ...s.platforms].filter(Boolean).join(" · ") }))))] : []),
             link("report", { period: "week:" + p.week, follow: JSON.stringify(selectedFilters) }, "Mở bộ lọc trong Báo cáo"));
         } catch (e) {
@@ -1967,21 +2015,30 @@
     const query = params.week ? "?week=" + encodeURIComponent(params.week) : "";
     const d = await api("/api/pipeline" + query);
     if (!d.week) return [sheet(pageHeading("pipeline"), h("p", { class: "lede", text: "Chưa có kỳ báo cáo." }))];
+    const sm = d.summary;
     const jump = (key) => (e) => { e.preventDefault(); document.getElementById(`stage-${key}`).scrollIntoView({ behavior: "smooth", block: "start" }); };
-    const flow = h("ol", { class: "flow" }, d.stages.map((s, i) =>
-      h("li", null, h("a", { href: `#stage-${s.key}`, class: "flow-step", onclick: jump(s.key) },
+    const flow = h("ol", { class: "flow" }, d.stages.map((s, i) => {
+      const cost = sm.cost.stages?.[s.key];
+      return h("li", null, h("a", { href: `#stage-${s.key}`, class: "flow-step", onclick: jump(s.key) },
         h("span", { class: "flow-no", text: String(i + 1) }),
         h("span", null, h("span", { class: "flow-name", text: s.name }),
-          h("span", { class: "flow-time tabular", text: d.timing?.stages[s.key] || "Chưa có số đo riêng" }))))));
+          h("span", { class: "flow-time tabular", text: d.timing?.stages[s.key] || "Chưa có số đo riêng" }),
+          cost ? h("span", { class: "flow-time tabular", text: `${cost.label} · ${cost.value}` }) : null)));
+    }));
     const weekPicker = h("select", { "aria-label": "Chọn tuần báo cáo", onchange: (e) => go("pipeline", { week: e.target.value === d.weeks[0] ? null : e.target.value }) },
       d.weeks.map((week) => h("option", { value: week, selected: week === d.week }, "Tuần " + vnDate(week))));
     const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("pipeline"),
-      h("p", { class: "lede", text: `Tám khâu từ thu thập đến gửi email. Kỳ báo cáo từ ${vnDate(d.week)}.` })), h("div", { class: "head-tools" }, weekPicker)), flow,
-      d.timing ? h("p", { class: "hint flow-note", text: "Thời lượng từng khâu lấy từ bản báo cáo và nhật ký của kỳ đang xem." }) : null);
+      h("p", { class: "lede" }, `Tám khâu từ thu thập đến gửi email. Kỳ báo cáo từ ${vnDate(d.week)}.`,
+        d.analysis ? analysisChip(true) : null)), h("div", { class: "head-tools" }, weekPicker)), flow,
+      d.analysis ? h("p", { class: "hint flow-note", text: "Số liệu xử lý dùng bản phân tích. Lượt thu và lịch sử gửi lấy từ bản đã phát hành." })
+        : d.timing ? h("p", { class: "hint flow-note", text: "Thời lượng từng khâu lấy từ bản báo cáo và nhật ký của kỳ đang xem." }) : null);
     const stages = d.stages.map((s, i) => {
       const card = s.card;
+      const cost = s.key === "collect" ? null : sm.cost.stages?.[s.key];
       const results = h("dl", { class: "stage-results" }, card.results.map(([label, value]) =>
-        h("div", null, h("dt", { text: label }), h("dd", { class: "tabular", text: value }))));
+        h("div", null, h("dt", { text: label }), h("dd", { class: "tabular", text: value }))),
+        cost ? h("div", null, h("dt", { text: cost.label }), h("dd", { class: "tabular", text: cost.value }),
+          h("small", { class: "hint", text: cost.source })) : null);
       const compare = h("div", { class: "table-scroll" }, h("table", { class: "data", "aria-label": `So sánh cách làm ở khâu ${s.name}` },
         h("thead", null, h("tr", null, ["Cách", "Trạng thái", "Kết quả đo", "Chi phí"].map((title) => h("th", { scope: "col", text: title })))),
         h("tbody", null, card.comparison.map(([name, status, metric, cost]) => h("tr", { class: status === "current" ? "is-current" : null },
@@ -2001,7 +2058,6 @@
         h("h3", { text: "So sánh các cách", style: { marginTop: "16px" } }),
         card.scope ? h("p", { class: "hint", text: card.scope }) : null, compare));
     });
-    const sm = d.summary;
     const kv = (rows) => h("dl", { class: "sum-rows" }, rows.map(([k, v, src]) => h("div", null, h("dt", { text: k }), h("dd", { class: "tabular", text: v }), h("small", { text: `Nguồn: ${src}` }))));
     const funnelBox = h("div");
     requestAnimationFrame(() => Charts.bars(funnelBox, { items: sm.effect.funnel, colorIndex: 0, unit: "bài", summary: "Phễu từ bản chốt đến tin trong Excel", source: "Nguồn: bản chốt và manifest.json" }));
@@ -2152,32 +2208,41 @@
   const collapse = document.getElementById("collapse");
   const sidebar = document.getElementById("sidebar");
   const desktopSidebar = matchMedia("(width > 980px)");
-  const sidebarTip = h("div", { class: "sidebar-tip", hidden: true, "aria-hidden": "true" });
-  document.body.append(sidebarTip);
+  const labelTip = h("div", { class: "sidebar-tip", hidden: true, "aria-hidden": "true" });
+  document.body.append(labelTip);
+  function showLabelTip(control, text, preferredLeft) {
+    const row = control.getBoundingClientRect();
+    const gap = 8;
+    const left = preferredLeft ?? row.right + gap;
+    labelTip.textContent = text;
+    labelTip.hidden = false;
+    const rightmost = innerWidth - labelTip.offsetWidth - gap;
+    const halfHeight = labelTip.offsetHeight / 2;
+    const center = left <= rightmost ? row.top + row.height / 2 : row.bottom + gap + halfHeight;
+    labelTip.style.left = `${Math.max(gap, Math.min(left, rightmost))}px`;
+    labelTip.style.top = `${Math.max(gap + halfHeight, Math.min(center, innerHeight - gap - halfHeight))}px`;
+  }
   function showSidebarTip(control) {
     if (!desktopSidebar.matches || !shell.classList.contains("collapsed")) return;
-    const row = control.getBoundingClientRect();
-    sidebarTip.textContent = control.querySelector(".nav-label").textContent.trim();
-    sidebarTip.style.left = `${sidebar.getBoundingClientRect().right + 8}px`;
-    sidebarTip.style.top = `${row.top + row.height / 2}px`;
-    sidebarTip.hidden = false;
+    showLabelTip(control, control.querySelector(".nav-label").textContent.trim(), sidebar.getBoundingClientRect().right + 8);
   }
-  function hideSidebarTip() { sidebarTip.hidden = true; }
+  function hideLabelTip() { labelTip.hidden = true; }
   for (const control of sidebar.querySelectorAll("#nav a, #collapse")) {
     control.addEventListener("pointerenter", () => showSidebarTip(control));
-    control.addEventListener("pointerleave", hideSidebarTip);
+    control.addEventListener("pointerleave", hideLabelTip);
     control.addEventListener("focus", () => { if (control.matches(":focus-visible")) showSidebarTip(control); });
-    control.addEventListener("blur", hideSidebarTip);
+    control.addEventListener("blur", hideLabelTip);
   }
-  sidebar.addEventListener("scroll", hideSidebarTip);
-  window.addEventListener("resize", hideSidebarTip);
-  window.addEventListener("hashchange", hideSidebarTip);
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideSidebarTip(); });
+  sidebar.addEventListener("scroll", hideLabelTip);
+  window.addEventListener("scroll", hideLabelTip, { passive: true });
+  window.addEventListener("resize", hideLabelTip);
+  window.addEventListener("hashchange", hideLabelTip);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideLabelTip(); });
   function setCollapsed(v) {
     shell.classList.toggle("collapsed", v);
     collapse.setAttribute("aria-pressed", String(v));
     collapse.querySelector(".nav-label").textContent = v ? "Mở rộng" : "Thu gọn";
-    hideSidebarTip();
+    hideLabelTip();
   }
   setCollapsed(storage(() => localStorage.getItem("bc53-collapsed")) === "1");
   collapse.addEventListener("click", () => { const v = !shell.classList.contains("collapsed"); setCollapsed(v); storage(() => localStorage.setItem("bc53-collapsed", v ? "1" : "0")); });
@@ -2202,7 +2267,8 @@
   }
   function showLogin() {
     me = null;
-    kite.conv = null; kite.log = []; kite.variant = "jev";
+    resetKiteChat();
+    kite.variant = "jev";
     shellEl.hidden = true; loginScreen.hidden = false;
     closeAccount();
     const m = location.hash.match(/^#\/login\?e=(\w+)/);
@@ -2259,6 +2325,11 @@
   });
 
   window.addEventListener("hashchange", () => { if (/^#\/login/.test(location.hash)) { if (!me) showLogin(); return; } render(); });
+  // Keep direct links to a story actionable, but a browser reload starts Kite without a selected story.
+  if (performance.getEntriesByType("navigation")[0]?.type === "reload") {
+    const { page, params } = parseHash();
+    if (page === "kite" && params.item) window.history.replaceState(window.history.state, "", "#/kite");
+  }
   fetch("/api/me").then((r) => r.json().then((b) => (r.ok ? b.user : null))).catch(() => null).then((user) => {
     if (!user) { showLogin(); return; }
     signedIn(user);

@@ -107,7 +107,7 @@ def run(action, now=None):
         step("Danh mục nguồn", "src/portfolio.py", "--apply")
         if code == 0:
             step("Tự kiểm phân phối", "src/auto_audit.py", "weekly", str(snapshot))
-            code = step("Dựng báo cáo", "src/weekly_report.py", "build", "--week", week)
+            code = step("Dựng báo cáo", "src/weekly_report.py", "build", "--week", week, flags=("--metric", "build"))
             write(f"REPORT exit={code}")
         return code
     finally:

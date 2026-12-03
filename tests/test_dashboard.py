@@ -242,7 +242,7 @@ class Data(unittest.TestCase):
     @requires_weekly_reports
     def test_overview_counts_match_the_report_rows(self):
         o = D.overview("latest")
-        b = D.bundle(o["mondays"][0])
+        b = D.bundle(o["mondays"][0], analysis=True)
         in_file = next(k for k in o["kpis"] if k["id"] == "in_file")
         self.assertEqual(in_file["value"], len(b["stories"]))
         self.assertEqual(sum(x["value"] for x in o["dimensions"]), len(b["stories"]))
@@ -542,7 +542,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(len(result["stages"]), 8)
         self.assertTrue(all(stage["results"] and "compare" not in stage for stage in result["stages"]))
         for stage in result["stages"]:
-            self.assertIn(len(stage["comparison"]), (2, 3))
+            self.assertEqual(len(stage["comparison"]), 3 if stage["key"] == "classify" else 2)
             self.assertTrue(all(method and metric and cost for method, _, metric, cost in stage["comparison"]))
 
     @requires_weekly_reports
@@ -551,30 +551,122 @@ class Pipeline(unittest.TestCase):
             result = D.pipeline()
         stages = {stage["key"]: dict(stage["card"]["results"]) for stage in result["stages"]}
         effect = result["summary"]["effect"]
+        costs = result["summary"]["cost"]["stages"]
+        self.assertEqual(set(costs), set(stages))
+        self.assertEqual(costs["snapshot"]["value"], "0 USD")
+        self.assertEqual(costs["deliver"]["value"], "0 USD")
+        self.assertNotIn("Dựng lại báo cáo", [row[0] for row in result["summary"]["speed"]["rows"]])
         self.assertEqual(effect["funnel"][0]["value"], int(stages["snapshot"]["Bài trong bản chốt tuần"]))
-        hidden = sum(row["summary"] == D.MISSING for row in D.bundle(result["week"])["stories"])
+        hidden = sum(row["summary"] == D.MISSING for row in D.bundle(result["week"], analysis=True)["stories"])
         self.assertEqual(stages["write"]["Tóm tắt không hiển thị"], str(hidden))
         self.assertEqual(D.bottlenecks("pipeline")["items"], [])
 
-    def test_pipeline_elapsed_counts_first_send_batch_and_excludes_resends(self):
-        week = "2020-11-16"
-        spans = [
-            ("2020-11-24T11:00:00+07:00", "2020-11-24T11:59:00+07:00"),
-            ("2020-11-25T10:28:38.9046215+07:00", "2020-11-25T10:50:08.2662047+07:00"),
-            ("2020-11-26T10:00:00+07:00", "2020-11-26T10:15:00+07:00"),
-        ]
-        first_send = dict(kind="report", window=week, started="2020-11-25T11:24:54+07:00",
-                          finished="2020-11-25T11:25:11.9604634+07:00")
-        mail = ["2020-11-25T04:25:00.915739+00:00", "2020-11-25T04:25:11.878665+00:00",
-                "2020-11-26T15:33:27.227399+00:00"]
+    def test_pipeline_stage_cost_distinguishes_missing_and_measured_usage(self):
+        costs = D._pipeline_stage_costs({
+            "screen": {"usd": 0.123, "missing_usage": 2},
+            "write": {"usd": 0, "missing_usage": 1},
+            "rank": {"usd": 0, "missing_usage": 0},
+        }, D.Decimal("0.928"), "13 tác vụ trong 2 lượt thu")
+        self.assertEqual(costs["collect"]["value"], "0,928 USD")
+        self.assertEqual(costs["merge"]["value"], "Chưa đo riêng")
+        self.assertEqual(costs["screen"]["label"], "Chi phí")
+        self.assertEqual(costs["screen"]["value"], "Tạm tính 0,123 USD")
+        self.assertEqual(costs["write"]["value"], "Chưa đủ dữ liệu")
+        self.assertEqual(costs["rank"]["value"], "0 USD")
+
+    def test_pipeline_archived_costs_match_the_analysis_manifest_only(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "reports" / "weekly-analysis" / "2026-11-23"
+            folder.mkdir(parents=True)
+            manifest = folder / "manifest.json"
+            manifest.write_text('{"in_file": 566}', encoding="utf-8")
+            archive = root / "docs" / "benchmarks" / "2026-11-23-analysis-model-cost.json"
+            archive.parent.mkdir(parents=True)
+            stages = {"merge": {"usd": "0.033935454", "missing_usage": 0, "calls": 800}}
+            archive.write_text(json.dumps({"manifest_sha256": D.hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                                          "stages": stages, "source": "Langfuse"}), encoding="utf-8")
+            meta = {"folder": folder.relative_to(root).as_posix(), "analysis": True}
+            with mock.patch.object(D, "ROOT", root):
+                self.assertEqual(D._pipeline_model_cost_measurements("2026-11-23", meta), (stages, "Langfuse"))
+                self.assertEqual(D._pipeline_model_cost_measurements("2026-11-23", dict(meta, analysis=False))[0], {})
+                manifest.write_text('{"in_file": 567}', encoding="utf-8")
+                self.assertEqual(D._pipeline_model_cost_measurements("2026-11-23", meta)[0], {})
+
+    def test_pipeline_runtime_excludes_waiting_and_resends(self):
+        week = "2026-11-23"
+
+        def measure(key, start, finish, seconds, **other):
+            return dict(key=key, started=f"2026-11-30T{start}+07:00", finished=f"2026-11-30T{finish}+07:00",
+                        ms=seconds * 1000, exit=0, **other)
+
+        gather = measure("collect", "07:15:00", "07:33:00", 1080)
+        snapshot = measure("snapshot", "07:35:00", "07:35:10", 10)
+        build = measure("build", "08:00:00", "08:22:00", 1320)
+        first = measure("send", "09:30:00", "09:30:20", 20, sent=2)
+        resend = measure("send", "11:00:00", "11:01:00", 60, sent=1)
+
+        def run(kind, measurement):
+            key = measurement["key"]
+            return dict(kind=kind, report_week=week, window=week, targeted=False,
+                        started=measurement["started"], finished=measurement["finished"],
+                        steps={key: 0}, measurements={key: measurement})
+
+        runs = [run("weekly", gather), run("weekly", snapshot), run("weekly", build),
+                run("report", first), run("report", resend)]
+        mail = ["2026-11-30T09:30:03+07:00", "2026-11-30T09:30:19+07:00", "2026-11-30T11:00:30+07:00"]
         with mock.patch("delivery.delivery_history", return_value=mail) as history:
-            value, source = D._pipeline_elapsed_to_send(week, spans, [first_send])
-            self.assertEqual(value, "56 phút 33 giây")
+            value, source = D._pipeline_elapsed_to_send(week, runs, {})
+            self.assertEqual(value, "40 phút 30 giây")
             self.assertIn("2 mail", source)
             history.assert_called_once_with(run_id=f"weekly-{week}")
-            self.assertEqual(D._pipeline_elapsed_to_send(week, spans, [])[0], "56 phút 22 giây")
+            self.assertEqual(D._pipeline_elapsed_to_send(week, runs[1:], {})[0], "—")
+            self.assertEqual(D._pipeline_elapsed_to_send(week, runs[:3], {})[0], "—")
         with mock.patch("delivery.delivery_history", return_value=[]):
-            self.assertEqual(D._pipeline_elapsed_to_send(week, spans, [first_send])[0], "—")
+            self.assertEqual(D._pipeline_elapsed_to_send(week, runs, {})[0], "—")
+
+    def test_archived_snapshot_times_are_tied_to_each_artifact(self):
+        import hashlib
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(mock.patch.object(D, "ROOT", root))
+        week = "2026-11-23"
+        name = "items-2026-11-23_2026-11-29.jsonl"
+        archive = root / "docs" / "benchmarks" / (week + "-pipeline-stage-times.json")
+        archive.parent.mkdir(parents=True)
+        timings = {}
+        for kind, start, end in (
+            ("weekly", "2026-11-30T07:38:00+07:00", "2026-11-30T07:40:50+07:00"),
+            ("weekly-analysis", "2026-12-01T23:31:00+07:00", "2026-12-01T23:32:44+07:00"),
+        ):
+            path = root / "data" / kind / name
+            path.parent.mkdir(parents=True)
+            path.touch()
+            manifest = json.dumps({"snapshot_at": start}).encode()
+            path.with_suffix(".manifest.json").write_bytes(manifest)
+            timings[hashlib.sha256(manifest).hexdigest()] = {"finished": end}
+        archive.write_text(json.dumps({"snapshot_timings": timings}), encoding="utf8")
+
+        analysis = root / "data" / "weekly-analysis" / name
+        self.enterContext(mock.patch.object(D, "run_history", return_value={"runs": []}))
+        timing = D._pipeline_timing(week, {"analysis": True}, None, analysis)
+        self.assertEqual(timing["stages"]["snapshot"], "Khoảng 1 phút 44 giây")
+        analysis.with_suffix(".manifest.json").write_text('{"snapshot_at":"2026-12-01T23:31:01+07:00"}', encoding="utf8")
+        timing = D._pipeline_timing(week, {"analysis": True}, None, analysis)
+        self.assertEqual(timing["stages"]["snapshot"], "Chưa đo thời lượng")
+
+        profiles = [
+            ("collection", "07:15:00", "07:33:00", {"collect": 0}),
+            ("build", "07:45:00", "08:07:00", {"report": 0}),
+            ("send", "09:30:00", "09:30:30", {"send": 0}),
+        ]
+        runs = [dict(kind=kind, report_week=week, started=f"2026-11-30T{a}+07:00",
+                     finished=f"2026-11-30T{b}+07:00", steps=steps, targeted=False, measurements={})
+                for kind, a, b, steps in profiles]
+        self.enterContext(mock.patch("delivery.delivery_history", return_value=["2026-11-30T09:30:20+07:00"]))
+        value, source = D._pipeline_elapsed_to_send(week, runs, {"snapshot": name})
+        self.assertEqual(value, "Khoảng 43 phút 10 giây")
+        self.assertIn("Chốt khoảng 2 phút 50 giây của bản đã gửi", source)
 
     def test_pipeline_apify_cost_keeps_week_windows_and_unknown_charges_separate(self):
         spans = [("2026-11-25T03:28:38+00:00", "2026-11-25T03:50:08+00:00")]
@@ -609,7 +701,7 @@ class Pipeline(unittest.TestCase):
         for st in stages:
             card = st["card"]
             self.assertTrue(card["method"] and card["input"] and card["output"] and card["results"])
-            self.assertIn(len(card["comparison"]), (2, 3))
+            self.assertEqual(len(card["comparison"]), 3 if st["key"] == "classify" else 2)
             self.assertEqual(sum(status == "current" for _, status, _, _ in card["comparison"]), 1)
             self.assertTrue(st["method"] and st["steps"] and st["results"] and st["result_source"])
             self.assertTrue(any(a["status"] == "current" for a in st["compare"]), st["name"])
@@ -674,7 +766,7 @@ def test_dashboard_article_weeks_ignore_future_issue_dates():
 
 
 def test_dashboard_report_list_paginates_across_weeks_and_retrieves_detail():
-    def bundle(week):
+    def bundle(week, *, analysis=False):
         return {'meta': {'monday': week}, 'compare': {}, 'stories': [
             dict(id=f'{week}-{i}', title=str(i), dimension='Dịch vụ mới', groups=['Web'],
                  country='Việt Nam', country_code='VN', evidence={'source': 'detail'}) for i in range(30)
@@ -687,6 +779,107 @@ def test_dashboard_report_list_paginates_across_weeks_and_retrieves_detail():
     assert len(page['rows']) == 25 and page['rows'][5]['week'] == second
     assert 'evidence' not in page['rows'][0]
     assert detail['evidence'] == {'source': 'detail'}
+
+
+def test_weekly_analysis_updates_overview_and_report_but_keeps_published_email(tmp_path, monkeypatch):
+    from openpyxl import Workbook
+    import chatbot
+    import subscriptions
+    from test_chatbot import fake_embed
+
+    reports = tmp_path / "reports"
+    week = "2026-11-23"
+    monkeypatch.setattr(D, "ROOT", tmp_path)
+    monkeypatch.setattr(D, "REPORTS", reports)
+    monkeypatch.setattr(D, "_overview_backfill", lambda: {})
+    monkeypatch.setattr(D, "_overview_sent_mail", lambda *_: (None, None))
+    (tmp_path / "sources.json").write_text("{}", encoding="utf-8")
+
+    def fixture(base, ids, scope, collected):
+        folder = reports / base / week
+        folder.mkdir(parents=True)
+        manifest = dict(in_file=len(ids), stories=len(ids), overview={"groups": {"Search engine": {"thu được": collected}}})
+        (folder / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        (folder / "decisions.json").write_text(json.dumps([dict(item_id=id, route="keep", country="VN") for id in ids]),
+                                               encoding="utf-8")
+        book = Workbook()
+        book.active.append(["Mã tin", "Tiêu đề", "Phạm vi", "Điểm xếp hạng", "Link gốc"])
+        for rank, id in enumerate(ids):
+            book.active.append([id, id, scope, 3 - rank / 10, "https://example.invalid/" + id])
+        book.save(folder / "BC53.xlsx")
+        book.close()
+        return folder
+
+    published = fixture("weekly", ["published"], "Ở cữ", 9)
+    email = EmailMessage()
+    email["Subject"] = "Published report"
+    email.set_content("Published message.")
+    (published / "BC53.eml").write_bytes(email.as_bytes())
+    monkeypatch.setattr(chatbot, "CHAT_DIR", tmp_path / "chat")
+    index = tmp_path / "kite.sqlite3"
+    assert chatbot.build_index(path=index, embed=fake_embed)["stories"] == 1
+    analysis = fixture("weekly-analysis", [f"replay-{i}" for i in range(6)], "Chăm sóc sau sinh", 8)
+    assert subscriptions.preview({"week": week})["matched"] == 6
+    assert chatbot.week_records([week]) == 8
+    monkeypatch.setattr(chatbot, "embed_texts", fake_embed)
+    chatbot.ensure_index(path=index, wait=False)
+    with closing(chatbot._connect(index)) as db:
+        assert chatbot.load_story(db, "published") is None
+        assert chatbot.load_story(db, "replay-0")["analysis"]
+    assert not chatbot.build_index(path=index, embed=fake_embed)["changed"]
+    expected_top = [f"replay-{i}" for i in range(5)]
+
+    overview = D.overview("latest")
+    assert [s["id"] for s in overview["top"]] == expected_top
+    assert overview["kpis"][0]["value"] == 6
+    assert overview["trend"][-1]["in_file"] == 6
+    assert D.trends(week)["stories"] == 6
+    assert D.country_trends()["detail"]["total"] == 6
+    report = S.report_list({"weeks": week})
+    assert report["total"] == 6
+    assert report["weeks"][0]["collected"] == 8
+    assert report["weeks"][0]["released_collected"] == 9
+    assert overview["released_collected"] == 9
+    assert S.report_story({"week": week, "id": "replay-0", "analysis": "1"})["title"] == "replay-0"
+    assert S.report_story({"week": week, "id": "published"})["title"] == "published"
+    assert D.week_folder(week)[0] == published
+    assert D.analysis_week_folder(week) == analysis
+    assert report["weeks"][0]["has_eml"] is False
+    replay_email = EmailMessage()
+    replay_email["Subject"] = "Analysis report"
+    replay_email.set_content("6 stories.")
+    replay_email.add_attachment((analysis / "BC53.xlsx").read_bytes(), maintype="application",
+                                subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename="BC53.xlsx")
+    (analysis / "BC53.eml").write_bytes(replay_email.as_bytes())
+    report_email = S.report_list({"weeks": week, "tab": "email"})
+    assert report_email["weeks"][0]["has_eml"] is True
+    assert report_email["scope_counts"] == {"Chỉ chăm sóc sau sinh": 6}
+    assert D.email_preview(week, analysis=True)["subject"] == "Analysis report"
+
+    handler = object.__new__(S.Dashboard)
+    handler.is_local_host = lambda: True
+    handler.guard = lambda *_: {"role": "staff"}
+    handler.respond = mock.Mock()
+    for name in ("BC53.xlsx", "BC53.eml"):
+        handler.path = f"/download?week={week}&file={name}&analysis=1"
+        handler.do_GET()
+        payload, _, filename = handler.respond.call_args.args
+        assert payload == (analysis / name).read_bytes()
+        assert "-phan-tich" in filename
+    handler.path = f"/download?week={week}&file=BC53.eml"
+    handler.do_GET()
+    assert handler.respond.call_args.args[0] == (published / "BC53.eml").read_bytes()
+    assert D.email_preview(week)["subject"] == "Published report"
+    monkeypatch.setattr(D, "collection_profile", lambda **_: None)
+    monkeypatch.setattr(D, "recipients_view", lambda: {"recipients": []})
+    monkeypatch.setattr(D, "_schedule_items", lambda: [])
+    monkeypatch.setattr(D, "_delivery_items", lambda: [])
+    monkeypatch.setattr("report_operations.delivery_states", lambda _: {"fixture": "sent"})
+    pipeline = D.pipeline(week, compact=True)
+    assert pipeline["analysis"]
+    delivery = dict(pipeline["stages"][-1]["results"])
+    assert delivery["Tin trong Excel"] == "6"
+    assert delivery["Người nhận bản đã phát hành"] == "1"
 
 
 def test_dashboard_versioned_assets_change_with_content(tmp_path):

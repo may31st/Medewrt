@@ -1,13 +1,13 @@
 """Kite conversation history (26/11/2026).
 
-Every Kite turn asked from the dashboard is saved in data/chat/history.sqlite3: one row per conversation and one
-row per message (the question, and Kite's full answer as JSON so it can be redrawn exactly). The owner can reopen,
-delete one conversation, or delete them all from the Kite page.
+Kite stores each question and its full answer as JSON. The admin keeps the existing history.sqlite3 database.
+Each staff account uses its own database under data/chat/history-staff and can only manage its conversations.
 
     python -X utf8 -B chat_history.py list           # danh sách hội thoại
     python -X utf8 -B chat_history.py delete <id>    # xoá một hội thoại
     python -X utf8 -B chat_history.py clear          # xoá toàn bộ lịch sử
 """
+import hashlib
 import json
 import re
 import sqlite3
@@ -45,6 +45,23 @@ def _connect(path=None):
     db.execute("PRAGMA foreign_keys = ON")
     db.executescript(SCHEMA)
     return db
+
+
+def account_path(user):
+    if user["role"] == "admin":
+        return PATH
+    email = (user.get("email") or "").strip().casefold()
+    if user["role"] != "staff" or not email:
+        raise PermissionError("Không xác định được tài khoản Kite.")
+    key = hashlib.sha256(email.encode()).hexdigest()
+    return PATH.parent / "history-staff" / f"{key}.sqlite3"
+
+
+def owns_export(filename, path):
+    with closing(_connect(path)) as db:
+        return db.execute("""SELECT 1 FROM messages
+                             WHERE role = 'bot' AND json_extract(data, '$.export.file') = ? LIMIT 1""",
+                          (filename,)).fetchone() is not None
 
 
 def check_id(value):

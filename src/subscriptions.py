@@ -15,6 +15,7 @@ from uuid import uuid4
 import dashboard_data as data
 import delivery
 from filters import fold, matches
+from report_email import REPORT_EMAIL_POLICY
 
 DATABASE = Path(__file__).resolve().parents[1] / "data" / "subscriptions.sqlite3"
 VN = timezone(timedelta(hours=7))
@@ -207,7 +208,7 @@ def report_rows(week):
         _, kind = data.week_folder(str(week))
     except FileNotFoundError:
         return None
-    return data.bundle(str(week))["stories"] if kind == "official" else None
+    return data.bundle(str(week), analysis=True)["stories"] if kind == "official" else None
 
 
 def matching_rows(stories, filters):
@@ -262,7 +263,7 @@ def digest_item(story):
         url = ""
     return dict(id=story["id"], member_ids=story.get("member_ids") or [story["id"]],
                 title=story["title"], summary=story.get("summary") or data.MISSING, country=story.get("country"),
-                platforms=story.get("platforms") or [], level=level, url=url)
+                platforms=story.get("platforms") or [], level=level, url=url, analysis=story.get("analysis", False))
 
 
 def public_base_url():
@@ -355,7 +356,7 @@ def compose(week, sections, base_url=None, test=False, stories=None):
     prefix = "[MediReport] Thử lịch" if test else "[MediReport] Lịch theo dõi"
     names = ", ".join(s["name"] for s in sections)
     label = sections[0]["name"] if len(sections) == 1 else f"{len(sections)} lịch"
-    email = EmailMessage()
+    email = EmailMessage(policy=REPORT_EMAIL_POLICY)
     email["Subject"] = f"{prefix}: {label} | Kỳ {period}"
     p = "margin:0 0 10px;font-size:14px;line-height:1.6;color:#1f2a44;"
     small = "margin:0 0 6px;font-size:13px;color:#5b6475;"

@@ -6,6 +6,9 @@ import dashboard_server as S
 from test_chatbot import FakeLuna, fake_embed, make_index, route
 
 ANSWER = {"intent": "search", "answer": {"summary": "Có 3 tin.", "points": []}, "state": {"filters": {"countries": ["KR"]}}}
+ADMIN = {"role": "admin"}
+STAFF_A = {"role": "staff", "email": "staff-a@example.test"}
+STAFF_B = {"role": "staff", "email": "staff-b@example.test"}
 
 
 def test_turns_join_one_conversation(tmp_path):
@@ -60,7 +63,7 @@ def test_ids_are_checked(bad):
 @pytest.mark.parametrize("body", [{}, {"clear": "yes"}, {"clear": True, "delete": "a" * 32}, {"delete": "x"}])
 def test_server_rejects_odd_delete_requests(body):
     with pytest.raises(ValueError):
-        S.chat_history_change(body)
+        S.chat_history_change(body, ADMIN)
 
 
 @pytest.mark.parametrize("variant", ["jev", "luna"])
@@ -83,12 +86,93 @@ def test_followup_uses_saved_question_and_clarification(tmp_path, monkeypatch, v
 
     monkeypatch.setattr(S.chatbot, "Chatbot", lambda variant: original(
         variant, luna=FakeLuna(chat_route=classify), embed=fake_embed, index_path=index))
-    first = S.chat({"message": question, "variant": variant})
+    first = S.chat({"message": question, "variant": variant}, ADMIN)
     assert first["intent"] == "unclear"
-    second = S.chat({"message": "yêu cầu tìm kiếm", "variant": variant, "conversation": first["conversation"]})
+    second = S.chat({"message": "yêu cầu tìm kiếm", "variant": variant, "conversation": first["conversation"]}, ADMIN)
     assert second["intent"] == "search_help"
     assert second["conversation"] == first["conversation"]
     assert "không khớp" in second["notice"]
     assert "stats" not in second
-    new = S.chat({"message": "yêu cầu tìm kiếm", "variant": variant})
+    new = S.chat({"message": "yêu cầu tìm kiếm", "variant": variant}, ADMIN)
     assert new["intent"] == "unclear" and not seen[-1].get("recent_turns")
+
+
+def test_kite_history_and_export_access_are_isolated_by_account(tmp_path, monkeypatch):
+    monkeypatch.setattr(H, "PATH", tmp_path / "history.sqlite3")
+    exported = "MediReport-tong-hop-20260101-120100-123abc.xlsx"
+    admin = H.save_turn(None, "Lịch sử quản trị viên", dict(ANSWER, export={"file": exported}))
+    path_a = H.account_path(STAFF_A)
+    path_b = H.account_path(STAFF_B)
+    assert H.account_path(ADMIN) == H.PATH
+    assert H.account_path(dict(STAFF_A, email="STAFF-A@example.test")) == path_a
+    assert path_a != path_b and STAFF_A["email"] not in str(path_a)
+    assert H.list_conversations(path_a)["conversations"] == []
+
+    staff = H.save_turn(None, "Lịch sử nhân viên A", ANSWER, path=path_a)
+    assert [r["id"] for r in H.list_conversations(path_a)["conversations"]] == [staff]
+    assert H.list_conversations(path_b)["conversations"] == []
+    assert H.owns_export(exported, H.PATH) and not H.owns_export(exported, path_a)
+    with pytest.raises(FileNotFoundError):
+        H.get_conversation(admin, path_a)
+    with pytest.raises(FileNotFoundError):
+        S.chat_history_change({"delete": admin}, STAFF_A)
+    with pytest.raises(FileNotFoundError):
+        S.chat({"message": "Câu hỏi tiếp", "conversation": admin}, STAFF_A)
+    with pytest.raises(FileNotFoundError):
+        S.chat({"message": "Câu hỏi tiếp", "conversation": staff}, STAFF_B)
+    assert S.chat_history_change({"clear": True}, STAFF_A) == {"conversations": []}
+    assert [r["id"] for r in H.list_conversations()["conversations"]] == [admin]
+
+
+
+def test_http_kite_access_uses_the_signed_in_account(tmp_path, monkeypatch):
+    from contextlib import closing
+    from http.client import HTTPConnection
+    from threading import Thread
+    import json
+
+    monkeypatch.setattr(H, "PATH", tmp_path / "history.sqlite3")
+    staff_path = H.account_path(STAFF_A)
+    filename = "MediReport-tong-hop-20260101-120000-123abc.xlsx"
+    monkeypatch.setattr(S.chatbot, "EXPORTS", tmp_path)
+    monkeypatch.setattr(S.chatbot, "export_download_name", lambda name, _payload: name)
+    payload = b"test workbook"
+    (tmp_path / filename).write_bytes(payload)
+    admin = H.save_turn(None, "Admin", dict(ANSWER, export={"file": filename}))
+    staff = H.save_turn(None, "Nhân viên A", ANSWER, path=staff_path)
+    users = {"admin": ADMIN, "alice": STAFF_A, "bob": STAFF_B}
+    monkeypatch.setattr(S.auth, "SESSIONS", tmp_path / "sessions.sqlite3")
+    monkeypatch.setattr(S.auth, "recipient_settings", lambda: [
+        {"email": staff["email"], "enabled": True} for staff in (STAFF_A, STAFF_B)
+    ])
+    sessions = {name: S.auth.create_session(user) for name, user in users.items()}
+
+    with S.ThreadingHTTPServer(("127.0.0.1", 0), S.Dashboard) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+
+        def request(identity, path, body=None):
+            headers = {"Cookie": f"{S.auth.COOKIE}={sessions.get(identity, '')}"}
+            if body is not None:
+                headers.update({"Origin": f"http://127.0.0.1:{server.server_port}", "Content-Type": "application/json"})
+            with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=10)) as client:
+                client.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), headers)
+                response = client.getresponse()
+                return response.status, response.read()
+
+        try:
+            assert request("nobody", "/api/chat-history")[0] == 401
+            status, body = request("alice", "/api/chat-history")
+            assert status == 200
+            assert [r["id"] for r in json.loads(body)["conversations"]] == [staff]
+            assert request("alice", f"/api/chat-history?id={admin}")[0] == 404
+            assert request("bob", f"/api/chat-history?id={staff}")[0] == 404
+            assert request("alice", "/api/chat", {"message": "tiếp tục", "conversation": admin})[0] == 404
+            assert request("alice", "/api/chat-history", {"delete": admin})[0] == 404
+            assert request("alice", f"/chat-download?file={filename}")[0] == 404
+            assert request("admin", f"/chat-download?file={filename}") == (200, payload)
+            assert request("alice", "/api/chat-history", {"clear": True})[0] == 200
+            assert request("admin", f"/api/chat-history?id={admin}")[0] == 200
+        finally:
+            server.shutdown()
+            worker.join()

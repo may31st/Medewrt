@@ -531,7 +531,7 @@ def main(argv=None):
     s.add_argument("--name", required=True)
     s.add_argument("--log")
     s.add_argument("--collect", action="store_true", help="add one span per source mode from collection.sqlite3")
-    s.add_argument("--metric", choices=("collect", "snapshot"), help="record local duration for the dashboard")
+    s.add_argument("--metric", choices=("collect", "snapshot", "build"), help="record local duration for the dashboard")
     s.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.action == "step":

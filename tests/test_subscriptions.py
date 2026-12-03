@@ -287,3 +287,15 @@ def test_email_matches_weekly_layout_top_five_and_excel(monkeypatch):
     sheet = book["Danh sách tin"]
     assert [sheet.cell(r, 2).value for r in range(2, 9)] == [f"Tin {i}" for i in range(6, -1, -1)]
     assert sheet.cell(1, 2).value == "Tiêu đề" and sheet.cell(2, 8).hyperlink.target == "https://news.example/6"
+
+
+@pytest.mark.parametrize("test, prefix", [(False, "Lịch theo dõi"), (True, "Thử lịch")])
+def test_digest_subject_preserves_vietnamese_spaces_after_serializing(test, prefix):
+    from email import policy
+    from email.parser import BytesParser
+
+    section = dict(id="sample", name="Dịch vụ ở cữ MXH", filters={}, items=[], matched=0)
+    digest = sub.compose("2026-11-23", [section], base_url="https://example.invalid", test=test, stories=[])
+    expected = f"[MediReport] {prefix}: Dịch vụ ở cữ MXH | Kỳ 23/11–29/11/2026"
+    message = BytesParser(policy=policy.default).parsebytes(digest.as_bytes())
+    assert str(message["Subject"]) == expected

@@ -152,6 +152,15 @@ def week_folder(monday):
     return hit
 
 
+def analysis_week_folder(monday):
+    """Dashboard-only replay of a released week, when its artifacts are complete."""
+    _, kind = week_folder(monday)
+    folder = REPORTS / "weekly-analysis" / monday
+    if kind == "official" and all((folder / name).is_file() for name in ("manifest.json", "decisions.json", "BC53.xlsx")):
+        return folder
+    return None
+
+
 def _list(value, sep):
     return [x.strip() for x in str(value or "").split(sep) if x.strip()]
 
@@ -171,7 +180,7 @@ def scope_kind(scopes):
 
 
 SNAPSHOT_DIRS = ("weekly", "weekly-paidfill", "weekly-backcut", "weekly-history-v3",
-                 "weekly-history-2026", "weekly-history")
+                 "weekly-history-2026", "weekly-history", "weekly-analysis")
 
 
 def snapshot_records(manifest):
@@ -287,9 +296,10 @@ def _reviewed_sjf(stories, released_inputs, rankings):
     return gate(tidied, revised) + [item for item in ordered if item not in scored_set]
 
 
-def bundle(monday):
+def bundle(monday, *, analysis=False):
     """One week's report: manifest summary plus the stories in report order, each joined with its evidence."""
-    folder, kind = week_folder(monday)
+    released, kind = week_folder(monday)
+    folder = (analysis_week_folder(monday) if analysis else None) or released
     files = [folder / n for n in ("manifest.json", "decisions.json", "BC53.xlsx")]
     review_path = ROOT / "data" / "scope-review" / monday / "reviewed.json"
 
@@ -318,7 +328,7 @@ def bundle(monday):
             platforms = sorted({report_platform(source, registry) for source in source_ids})
             stories.append(dict(
                 id=row.get("item_id"), member_ids=member_ids, platforms=platforms,
-                rank=rank, title=row.get("title") or MISSING,
+                rank=rank, title=row.get("title") or MISSING, analysis=folder != released,
                 summary=row.get("summary") or MISSING, dimension=row.get("dimension") or MISSING,
                 scopes=scopes, scope_kind=scope_kind(scopes),
                 country=country_name(code), country_code=code, country_cell=row.get("country_cell"),
@@ -333,7 +343,7 @@ def bundle(monday):
                 evidence=dict(route_reason=d.get("route_reason"), verified_by=d.get("verified_by"),
                               original_title=d.get("original_title"), country_basis=d.get("country_basis"),
                               scope_confinement=a.get("scope_confinement"), scope_postpartum=a.get("scope_postpartum"),
-                              usefulness=u.get("score"), usefulness_confidence=u.get("confidence"),
+                              usefulness=u.get("score"), usefulness_confidence=u.get("confidence"), j3b=d.get("j3b"),
                               news_event=a.get("news_event"), scores=d.get("scores"), members=len(d.get("member_ids") or []),
                               duplicate_of=d.get("duplicate_of"), jev_verify=d.get("jev_verify"),
                               exclusions={k: a.get(k) for k in ("only_pregnancy", "only_birth_or_newborn", "financial_filing",
@@ -380,14 +390,24 @@ def bundle(monday):
                     merges=manifest.get("merges"), top_duplicates=manifest.get("top_duplicates"),
                     verified_by=manifest.get("verified_by"), cost_usd=manifest.get("cost_usd"), calls=manifest.get("calls"), luna_classify=manifest.get("luna_classify"),
                     snapshot=manifest.get("snapshot"), stage_ms=manifest.get("stage_ms"),
+                    stage_model_costs=manifest.get("stage_model_costs"),
                     groups=groups, drop_reasons=dict(drop_reasons.most_common()),
-                    collected=sum(g["collected"] for g in groups.values()), has_eml=(folder / "BC53.eml").exists())
+                    collected=sum(g["collected"] for g in groups.values()), has_eml=(folder / "BC53.eml").is_file(),
+                    analysis=folder != released)
+        if meta["analysis"]:
+            released_groups = (read_json(released / "manifest.json").get("overview") or {}).get("groups") or {}
+            meta["released_collected"] = sum(g.get("thu được", 0) for g in released_groups.values())
         return dict(meta=meta, stories=stories, compare=compare)
-    return _memo(("bundle", monday), _mtime(*files, review_path), build)
+    return _memo(("bundle", monday, folder), _mtime(*files, review_path, folder / "BC53.eml", released / "manifest.json"), build)
 
 
-def email_preview(monday):
-    folder, _ = week_folder(monday)
+def email_preview(monday, *, analysis=False):
+    if analysis:
+        folder = analysis_week_folder(monday)
+        if folder is None:
+            raise FileNotFoundError("Bản phân tích không tồn tại.")
+    else:
+        folder, _ = week_folder(monday)
     return report_email.preview(folder)
 
 
@@ -494,7 +514,7 @@ def _previous(key):
 def _totals(mondays):
     stories, meta = [], []
     for monday in mondays:
-        b = bundle(monday)
+        b = bundle(monday, analysis=True)
         meta.append(b["meta"])
         for s in b["stories"]:
             stories.append(dict(s, week=monday))
@@ -543,13 +563,14 @@ def overview(spec):
     week_list = ", ".join(_vn(m) for m in mondays[:3]) + ("…" if len(mondays) > 3 else "")
     source_note = (f"BC53.xlsx tuần {week_list}" if len(mondays) == 1 else f"BC53.xlsx của {len(mondays)} tuần")
     sent, sent_prev = _overview_sent_mail(key)
+    has_analysis = any(m.get("analysis") for m in metas)
     kpis = [
         dict(id="in_file", label="Tin trong báo cáo", value=n, prev=len(pstories) if prev else None,
              evidence=dict(page="report", note=f"Đếm dòng sheet “Danh sách tin”, {source_note}")),
         dict(id="screened", label="Tin đã sàng lọc", value=sum(m["stories"] or 0 for m in metas),
              prev=sum(m["stories"] or 0 for m in pmetas) if prev else None,
              evidence=dict(page="report", tab="funnel", note="manifest.json → stories (sau khi gộp tin cùng sự kiện)")),
-        dict(id="collected", label="Bài thu được trong kỳ", value=sum(m["collected"] for m in metas),
+        dict(id="collected", label="Bài đầu vào" if has_analysis else "Bài thu được trong kỳ", value=sum(m["collected"] for m in metas),
              prev=sum(m["collected"] for m in pmetas) if prev else None,
              evidence=dict(page="report", tab="funnel", note="manifest.json → overview.groups, cột “thu được”")),
         dict(id="countries", label="Quốc gia có tin", value=len([c for c in countries_ if c != MISSING]),
@@ -588,7 +609,7 @@ def overview(spec):
                              filter=dict(country=MISSING), note="Cột “Quốc gia” ghi [Chưa có thông tin]"))
     top = []
     for monday in mondays[:6]:
-        for s in bundle(monday)["stories"][: (5 if len(mondays) == 1 else 1)]:
+        for s in bundle(monday, analysis=True)["stories"][: (5 if len(mondays) == 1 else 1)]:
             top.append(dict(s, week=monday))
     trend, months = [], {}
     reports = {w["monday"]: w for w in weeks()}
@@ -609,15 +630,16 @@ def overview(spec):
         m = months.setdefault(month, dict.fromkeys(report_metrics, None) |
                               dict(month=month, names=set(), weeks=0, collected_weeks=0, selected=False))
         if w:
-            b = bundle(monday)
+            b = bundle(monday, analysis=True)
+            meta = b["meta"]
             if urls is None:
                 row["collected"] = b["meta"]["collected"]
             else:
-                manifest = read_json(ROOT / w["folder"] / "manifest.json")
+                manifest = read_json(ROOT / meta["folder"] / "manifest.json")
                 snapshot = snapshot_records(manifest)
                 row["collected"] = len({r["url"] for r in snapshot.values()} | urls)
             names = {x["country"] for x in b["stories"] if x["country"] != MISSING}
-            row.update(in_file=w["in_file"] or 0, stories=w["stories"] or 0, countries=len(names), kind=w["kind"],
+            row.update(in_file=meta["in_file"] or 0, stories=meta["stories"] or 0, countries=len(names), kind=w["kind"],
                        confinement=sum("Ở cữ" in x["scopes"] for x in b["stories"]),
                        postpartum=sum("Chăm sóc sau sinh" in x["scopes"] for x in b["stories"]))
             m["names"] |= names
@@ -631,6 +653,7 @@ def overview(spec):
     trend_months = [dict({k: v for k, v in m.items() if k != "names"}, countries=len(m["names"])) for m in months.values()]
     return dict(
         label=label, key=list(key) if key else None, mondays=mondays, kinds=sorted({m["kind"] for m in metas}),
+        analysis=has_analysis, released_collected=metas[0].get("released_collected") if len(metas) == 1 else None,
         built_at=max((m["built_at"] or "" for m in metas), default=None), prev=prev,
         kpis=kpis, findings=findings, top=top, trend=trend, trend_months=trend_months,
         dimensions=[dict(name=d, value=dims.get(d, 0)) for d in DIMENSIONS],
@@ -881,7 +904,7 @@ def _measure(line, week):
         return None
     try:
         row = json.loads(line.removeprefix("MEASURE "))
-        if (row["week"] != week or row["key"] not in ("collect", "snapshot", "send")
+        if (row["week"] != week or row["key"] not in ("collect", "snapshot", "build", "send")
                 or not isinstance(row["ms"], int) or row["ms"] < 0 or not isinstance(row["exit"], int)):
             return None
         start, end = _parse_ts(row["started"]), _parse_ts(row["finished"])
@@ -935,6 +958,7 @@ def run_history():
                 if word == "START":
                     window = re.search(r"window=(\S+)", rest) or re.search(r"week=(\S+)", rest)
                     window = window.group(1) if window else None
+                    starts_build = rest.lstrip().startswith("build ")
                     current = dict(kind=kind, log=path.name, started=stamp.group(1) if stamp else None,
                                    targeted="scope=routes" in rest.split(),
                                    window=window, report_week=_report_week(window), measurements={}, steps={}, finished=None)
@@ -944,6 +968,8 @@ def run_history():
                     if word != "DONE" and exit_:
                         step = "report" if word == "BUILD" else word.lower()
                         current["steps"][step] = int(exit_.group(1))
+                        if starts_build and word == "BUILD" and int(exit_.group(1)) == 0 and stamp:
+                            current["build_finished"] = stamp.group(1)
                     if word == "DONE":
                         current["finished"] = stamp.group(1) if stamp else None
                         if exit_:
@@ -1243,8 +1269,8 @@ def _schedule_items():
     return out
 
 
-def _screen_items(monday):
-    b = bundle(monday)
+def _screen_items(monday, *, analysis=False):
+    b = bundle(monday, analysis=analysis)
     m = b["meta"]
     out = []
     groups = sorted(((g, c) for g, c in m["groups"].items() if c["collected"] >= 10),
@@ -1619,20 +1645,26 @@ def themes_of(story):
     return [k for k, _, words in THEMES if any(w in text for w in words)]
 
 
-def _all_stories():
+def _all_stories(*, analysis=False):
+    report_weeks = sorted(weeks(), key=lambda w: w["monday"])
+
     def build():
         out = []
-        for w in sorted(weeks(), key=lambda w: w["monday"]):
-            for s in bundle(w["monday"])["stories"]:
-                out.append(dict(s, week=w["monday"], themes=themes_of(s)))
+        for w in report_weeks:
+            report = bundle(w["monday"], analysis=analysis)
+            for s in report["stories"]:
+                out.append(dict(s, week=w["monday"], themes=themes_of(s), analysis=report["meta"]["analysis"]))
         return out
-    stamp = tuple(_mtime(ROOT / w["folder"] / "BC53.xlsx", ROOT / w["folder"] / "decisions.json") for w in weeks())
-    return _memo("all_stories", stamp, build)
+
+    folders = [(analysis_week_folder(w["monday"]) if analysis else None) or ROOT / w["folder"] for w in report_weeks]
+    stamp = tuple((folder, _mtime(folder / "manifest.json", folder / "BC53.xlsx", folder / "decisions.json"))
+                  for folder in folders)
+    return _memo(("all_stories", analysis), stamp, build)
 
 
 def _story_ref(s):
     return dict(id=s["id"], week=s["week"], rank=s["rank"], title=s["title"], country=s["country"], dimension=s["dimension"],
-                url=s["url"], score=s["score"])
+                url=s["url"], score=s["score"], analysis=s.get("analysis", False))
 
 
 def trends(week=None):
@@ -1643,7 +1675,7 @@ def trends(week=None):
     if week not in all_weeks:
         raise FileNotFoundError(week)
     base_weeks = [w for w in all_weeks if w < week][-4:]
-    stories = _all_stories()
+    stories = _all_stories(analysis=True)
     now = [s for s in stories if s["week"] == week]
     base = [s for s in stories if s["week"] in base_weeks]
     n, nb = len(now), len(base)
@@ -1675,6 +1707,7 @@ def trends(week=None):
     series = [dict(key=k, name=THEME_NAME[k], values=[round(100 * sum(1 for s in per_week[w] if k in s["themes"]) / len(per_week[w]), 1)
                                                       if per_week[w] else 0 for w in series_weeks]) for k in top_keys]
     return dict(week=week, base_weeks=base_weeks, stories=n, base_stories=nb, themes=rows,
+                analysis=any(s["analysis"] for s in now),
                 untagged=sum(1 for s in now if not s["themes"]),
                 dimensions=[dict(name=d, now=dims_now.get(d, 0), base=dims_base.get(d, 0)) for d in DIMENSIONS],
                 rising_countries=[dict(name=c, delta=d, count=v) for d, c, v in rising],
@@ -1684,7 +1717,7 @@ def trends(week=None):
 
 def country_trends(country=None):
     all_weeks = sorted(w["monday"] for w in weeks())
-    stories = [s for s in _all_stories() if s["country"] != MISSING]
+    stories = [s for s in _all_stories(analysis=True) if s["country"] != MISSING]
     latest = periods()["latest"] or all_weeks[-1]
     base_weeks = [w for w in all_weeks if w < latest][-4:]
     by_country = defaultdict(list)
@@ -1712,7 +1745,8 @@ def country_trends(country=None):
                     for n in [sum(1 for s in items if s["scope_kind"] == k)] if k != "Chưa rõ" or n],
             themes=[dict(name=THEME_NAME[k], key=k, value=v) for k, v in Counter(t for s in items for t in s["themes"]).most_common(8)],
             recent=[_story_ref(s) for s in sorted(items, key=lambda s: (s["week"], -(s["score"] or 0)), reverse=True)[:8]])
-    return dict(latest=latest, base_weeks=base_weeks, countries=rows, detail=detail)
+    return dict(latest=latest, base_weeks=base_weeks, countries=rows, detail=detail,
+                analysis=any(s["analysis"] for s in stories))
 
 
 PROFILE_PATH = ROOT / "data" / "country_profiles.json"
@@ -1821,28 +1855,28 @@ PIPELINE_CARDS = {
     ),
     "merge": (
         "Bài trong bản chốt", "Tin đại diện cho từng sự kiện, kèm các nguồn liên quan",
-        "Tìm các bài có dấu hiệu trùng. Jev kiểm tra chúng có nói về cùng một sự kiện.",
+        "Chọn cặp cùng ngôn ngữ, bỏ tiêu đề mặc định. Jev dùng câu gộp v3 và gộp khi đạt 0,70.",
         "V1 đo trên 8 tuần. Hai mốc 11 và 68 đo ở kỳ 16/11. Chi phí V4 đo trên 6 cặp giả lập.",
         [("V1 · Nhóm bài theo mã", "dropped", "0 cặp trong mẫu 8 tuần", "0 USD tiền mô hình"),
          ("V4 · Xét cả mạng xã hội", "current", "Từ 11 lên 68 lần gộp khi bỏ tiêu đề mặc định", "0,000136080 USD")],
     ),
     "screen": (
         "Tin sau gộp và mức liên quan theo từ khóa", "Tin được giữ hoặc loại, kèm lý do",
-        "Jev hỏi 4 câu trước. Tin được giữ mới cần thêm 12 câu. Ca chưa rõ chuyển Luna.",
+        "Jev chấm phạm vi và hai luật loại trước. Tin đi tiếp được chấm chi tiết. Áp sàn hữu ích 1,7 và dùng Luna ở ca chưa rõ.",
         "Chi phí Jev trên cùng 6 tin giả lập. Luna xử lý ca chưa rõ được tính riêng.",
         [("V3 · Một lượt chấm", "dropped", "20 câu cho mọi tin", "0,000356244 USD"),
          ("V4 · Hai tầng", "current", "4 câu cho mọi tin, thêm 12 câu cho tin giữ", "0,000168252 USD tầng đầu · 0,000542640 USD nếu cả 6 tin đi tiếp")],
     ),
     "write": (
         "Tin được giữ và nguồn đi kèm", "Tóm tắt tiếng Việt hoặc cờ cần kiểm tra",
-        "Luna viết tóm tắt. Jev kiểm tra theo nguồn và chuyển trường hợp chưa rõ cho Luna xét lại.",
+        "Luna viết tiếng Việt. Mã đối chiếu số và trích dẫn. Jev kiểm theo nguồn, Luna xét ca Jev chưa chắc.",
         "Kết quả chất lượng đo trên 8 tuần tháng 3–4. Chi phí kiểm chứng đo trên 6 cặp giả lập.",
         [("Luna tự kiểm", "dropped", "Ẩn nhầm 9 bản đúng, hiện 0 bản sai", "0,0003327 USD"),
          ("Jev kiểm trước, Luna xét lại", "current", "Ẩn nhầm 3 bản đúng, hiện 1 bản sai", "0,000224660 USD")],
     ),
     "classify": (
         "Tin giữ và căn cứ trong nguồn", "Quốc gia, chiều thông tin và cờ",
-        "Xác định quốc gia từ nguồn, chọn chiều theo trọng tâm của tin và gắn cờ tin cần xem kỹ.",
+        "Gắn quốc gia theo căn cứ của bài và nguồn. Dùng điểm Jev, kết quả Luna và luật tin chính sách để chọn chiều và cờ.",
         "Chi phí các câu về cờ đo trên 6 tin giả lập. Trên mẫu 36 tin đối chiếu, quốc gia đúng 27/36, chiều đúng 29/36.",
         [("V1 · Một câu hỏi", "dropped", "Đúng 5 trong 11 cờ đã gắn", "0,000030492 USD"),
          ("V3 · Xét thêm lợi ích quảng bá", "dropped", "Bắt đủ 12 quảng cáo, gắn nhầm 4 cờ", "0,000042084 USD"),
@@ -1850,7 +1884,7 @@ PIPELINE_CARDS = {
     ),
     "rank": (
         "Tin đã xử lý và điểm đánh giá", "Danh sách đã xếp và nhóm 5 tin đầu cho email",
-        "Dùng công thức A: ưu tiên điểm hữu ích rồi hạ bản trùng và áp quy tắc chọn 5 tin đầu.",
+        "Xếp theo SJF, hạ bản trùng ở nhóm đầu và áp quy tắc chọn 5 tin email.",
         "Cùng mẫu 3 tuần. Jev kiểm trùng dùng chung, có một lượt ghi 0,007020174 USD.",
         [("A · Ưu tiên điểm hữu ích", "current", "86,7% tin hữu ích ở cả nhóm 5 tin (13/15) và 10 tin đầu (26/30). Điểm thứ tự nhóm 5 tin: 87,4/100", "0 USD thêm cho công thức"),
          ("B · Cộng điểm theo 5 tiêu chí", "shadow", "80% tin hữu ích ở cả nhóm 5 tin (12/15) và 10 tin đầu (24/30). Điểm thứ tự nhóm 5 tin: 71,0/100", "0 USD thêm cho công thức")],
@@ -1882,8 +1916,9 @@ def pipeline(report_week=None, *, compact=False):
     selected = report_week or (official[0] if official else None)
     if not selected:
         return dict(week=None, stages=[])
-    b = bundle(selected)
+    b = bundle(selected, analysis=True)
     m = b["meta"]
+    analysis = m["analysis"]
     prof = collection_profile(report_week=selected)
     routes = m.get("routes") or {}
     verified = m.get("verified_by") or {}
@@ -1896,7 +1931,8 @@ def pipeline(report_week=None, *, compact=False):
     from weekly_report import run_id
 
     sent = sum(state == "sent" for state in delivery_states(run_id(selected)).values())
-    snap = ROOT / "data" / "weekly" / (m.get("snapshot") or "")
+    snapshot_dir = "weekly-analysis" if analysis else "weekly"
+    snap = ROOT / "data" / snapshot_dir / (m.get("snapshot") or "")
     tiers = Counter()
     if snap.is_file():
         with snap.open(encoding="utf-8") as lines:
@@ -1906,7 +1942,7 @@ def pipeline(report_week=None, *, compact=False):
     snapshot_count = sum(tiers.values()) if snap.is_file() else None
     week = _vn(selected)
     collect_b = _collection_bottlenecks(prof) if prof else []
-    screen_b = _screen_items(selected)
+    screen_b = _screen_items(selected, analysis=analysis)
     sched_b = _schedule_items()
     deliver_b = _delivery_items()
 
@@ -1943,7 +1979,7 @@ def pipeline(report_week=None, *, compact=False):
                     "Ghi tệp items-<tuần>.jsonl và manifest, sao lưu một bản"],
              results=[("Bài trong cửa sổ tuần", str(snapshot_count) if snapshot_count is not None else "—"),
                       ("Mức high", str(tiers.get("high", 0))), ("Mức medium", str(tiers.get("medium", 0))), ("Mức low", str(tiers.get("low", 0)))],
-             result_source=f"data/weekly/{m.get('snapshot')}",
+             result_source=f"data/{snapshot_dir}/{m.get('snapshot')}",
              bottleneck=first(screen_b, lambda i: i["where"].startswith("Sàng lọc")) and dict(
                  level="warn", where="Từ khóa lúc thu", why="Nhiều bài lạc chủ đề lọt vào ngay từ lúc thu (tuyến newsletter, OpenAlex): "
                  "khâu sàng lọc phải loại lại. Xem điểm nghẽn ở khâu Sàng lọc.", evidence="manifest.json → overview.groups", link=None),
@@ -2030,7 +2066,8 @@ def pipeline(report_week=None, *, compact=False):
                     "Task Scheduler vận hành lịch thu thập, chốt tuần và gửi email vào thứ Hai. Xem giờ ở trang Lịch tự động.",
              steps=["Ghi Excel: danh sách tin và tổng hợp kỳ", "Ghi email có top tin và Excel đính kèm", "Gửi mỗi người nhận một lần cho mỗi tuần (send_attempts)"],
              results=[("Người nhận đang bật", str(sum(1 for r in view["recipients"] if r["enabled"]))),
-                      ("Người đã nhận kỳ này", str(sent)), ("Tin trong Excel", str(m.get("in_file") or 0))],
+                      ("Người nhận bản đã phát hành" if analysis else "Người đã nhận kỳ này", str(sent)),
+                      ("Tin trong Excel", str(m.get("in_file") or 0))],
              result_source=f"delivery.sqlite3 → recipients, send_attempts; manifest.json tuần {week} → in_file",
              bottleneck=first(sched_b) or first(deliver_b),
              compare=[
@@ -2038,10 +2075,22 @@ def pipeline(report_week=None, *, compact=False):
                  _alt("SMTP với mật khẩu ứng dụng", "tested", "Còn trong code làm đường dự phòng", "src/report_operations.py"),
              ]),
     ]
+    analysis_methods = {
+        "collect": "Dùng lại dữ liệu của kỳ đã thu. Thời gian và tình trạng tuyến lấy từ nhật ký thu thập gốc.",
+        "snapshot": "Dùng bản chốt của lần phân tích lại, có cửa sổ bài đến muộn 14 ngày và loại URL đã có trong bốn kỳ trước.",
+        "merge": "Jev dùng câu gộp v3 để xác định hai bài nói về cùng một sự kiện.",
+        "screen": "Jev và Luna sàng lọc phạm vi. Bản phân tích áp sàn hữu ích 1,7.",
+        "write": "Luna viết tiêu đề và tóm tắt theo prompt v2b. Hệ thống kiểm số, nguồn và khẳng định trong tóm tắt.",
+        "classify": "Gắn quốc gia theo căn cứ trong bài và nguồn; xét thêm địa danh và dữ liệu kênh YouTube khi có.",
+        "rank": "Xếp hạng theo SJF và hạ tin cũ hoặc lặp kỳ trước trong nhóm nổi bật.",
+        "deliver": "Excel dùng bản phân tích lại. Số người nhận và email thuộc bản đã phát hành.",
+    }
     for st in stages:
         input_text, output_text, method, scope, comparison = PIPELINE_CARDS[st["key"]]
         results = st["results"]
-        if st["key"] == "rank":
+        if analysis:
+            method = analysis_methods[st["key"]]
+        if st["key"] == "rank" and not analysis:
             label, ranking = results[0]
             results = [(label, {"SJF": "A", "R2F": "B"}.get(ranking, ranking)), results[1]]
         st["card"] = dict(key=st["key"], name=st["name"], input=input_text, output=output_text, method=method,
@@ -2049,14 +2098,14 @@ def pipeline(report_week=None, *, compact=False):
                           results=[(PIPELINE_RESULT_LABELS.get(label, label), value) for label, value in results],
                           bottleneck=st["bottleneck"])
     if compact:
-        return dict(week=selected, stages=[st["card"] for st in stages])
+        return dict(week=selected, analysis=analysis, stages=[st["card"] for st in stages])
     for st in stages:
         st.update(STAGE_DOCS[st["key"]])
         if st["bottleneck"] and not st["bottleneck"].get("fix"):
             st["bottleneck"] = dict(st["bottleneck"], fix=_fix_for(st["bottleneck"]["where"]))
         if st["key"] == "snapshot":
             st["definitions"] = [dict(d, count=tiers.get(d["key"], 0)) for d in TIER_DEFS]
-    return dict(week=selected, weeks=official, stages=stages, timing=_pipeline_timing(selected, m, prof, snap),
+    return dict(week=selected, weeks=official, analysis=analysis, stages=stages, timing=_pipeline_timing(selected, m, prof, snap),
                 summary=_pipeline_summary(selected, m, prof, hidden, snapshot_count, cost))
 
 
@@ -2191,8 +2240,55 @@ def _logged_weekly_build_costs(week):
                 yield path.name, Decimal(str(costs["jev"])), Decimal(str(costs["luna"]))
 
 
-def _pipeline_usd(amount):
-    return "Chưa đủ dữ liệu" if amount is None else f"{amount:.6f}".rstrip("0").rstrip(".").replace(".", ",") + " USD"
+def _pipeline_usd(amount, *, places=6):
+    return "Chưa đủ dữ liệu" if amount is None else f"{amount:.{places}f}".rstrip("0").rstrip(".").replace(".", ",") + " USD"
+
+
+def _pipeline_model_cost_measurements(week, meta):
+    source = "Tiền theo token của khâu trong manifest.json"
+    measurements = meta.get("stage_model_costs")
+    if measurements is not None:
+        return measurements, source
+    if meta.get("analysis"):
+        archive = ROOT / "docs" / "benchmarks" / f"{week}-analysis-model-cost.json"
+        manifest = ROOT / meta["folder"] / "manifest.json"
+        if archive.is_file() and manifest.is_file():
+            record = read_json(archive)
+            if record.get("manifest_sha256") == hashlib.sha256(manifest.read_bytes()).hexdigest():
+                return record["stages"], record["source"]
+    return {}, source
+
+
+def _pipeline_stage_costs(measurements, apify, apify_source, *, measured_source="Tiền theo token của khâu trong manifest.json"):
+    results = {
+        "collect": dict(label="Chi phí Apify", value=_pipeline_usd(apify),
+                        source=f"{apify_source}. Chi phí mô hình ở khâu thu thập là 0 USD. Số Apify chưa gồm Brave."),
+    }
+    notes = {
+        "snapshot": "Chốt bằng mã, không gọi mô hình.",
+        "classify": "Quốc gia dùng căn cứ có sẵn và tra cứu nguồn. Chi phí mô hình dùng chung đã tính ở sàng lọc và viết.",
+        "deliver": "Xuất Excel và gửi Gmail không gọi mô hình. Nhật ký Gmail không ghi phí theo từng thư.",
+    }
+    for key in PIPELINE_CARDS:
+        if key == "collect":
+            continue
+        measured = measurements.get(key)
+        if measured is None:
+            value = "0 USD" if key in notes else "Chưa đo riêng"
+            source = notes.get(key, "Manifest của bản này chỉ ghi tổng tiền mô hình.")
+        else:
+            amount = Decimal(str(measured["usd"]))
+            missing = measured["missing_usage"]
+            value = _pipeline_usd(amount, places=9)
+            calls = measured.get("calls")
+            source = f"{measured_source} · {calls} lượt gọi." if calls is not None else f"{measured_source}."
+            if key in notes:
+                source += f" {notes[key]}"
+            if missing:
+                value = f"Tạm tính {value}" if amount else "Chưa đủ dữ liệu"
+                source += f" Thiếu dữ liệu chi phí của {missing} lượt gọi."
+        results[key] = dict(label="Chi phí", value=value, source=source)
+    return results
 
 
 def _stage_duration(ms):
@@ -2205,10 +2301,30 @@ def _stage_duration(ms):
     return f"{minutes} phút {seconds:02d} giây"
 
 
+def _archived_snapshot_timing(week, manifest):
+    """Restore the export interval only for the matching original snapshot manifest."""
+    archive = ROOT / "docs" / "benchmarks" / f"{week}-pipeline-stage-times.json"
+    if not (archive.is_file() and manifest.is_file()):
+        return None
+    raw = manifest.read_bytes()
+    timing = read_json(archive).get("snapshot_timings", {}).get(hashlib.sha256(raw).hexdigest())
+    if timing:
+        start = _parse_ts(json.loads(raw)["snapshot_at"])
+        end = _parse_ts(timing["finished"])
+        if start <= end:
+            return start, end, round((end - start).total_seconds() * 1000)
+    return None
+
+
 def _pipeline_timing(week, meta, profile, snapshot):
     archive = ROOT / "docs" / "benchmarks" / f"{week}-pipeline-stage-times.json"
-    old = read_json(archive) if archive.is_file() else {}
-    stages = dict(old.get("stages", {}))
+    old = read_json(archive) if not meta.get("analysis") and archive.is_file() else {}
+    stages = {
+        key: value if key == "deliver" and value.startswith("Xuất ") else value.partition(" · ")[0]
+        for key, value in old.get("stages", {}).items()
+    }
+    if stages.get("snapshot", "").startswith("Mốc bản chốt"):
+        stages["snapshot"] = "Chưa đo thời lượng"
     measures = [m for run in run_history()["runs"] if run["report_week"] == week
                 for m in run["measurements"].values() if m["exit"] == 0]
     if profile:
@@ -2216,7 +2332,7 @@ def _pipeline_timing(week, meta, profile, snapshot):
         if collect:
             stages["collect"] = _stage_duration(collect["ms"])
         else:
-            stages.setdefault("collect", f"{_vnf(profile['run']['collection_minutes'])} phút · nhật ký lượt thu")
+            stages.setdefault("collect", f"{_vnf(profile['run']['collection_minutes'])} phút")
 
     if snapshot.is_file():
         manifest = snapshot.with_suffix(".manifest.json")
@@ -2227,17 +2343,17 @@ def _pipeline_timing(week, meta, profile, snapshot):
                         and _parse_ts(m["started"]) <= at <= _parse_ts(m["finished"])), None)
             if cut:
                 stages["snapshot"] = _stage_duration(cut["ms"])
+            elif known := _archived_snapshot_timing(week, manifest):
+                stages["snapshot"] = f"Khoảng {_stage_duration(known[2])}"
             else:
-                local = at.astimezone(timezone(timedelta(hours=7)))
-                stages.setdefault("snapshot", f"Mốc bản chốt {local:%H:%M} · chưa đo thời lượng")
+                stages.setdefault("snapshot", "Chưa đo thời lượng")
 
     stages_ms = meta.get("stage_ms") or {}
-    for key, label in (("merge", " · đọc bản chốt và gộp"), ("screen", ""), ("write", ""),
-                       ("classify", " · gắn quốc gia"), ("rank", " · xếp hạng chính thức")):
+    for key in ("merge", "screen", "write", "classify", "rank"):
         if key in stages_ms:
-            stages[key] = _stage_duration(stages_ms[key]) + label
+            stages[key] = _stage_duration(stages_ms[key])
 
-    sends = [m for m in measures if m["key"] == "send" and m.get("sent")]
+    sends = [m for m in measures if not meta.get("analysis") and m["key"] == "send" and m.get("sent")]
     sent = None
     if sends:
         from delivery import delivery_history
@@ -2257,7 +2373,8 @@ def _pipeline_timing(week, meta, profile, snapshot):
     return dict(stages=stages, run_date=run_date) if stages else None
 
 
-def _pipeline_elapsed_to_send(week, spans, runs):
+def _pipeline_elapsed_to_send(week, runs, released):
+    """Cộng thời lượng của các bước thuộc lượt phát hành đầu tiên."""
     from delivery import delivery_history
     from weekly_report import run_id
 
@@ -2265,44 +2382,88 @@ def _pipeline_elapsed_to_send(week, spans, runs):
     if not sent:
         return "—", "Chưa có mail gửi thành công cho kỳ này"
     first_mail = sent[0]
-    starts = [_parse_ts(start) for start, end in spans if _parse_ts(end) <= first_mail]
-    if not starts:
-        return "—", "Chưa có nhật ký lượt thu của kỳ trước khi gửi mail"
-    collection_start = max(starts)
+    runs = [r for r in runs if r["report_week"] == week]
+    measures = [m for r in runs for m in r["measurements"].values() if m["exit"] == 0]
 
-    send_windows = [(_parse_ts(run["started"]), _parse_ts(run["finished"]))
-                    for run in runs if run["kind"] == "report" and _report_week(run["window"]) == week
-                    and run["started"] and run["finished"]]
-    for path in (ROOT / "data" / "manual_runs").glob("*-send.json"):
-        try:
-            job = read_json(path)
-        except (OSError, ValueError):
+    def bounds(m):
+        return _parse_ts(m["started"]), _parse_ts(m["finished"])
+
+    sends = [(a, b, m["ms"], m["sent"]) for m in measures if m["key"] == "send" and m.get("sent")
+             for a, b in [bounds(m)] if a <= first_mail <= b]
+    if not sends:
+        for r in runs:
+            if r["steps"].get("send") != 0 or not (r["started"] and r["finished"]):
+                continue
+            a = _parse_ts(r.get("build_finished") or r["started"])
+            b = _parse_ts(r["finished"])
+            # Manual job metadata has only second precision.
+            limit = b + timedelta(seconds=1) if r["kind"] == "send" else b
+            if a <= first_mail <= limit:
+                batch = [stamp for stamp in sent if stamp <= limit]
+                sends.append((a, batch[-1], round((batch[-1] - a).total_seconds() * 1000), len(batch)))
+    if not sends:
+        return "—", "Chưa đo được thời lượng lượt gửi mail đầu tiên"
+    send_start, _, send_ms, recipients = max(sends)
+
+    builds = [(b, a, m["ms"]) for m in measures if m["key"] == "build"
+              for a, b in [bounds(m)] if b <= send_start]
+    for r in runs:
+        if not r["started"] or r["steps"].get("report") != 0:
             continue
-        if job.get("week") == week and job.get("scope", "week") == "week" and job.get("started") and job.get("finished"):
-            # Manual job timestamps are stored with second precision. Include deliveries in the final second.
-            send_windows.append((_parse_ts(job["started"]), _parse_ts(job["finished"]) + timedelta(seconds=1)))
+        end = r.get("build_finished") or (r["finished"] if r["kind"] == "build" else None)
+        if end:
+            a, b = _parse_ts(r["started"]), _parse_ts(end)
+            if a <= b <= send_start:
+                builds.append((b, a, round((b - a).total_seconds() * 1000)))
+    if released.get("built_at") and released.get("stage_ms"):
+        b = _parse_ts(released["built_at"])
+        ms = sum(released["stage_ms"].values())
+        if b <= send_start and not any(start <= b <= end for end, start, _ in builds):
+            builds.append((b, b - timedelta(milliseconds=ms), ms))
+    if not builds:
+        return "—", "Chưa đo được thời lượng dựng bản đã gửi"
+    _, build_start, build_ms = max(builds)
 
-    ends = [end for start, end in send_windows if start <= first_mail <= end]
-    batch = [stamp for stamp in sent if stamp <= min(ends)] if ends else [first_mail]
-    finish = batch[-1]
-    hours, seconds = divmod(round((finish - collection_start).total_seconds()), 3600)
+    collects = [(a, b, r["measurements"].get("collect")) for r in runs
+                if not r["targeted"] and r["started"] and r["finished"] and "collect" in r["steps"]
+                for a, b in [_collection_bounds(r)] if a <= b <= build_start]
+    if not collects:
+        return "—", "Chưa đo được thời lượng thu thập trước khi dựng báo cáo"
+    a, b, collect = max(collects, key=lambda row: row[0])
+    collect_ms = collect["ms"] if collect else round((b - a).total_seconds() * 1000)
+    snapshots = [(end, m["ms"]) for m in measures if m["key"] == "snapshot"
+                 for start, end in [bounds(m)] if b <= start <= end <= build_start]
+    source = (f"Thu thập {_stage_duration(collect_ms)} · Dựng {_stage_duration(build_ms)} · "
+              f"Gửi {recipients} mail lượt đầu {_stage_duration(send_ms)}")
+    snapshot_ms = 0
+    estimated_snapshot = False
+    if snapshots:
+        _, snapshot_ms = max(snapshots)
+        source += f" · Chốt {_stage_duration(snapshot_ms)}"
+    else:
+        name = released.get("snapshot")
+        manifest = (ROOT / "data" / "weekly" / name).with_suffix(".manifest.json") if name else None
+        archived = _archived_snapshot_timing(week, manifest) if manifest else None
+        if archived and b <= archived[0] <= archived[1] <= build_start:
+            snapshot_ms = archived[2]
+            estimated_snapshot = True
+            source += f" · Chốt khoảng {_stage_duration(snapshot_ms)} của bản đã gửi"
+        else:
+            source += " · Chưa đo riêng bước chốt"
+    hours, seconds = divmod(round((collect_ms + snapshot_ms + build_ms + send_ms) / 1000), 3600)
     minutes, seconds = divmod(seconds, 60)
     duration = (f"{hours} giờ " if hours else "") + f"{minutes} phút {seconds} giây"
-    vn = timezone(timedelta(hours=7))
-    times = " → ".join(stamp.astimezone(vn).strftime("%H:%M:%S %d/%m") for stamp in (collection_start, finish))
-    source = f"{times} · {len(batch)} mail trong lượt gửi đầu" if ends else f"{times} · mail thành công đầu tiên"
+    if estimated_snapshot:
+        duration = "Khoảng " + duration
     return duration, source
 
 
 def _pipeline_summary(week, m, prof, hidden, snapshot_count, cost):
-    import statistics
-
     runs = run_history()["runs"]
-    rebuild = [r["minutes"] for r in runs if r["report_week"] == week and r["minutes"] is not None and r["ok"]
-               and "report" in r["steps"] and "collect" not in r["steps"] and "send" not in r["steps"]]
     collections = [(r, tuple(stamp.isoformat() for stamp in _collection_bounds(r))) for r in runs
                    if r["report_week"] == week and r["started"] and r["finished"] and "collect" in r["steps"]]
-    elapsed, elapsed_source = _pipeline_elapsed_to_send(week, [span for r, span in collections if not r["targeted"]], runs)
+    released = bundle(week)["meta"] if m.get("analysis") else m
+    elapsed, elapsed_source = _pipeline_elapsed_to_send(week, runs, released)
     spans = [span for _, span in collections]
     apify, actors = _pipeline_apify_cost(spans, apify_accounts()) if spans else (None, 0)
     builds = list(_logged_weekly_build_costs(week))
@@ -2310,9 +2471,10 @@ def _pipeline_summary(week, m, prof, hidden, snapshot_count, cost):
     current = sum((Decimal(str(cost[k])) for k in ("jev", "luna")), Decimal(0)) if all(cost.get(k) is not None for k in ("jev", "luna")) else None
     subtotal = apify + models if apify is not None and models is not None else None
     model_source = f"{len(builds)} lượt dựng · nhật ký tuần và lượt chạy tay" if builds else "Chưa có nhật ký dựng kèm chi phí"
+    apify_source = (f"{actors} tác vụ trong {len(spans)} lượt thu có nhật ký"
+                    if apify is not None else "Thiếu dữ liệu Apify hoặc nhật ký lượt thu")
     cost_rows = [
-        ("Apify · lượt thu của kỳ", _pipeline_usd(apify), f"{actors} tác vụ trong {len(spans)} lượt thu có nhật ký"
-         if apify is not None else "Thiếu dữ liệu Apify hoặc nhật ký lượt thu"),
+        ("Apify · lượt thu của kỳ", _pipeline_usd(apify), apify_source),
         ("Mô hình · lượt dựng có nhật ký", _pipeline_usd(models), model_source),
         ("Mô hình · bản hiện tại", _pipeline_usd(current), "Chi phí tính theo token trong manifest.json"),
         ("Cộng các lượt đo được", _pipeline_usd(subtotal), "Apify + mô hình trong nhật ký lượt dựng"),
@@ -2339,14 +2501,15 @@ def _pipeline_summary(week, m, prof, hidden, snapshot_count, cost):
             ("Tin hữu ích trong 5 tin đầu", f"A {_vnf(100 * a['email'])}% · B {_vnf(100 * b['email'])}%", f"Bộ nhãn của 3 tuần {sample}"),
             ("Điểm thứ tự 5 tin đầu", f"A {_vnf(100 * a['ndcg5'])}/100 · B {_vnf(100 * b['ndcg5'])}/100", f"Cùng bộ nhãn 3 tuần {sample}"),
         ])
+    measurements, measured_source = _pipeline_model_cost_measurements(week, m)
     return dict(
         week=week,
-        cost=dict(rows=cost_rows, note="Apify ghi nhận tiền sử dụng. Tiền mô hình tính theo token. Tổng chưa gồm Brave và các lượt thiếu nhật ký."),
+        cost=dict(rows=cost_rows, stages=_pipeline_stage_costs(measurements, apify, apify_source, measured_source=measured_source),
+                  note="Apify ghi nhận tiền sử dụng. Tiền mô hình tính theo token. Tổng chưa gồm Brave và các lượt thiếu nhật ký."),
         speed=dict(
-            rows=[("Từ bắt đầu thu thập đến gửi mail", elapsed, elapsed_source),
+            rows=[("Thời gian chạy từ thu thập đến gửi mail", elapsed, elapsed_source),
                   ("Lượt thu thập đầy đủ của kỳ", f"{_vnf(prof['run']['collection_minutes'])} phút" if prof else "—",
                    "Thời lượng thu thập theo nhật ký của kỳ"),
-                  ("Dựng lại báo cáo", f"{_vnf(statistics.median(rebuild))} phút" if rebuild else "—", "Trung vị các lượt chỉ dựng có thời gian và trạng thái thành công"),
                   ("Nền tảng tốn nhiều thời gian tuyến nhất", slow_note, "Tỷ trọng theo tổng thời gian của các tuyến")],
-            note="Thời gian các tuyến có thể chồng nhau khi chạy song song."),
+            note="Tổng thời gian chạy bỏ qua khoảng chờ giữa các bước. Các tuyến có thể chạy song song."),
         effect=dict(funnel=funnel, rows=effect_rows, note="Hai chỉ số xếp hạng dùng bộ nhãn đối chiếu. Các số còn lại thuộc kỳ đang xem."))

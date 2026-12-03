@@ -225,7 +225,7 @@ def validate_state(state):
     return state
 
 
-def chat(body):
+def chat(body, user):
     """One chatbot turn. The chatbot only reads: it never sends mail, starts a run or changes settings."""
     message, item, state, variant = body.get("message"), body.get("item"), body.get("state"), body.get("variant") or chatbot.DEFAULT_VARIANT
     if not isinstance(message, str) or variant not in chatbot.VARIANTS:
@@ -236,9 +236,12 @@ def chat(body):
     conversation, item_title = body.get("conversation"), body.get("item_title")
     if item_title is not None and (not isinstance(item_title, str) or len(item_title) > 400):
         raise ValueError("Tiêu đề tin không hợp lệ.")
+    history_path = chat_history.account_path(user)
     history = ()
     if conversation is not None:
-        state, history = chat_history.routing_context(conversation)
+        state, history = chat_history.routing_context(conversation, history_path)
+        if not history:
+            raise FileNotFoundError(conversation)
     from luna import ModelError
     try:
         with telemetry.request_run("medireport-chat", variant=variant, followup=bool(history), item_question=bool(item)):
@@ -249,16 +252,20 @@ def chat(body):
     except ModelError as exc:
         raise chatbot.ChatError(f"Mô hình chưa trả lời được ({exc}). Thử lại sau ít phút.") from None
     # Saved after the answer, so a failed turn leaves no half conversation in the history.
-    answer["conversation"] = chat_history.save_turn(conversation, message, answer, item_title=item_title, variant=variant)
+    if answer.get("intent") not in ("item_question", "explain_rank"):
+        item_title = None
+    answer["conversation"] = chat_history.save_turn(conversation, message, answer, item_title=item_title,
+                                                    variant=variant, path=history_path)
     return answer
 
 
-def chat_history_change(body):
+def chat_history_change(body, user):
     """Delete one conversation ({"delete": id}) or all of them ({"clear": true}). The page asks the owner first."""
+    history_path = chat_history.account_path(user)
     if body.get("clear") is True and set(body) == {"clear"}:
-        return chat_history.clear()
+        return chat_history.clear(history_path)
     if set(body) == {"delete"}:
-        return chat_history.delete_conversation(body["delete"])
+        return chat_history.delete_conversation(body["delete"], history_path)
     raise ValueError("Yêu cầu xoá không hợp lệ.")
 
 
@@ -285,7 +292,7 @@ def filtered_report(args):
 
 def report_list(args):
     weeks = list(dict.fromkeys(filter(None, args.get("weeks", "").split(","))))
-    bundles = [data.bundle(week) for week in weeks]
+    bundles = [data.bundle(week, analysis=True) for week in weeks]
     result = dict(weeks=[bundle["meta"] for bundle in bundles])
     tab = args.get("tab", "list")
     if tab != "list" and len(bundles) == 1:
@@ -306,6 +313,7 @@ def report_list(args):
         return result
 
     filters = report_filters(args)
+    analysis_weeks = {week for week, bundle in zip(weeks, bundles) if bundle["meta"].get("analysis")}
     all_stories = [(week, story) for week, bundle in zip(weeks, bundles) for story in bundle["stories"]]
     matched = [(week, story) for week, story in all_stories if not filters or matches(story, filters)]
     page = data.page_rows(matched, args.get("page"), 25)
@@ -313,7 +321,8 @@ def report_list(args):
               "country", "dimension", "scopes", "score", "url")
     return dict(result, **{
         **page,
-        "rows": [dict({key: story.get(key) for key in fields}, week=week) for week, story in page["rows"]],
+        "rows": [dict({key: story.get(key) for key in fields}, week=week, analysis=week in analysis_weeks)
+                 for week, story in page["rows"]],
         "total": len(all_stories),
         "dimensions": sorted({s["dimension"] for _, s in all_stories if s["dimension"]}),
         "groups": sorted({group for _, s in all_stories for group in s["groups"]}),
@@ -322,7 +331,8 @@ def report_list(args):
 
 
 def report_story(args):
-    matches = (story for story in data.bundle(args["week"])["stories"] if story["id"] == args["id"])
+    bundle = data.bundle(args["week"], analysis=args.get("analysis") == "1")
+    matches = (story for story in bundle["stories"] if story["id"] == args["id"])
     story = next(matches, None)
     if story is None:
         raise FileNotFoundError("Tin không tồn tại.")
@@ -446,7 +456,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/api/report-list": lambda: report_list(args),
             "/api/report-story": lambda: report_story(args),
             "/api/scope-review": lambda: scope_review_queue.view(args.get("week")),
-            "/api/email": lambda: data.email_preview(args["week"]),
+            "/api/email": lambda: data.email_preview(args["week"], analysis=args.get("analysis") == "1"),
             "/api/sources": data.sources_view,
             "/api/articles": lambda: data.article_page(args) if args.get("paged") == "1" else data.articles(),
             "/api/recipients": data.recipients_view,
@@ -463,7 +473,6 @@ class Dashboard(BaseHTTPRequestHandler):
             "/api/subscriptions": lambda: subscriptions.list_view(user, args.get("owner")),
             "/api/subscriptions/runs": lambda: subscriptions.history(user, args["id"]),
             "/api/subscriptions/notifications": lambda: subscriptions.notifications(user),
-            "/api/chat-history": lambda: chat_history.get_conversation(args["id"]) if "id" in args else chat_history.list_conversations(),
         }
         try:
             if request.path in ASSETS:
@@ -489,7 +498,12 @@ class Dashboard(BaseHTTPRequestHandler):
                 return
             if request.path == "/api/scope-review" and user["role"] != "admin":
                 raise PermissionError("Chỉ quản trị viên được rà phạm vi.")
-            if request.path in routes:
+            if request.path == "/api/chat-history":
+                history_path = chat_history.account_path(user)
+                result = (chat_history.get_conversation(args["id"], history_path) if "id" in args
+                          else chat_history.list_conversations(history_path))
+                self.send_json(result)
+            elif request.path in routes:
                 self.send_json(routes[request.path]())
             elif request.path == "/pipeline-guide":
                 guide = pipeline_guide_html(PRESENTATION_MD.read_text(encoding="utf-8"))
@@ -501,7 +515,10 @@ class Dashboard(BaseHTTPRequestHandler):
                 payload = subscriptions.export_run(user, args["id"], args["week"])
                 self.respond(payload, ARTIFACTS["BC53.xlsx"], f"MediReport-lich-{args['week']}.xlsx")
             elif request.path == "/chat-download":
-                path = chatbot.export_path(args.get("file", ""))
+                filename = args.get("file", "")
+                if not chat_history.owns_export(filename, chat_history.account_path(user)):
+                    raise FileNotFoundError(filename)
+                path = chatbot.export_path(filename)
                 payload = path.read_bytes()
                 filename = chatbot.export_download_name(path.name, payload)
                 self.respond(payload, ARTIFACTS["BC53.xlsx"],
@@ -511,8 +528,14 @@ class Dashboard(BaseHTTPRequestHandler):
                 name = args.get("file")
                 if name not in ARTIFACTS:
                     raise FileNotFoundError(name)
+                suffix = ""
+                if args.get("analysis") == "1":
+                    folder = data.analysis_week_folder(args["week"])
+                    if folder is None:
+                        raise FileNotFoundError("Bản phân tích không tồn tại.")
+                    suffix = "-phan-tich"
                 payload = report_email.read(folder) if name == "BC53.eml" else (folder / name).read_bytes()
-                self.respond(payload, ARTIFACTS[name], f"MediReport-{args['week']}{Path(name).suffix}")
+                self.respond(payload, ARTIFACTS[name], f"MediReport-{args['week']}{suffix}{Path(name).suffix}")
             else:
                 self.send_error(404)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
@@ -626,10 +649,10 @@ class Dashboard(BaseHTTPRequestHandler):
                 self.send_json(launch_job(body), status=202)
                 return
             if self.path == "/api/chat":
-                self.send_json(chat(body))
+                self.send_json(chat(body, user))
                 return
             if self.path == "/api/chat-history":
-                self.send_json(chat_history_change(body))
+                self.send_json(chat_history_change(body, user))
                 return
             if self.path == "/api/profile":
                 country = body.get("country")
