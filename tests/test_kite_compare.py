@@ -190,6 +190,10 @@ class Features(unittest.TestCase):
             summary="", missing="", points=[]), chat_verify=dict(verdicts=[]))).ask("Tin về dịch vụ tại nhà ở Nhật")
         self.assertNotIn("prices", plain)
 
+    def test_price_rows_keep_mixed_man_amounts_whole(self):
+        story = dict(id="jp", specifications="ふくかめ助産院: gói 6 giờ, giá 1万9000円; phòng riêng 1만 5천원.", summary="")
+        self.assertEqual([r["amounts"] for r in C.price_rows([story])], [["1万9000円"], ["1만 5천원"]])
+
     def test_timeline_orders_stories_by_day_without_writing_model(self):
         luna = FakeLuna(chat_route=route(intent="timeline", query="chăm sóc sau sinh"))
         o = self.bot(luna).ask("Diễn biến dịch vụ chăm sóc sau sinh qua các kỳ")

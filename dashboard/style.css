@@ -564,6 +564,38 @@ table.profile-table thead th { white-space: normal; }
 .profile-refs { margin: 6px 0 0; padding-left: 22px; display: grid; gap: 4px; font-size: .86rem; }
 .profile-refs .linkish { text-align: left; font-size: .86rem; }
 table.data tbody tr[aria-current="true"] { background: var(--accent-soft); }
+/* country profile layout (03/12/2026) */
+.eyebrow { margin: 0 0 2px; font-size: .78rem; color: var(--ink-3); letter-spacing: .02em; }
+.profile-kpis .kpi-value { font-size: 1.6rem; }
+.profile-kpis .hint a { color: var(--link); }
+.profile-timeline { list-style: none; margin: 0; padding: 0; display: grid; }
+.profile-timeline > li { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.profile-timeline > li:last-child { border-bottom: 0; }
+.profile-timeline-date { color: var(--ink-3); font-size: .86rem; padding-top: 3px; }
+.profile-timeline-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 4px; }
+.profile-timeline p { margin: 0; max-width: 90ch; line-height: 1.55; }
+.profile-jump { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 4px; }
+.profile-jump .chip { cursor: pointer; font: inherit; font-size: .78rem; }
+.profile-jump .chip:hover { border-color: var(--ink-3); }
+.profile-sec { scroll-margin-top: 80px; }
+.profile-merged { margin: 6px 0 0; padding-left: 18px; color: var(--ink-2); font-size: .9rem; display: grid; gap: 3px; }
+.profile-noprice { margin-top: 10px; }
+.profile-noprice > summary { font-weight: 500; color: var(--ink-2); }
+.profile-footer { display: grid; gap: 12px; }
+.profile-generic { color: var(--ink-2); font-weight: 400; font-style: italic; }
+table.profile-prices th:first-child, table.profile-prices td:first-child { width: 92px; }
+table.profile-prices th:nth-child(2) { width: 120px; }
+table.profile-prices th:nth-child(3) { width: 22%; }
+table.profile-prices tbody th { font-weight: 650; }
+table.profile-policy th:first-child { width: 20%; }
+table.profile-policy th:nth-child(3) { width: 17%; }
+table.profile-policy th:nth-child(4) { width: 14%; }
+table.profile-policy th:last-child { width: 12%; }
+@media (max-width: 640px) {
+  table.profile-prices tbody tr, table.profile-policy tbody tr { display: block; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  table.profile-prices tbody :is(th, td), table.profile-policy tbody :is(th, td) { display: block; width: auto; border: 0; padding: 2px 0; }
+  table.profile-prices thead, table.profile-policy thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 
 .findings .stories { margin: 6px 0 2px; }
 .findings .story { padding: 7px 10px; }

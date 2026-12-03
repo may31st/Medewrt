@@ -1614,11 +1614,15 @@ def sources_view():
 THEMES = (
     ("centres", "Trung tâm ở cữ & cơ sở chăm sóc sau sinh", ("trung tâm ở cữ", "trung tâm chăm sóc sau sinh", "cơ sở ở cữ",
                                                            "cơ sở chăm sóc sau sinh", "산후조리원", "月子中心", "月子會所", "kraamhotel")),
-    ("public", "Ở cữ công lập, trợ cấp & miễn phí", ("công lập", "trợ cấp", "hỗ trợ chi phí", "miễn phí", "phiếu hỗ trợ", "voucher", "bảo hiểm chi trả")),
+    ("public", "Ở cữ công lập, trợ cấp & miễn phí", ("công lập", "trợ cấp", "hỗ trợ chi phí", "miễn phí cho", "phiếu hỗ trợ", "voucher",
+                                                    "bảo hiểm chi trả", "trung tâm hậu sản công", "cơ sở ở cữ công",
+                                                    "ngân sách nhà nước", "ngân sách địa phương", "ngân sách thành phố")),
     ("policy", "Chính sách, luật & đề xuất", ("dự luật", "chính sách", "luật ", "quy định", "nghị viên", "quốc hội", "chính phủ", "bộ y tế", "đề xuất")),
     ("price", "Giá & chi phí dịch vụ", ("giá dịch vụ", "mức giá", "giá gói", "giá từ", "giá khoảng", "giá cả", "giá bán", "giá phòng",
                                        "chi phí", "mức phí", "trọn gói", "triệu đồng", "nhân dân tệ", " won", " yên", " usd")),
-    ("pump", "Máy hút sữa & thiết bị", ("máy hút sữa", "thiết bị", "ứng dụng", "công nghệ", "thiết bị đeo")),
+    ("pump", "Máy hút sữa & thiết bị", ("máy hút sữa", "máy tiệt trùng", "máy hâm sữa", "thiết bị đeo", "thiết bị theo dõi",
+                                       "thiết bị y tế", "ứng dụng theo dõi", "ứng dụng di động", "ứng dụng cho con bú",
+                                       "cho ứng dụng", "kết hợp ứng dụng", "nền tảng số", "công nghệ số")),
     ("feeding", "Cho con bú & sữa mẹ", ("cho con bú", "sữa mẹ", "nuôi con bằng sữa", "tiết sữa", "gọi sữa")),
     ("mental", "Sức khỏe tinh thần sau sinh", ("trầm cảm", "sức khỏe tâm thần", "sức khỏe tinh thần", "lo âu", "tâm lý")),
     ("recovery", "Phục hồi cơ thể sau sinh", ("sàn chậu", "phục hồi", "cơ bụng", "vóc dáng", "giảm cân", "sẹo mổ")),
@@ -1627,11 +1631,20 @@ THEMES = (
     ("premium", "Khách sạn & dịch vụ cao cấp", ("khách sạn", "cao cấp", "resort", "hạng sang")),
     ("homecare", "Hộ sinh, doula & chăm sóc tại nhà", ("doula", "nữ hộ sinh", "hộ sinh", "tại nhà", "thăm khám")),
     ("nanny", "Bảo mẫu & người chăm ở cữ", ("bảo mẫu", "nguyệt tẩu", "người chăm sóc sau sinh", "giúp việc")),
-    ("research", "Nghiên cứu khoa học", ("nghiên cứu", "thử nghiệm lâm sàng", "tạp chí", "phân tích tổng hợp")),
+    ("research", "Nghiên cứu khoa học", ("nhà nghiên cứu", "nhóm nghiên cứu", "nghiên cứu cho thấy", "kết quả nghiên cứu",
+                                        "nghiên cứu được công bố", "thử nghiệm lâm sàng", "tạp chí", "phân tích tổng hợp",
+                                        "tổng quan hệ thống")),
     ("complication", "Biến chứng & sức khỏe người mẹ", ("biến chứng", "băng huyết", "tử vong mẹ", "tiền sản giật", "nhiễm trùng")),
     ("leave", "Nghỉ thai sản & việc làm", ("nghỉ phép", "nghỉ thai sản", "nghỉ sinh", "đi làm lại")),
 )
 THEME_NAME = {k: n for k, n, _ in THEMES}
+# 03/12/2026 (v2): “thiết bị”, “ứng dụng”, “công nghệ”, “miễn phí” và “nghiên cứu” đứng riêng gắn nhầm khoảng 3–4/8 tin mẫu.
+# “nghiên cứu” trong tóm tắt thường là trích dẫn hoặc nghĩa “xem xét”, nên chỉ tính khi nằm trong tiêu đề.
+# Đo trên tuần 16/11 (chưa dùng để chỉnh): public 10/10 tin bị bỏ là gắn nhầm, pump 9/10. Đổi bộ từ khóa thì tăng
+# THEMES_VERSION để chỉ mục Kite gắn lại chủ đề.
+THEMES_VERSION = "themes-v2-2026-12-03"
+TITLE_THEMES = {"research": ("nghiên cứu", "báo cáo ca", "tỷ lệ hiện mắc", "yếu tố liên quan", "mối liên hệ giữa",
+                             "hiệu quả của", "thử nghiệm", "tổng quan hệ thống")}
 LANG_OF = {"VN": "vi", "JP": "ja", "KR": "ko", "CN": "zh", "TW": "zh-Hant", "HK": "zh-Hant", "MO": "zh-Hant",
            "US": "en", "GB": "en", "AU": "en", "CA": "en", "IE": "en", "NZ": "en", "SG": "en", "IN": "en", "ZA": "en",
            "NG": "en", "KE": "en", "PK": "en", "MX": "es", "ES": "es", "CO": "es", "AR": "es", "CL": "es", "PE": "es",
@@ -1643,7 +1656,9 @@ LANG_OF = {"VN": "vi", "JP": "ja", "KR": "ko", "CN": "zh", "TW": "zh-Hant", "HK"
 def themes_of(story):
     text = " ".join(str(story.get(k) or "") for k in ("title", "summary", "specifications")).lower()
     text = text.replace("đánh giá", " ")  # "đánh giá" (review) is not a price
-    return [k for k, _, words in THEMES if any(w in text for w in words)]
+    title = str(story.get("title") or "").lower()
+    return [k for k, _, words in THEMES
+            if any(w in text for w in words) or any(w in title for w in TITLE_THEMES.get(k, ()))]
 
 
 def _all_stories(*, analysis=False):
@@ -1711,7 +1726,7 @@ def trends(week=None):
                 analysis=any(s["analysis"] for s in now),
                 untagged=sum(1 for s in now if not s["themes"]),
                 dimensions=[dict(name=d, now=dims_now.get(d, 0), base=dims_base.get(d, 0)) for d in DIMENSIONS],
-                rising_countries=[dict(name=c, delta=d, count=v) for d, c, v in rising],
+                rising_countries=[dict(name=c, delta=d, count=v, base_count=countries_base.get(c, 0)) for d, c, v in rising],
                 theme_series=dict(weeks=series_weeks, series=series),
                 weeks=[w for w in reversed(all_weeks)])
 
@@ -1724,13 +1739,21 @@ def country_trends(country=None):
     by_country = defaultdict(list)
     for s in stories:
         by_country[s["country"]].append(s)
+    # Weekly volume swings with collection changes (30 → 973 stories), so change is measured as share of all stories
+    # of the week (unknown country included), in percentage points, the same as trends()["rising_countries"] (03/12/2026).
+    every = _all_stories(analysis=True)
+    n_now = sum(1 for s in every if s["week"] == latest)
+    n_base = sum(1 for s in every if s["week"] in base_weeks)
     rows = []
     for c, items in by_country.items():
         now = sum(1 for s in items if s["week"] == latest)
-        base = sum(1 for s in items if s["week"] in base_weeks) / max(1, len(base_weeks))
+        base = sum(1 for s in items if s["week"] in base_weeks)
+        share = 100 * now / n_now if n_now else 0
+        base_share = 100 * base / n_base if n_base else None
         theme = Counter(t for s in items for t in s["themes"]).most_common(1)
         rows.append(dict(name=c, code=items[0].get("country_code"), total=len(items), weeks=len({s["week"] for s in items}),
-                         latest=now, base_avg=round(base, 1), change=round(now - base, 1),
+                         latest=now, share=round(share, 1), base_share=None if base_share is None else round(base_share, 1),
+                         change=None if base_share is None else round(share - base_share, 1),
                          confinement=sum(1 for s in items if "Ở cữ" in s["scopes"]),
                          top_theme=THEME_NAME[theme[0][0]] if theme else None))
     rows.sort(key=lambda r: (-r["latest"], -r["total"]))
@@ -1745,7 +1768,7 @@ def country_trends(country=None):
             scopes=[dict(name=k, value=n) for k in SCOPE_KINDS + ("Chưa rõ",)
                     for n in [sum(1 for s in items if s["scope_kind"] == k)] if k != "Chưa rõ" or n],
             themes=[dict(name=THEME_NAME[k], key=k, value=v) for k, v in Counter(t for s in items for t in s["themes"]).most_common(8)],
-            recent=[_story_ref(s) for s in sorted(items, key=lambda s: (s["week"], -(s["score"] or 0)), reverse=True)[:8]])
+            recent=[_story_ref(s) for s in sorted(items, key=lambda s: (s["week"], s["score"] or 0), reverse=True)[:8]])
     return dict(latest=latest, base_weeks=base_weeks, countries=rows, detail=detail,
                 analysis=any(s["analysis"] for s in stories))
 
@@ -1794,16 +1817,29 @@ def country_profile(country):
         profile = dict(public, stale=cached.get("digest") != digest, highlights=highlights, pending=pending,
                        refs={i: _story_ref(by_id[i]) for i in sorted(cited_ids) if i in by_id},
                        policy_last_week=policy_last_week)
-    countries_list = sorted({s["country"] for s in _all_stories() if s["country"] != MISSING})
+    # Giá và mức hỗ trợ (03/12/2026): cùng bộ trích bằng mã của Kite (chatbot.price_rows, đo trong bench_chat), số giữ
+    # nguyên văn như trong tin, không quy đổi; tin mới nhất trước.
+    from chatbot import AMOUNT, price_rows
+    by_story = {s["id"]: s for s in stories}
+    newest = sorted(stories, key=lambda s: (catalog._date(s), s["week"], -int(s["rank"] or 0)), reverse=True)
+    prices = [dict(row, date=catalog._date(by_story[row["id"]]), ref=_story_ref(by_story[row["id"]]))
+              for row in price_rows(newest)]
+    if profile:
+        for sec in profile["sections"]:
+            for point in sec["points"]:
+                point["amounts"] = list(dict.fromkeys(m.group().strip() for m in AMOUNT.finditer(point["text"])))
+    counts = Counter(s["country"] for s in _all_stories() if s["country"] != MISSING)
+    # Country picker counts come from the same stories as the profile itself, so "Hàn Quốc (360)" matches the page (03/12/2026).
+    choices = [dict(name=c, total=n) for c, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])) if n >= 3]
     return dict(
-        name=country, code=code, language=lang, terms=terms, countries=countries_list,
+        name=country, code=code, language=lang, terms=terms, countries=sorted(counts), choices=choices,
         stats=dict(total=len(stories), weeks=len({s["week"] for s in stories}),
                    first=min(s["week"] for s in stories), last=max(s["week"] for s in stories),
                    confinement=sum(1 for s in stories if "Ở cữ" in s["scopes"]),
                    postpartum=sum(1 for s in stories if "Chăm sóc sau sinh" in s["scopes"])),
         dimensions=[dict(name=d, value=sum(1 for s in stories if s["dimension"] == d)) for d in DIMENSIONS],
         themes=[dict(name=THEME_NAME[k], key=k, value=v) for k, v in Counter(t for s in stories for t in s["themes"]).most_common(6)],
-        profile=profile, inputs=len(by_id), enough=len(by_id) >= 3)
+        profile=profile, prices=prices, inputs=len(by_id), enough=len(by_id) >= 3)
 
 
 def build_country_profile(country, *, review=None):

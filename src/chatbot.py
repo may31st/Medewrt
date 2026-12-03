@@ -151,7 +151,8 @@ def index_stamp():
         if folder is not None:
             files = ("manifest.json", "decisions.json", "BC53.xlsx")
             analysis.append([monday, [(folder / name).stat().st_mtime_ns for name in files]])
-    return json.dumps(["platforms-v2", [[w["monday"], w.get("built_at")] for w in weeks], analysis, "rank-evidence-v3"])
+    return json.dumps(["platforms-v2", [[w["monday"], w.get("built_at")] for w in weeks], analysis, "rank-evidence-v3",
+                       dd.THEMES_VERSION])
 
 
 def build_index(embed=None, path=None, log=print):
@@ -1594,7 +1595,10 @@ _SCALE = r"(?:\s*(?:triệu|nghìn|ngàn|tỷ|tỉ|vạn|万|만|억|k))?"
 _CUR = (r"won|₩|원|yên|yen|円|nhân dân tệ|tệ|NDT|CNY|NT\$|Đài tệ|USD|US\$|đô la Mỹ|đô la|đô|euro|EUR|€|baht|bạt|ringgit"
         r"|RM|đồng|VNĐ|VND|SGD|S\$|peso|rupee|rupi|AUD|A\$|bảng Anh|£|HK\$|krone|kroner|SEK|NOK|DKK|złoty|zloty|lira|riyal|dirham|AED")
 _PREFIX = r"US\$|NT\$|HK\$|S\$|A\$|\$|€|£|¥|₩|RM"
-AMOUNT = re.compile(rf"(?:(?:{_PREFIX})\s?(?:{_NUM}){_SCALE})|(?:(?:{_NUM}){_SCALE}\s*(?:{_CUR})(?![a-zà-ỹ]))", re.IGNORECASE)
+# "1万9000円", "1만 5천원": số có đơn vị vạn/man ở giữa phải được lấy trọn, không chỉ phần "9000円" (03/12/2026).
+_MIXED = r"\d+(?:[.,]\d+)?\s*(?:万|만|억)\s*\d{1,4}(?:\s*천)?"
+AMOUNT = re.compile(rf"(?:(?:{_MIXED})\s*(?:{_CUR})(?![a-zà-ỹ]))|(?:(?:{_PREFIX})\s?(?:{_NUM}){_SCALE})"
+                    rf"|(?:(?:{_NUM}){_SCALE}\s*(?:{_CUR})(?![a-zà-ỹ]))", re.IGNORECASE)
 DURATION = re.compile(r"\b(\d+|một|hai|ba|bốn|sáu|bảy|tám|chín|mười|mười bốn|mười lăm|hai mươi tám)\s+(tuần|ngày|đêm|tháng)\b",
                       re.IGNORECASE)
 PRICE_KINDS = (("Hỗ trợ / giảm", ("hỗ trợ", "trợ cấp", "tài trợ", "miễn", "giảm", "hoàn")),
@@ -1608,6 +1612,9 @@ _SCALES = {"triệu": 1e6, "nghìn": 1e3, "ngàn": 1e3, "tỷ": 1e9, "tỉ": 1e9
 
 def _amount_value(text):
     """1,8 triệu won → 1800000; 1.800.000 won → 1800000 (để bỏ dòng trùng giá trị trong một tin)."""
+    if mixed := re.search(r"(\d+(?:[.,]\d+)?)\s*(万|만|억)\s*(\d{1,4})(\s*천)?", text):  # 1万9000円 → 19000
+        head = float(mixed[1].replace(",", "."))
+        return round(head * _SCALES[mixed[2]] + int(mixed[3]) * (1000 if mixed[4] else 1), 2)
     m = re.search(_NUM, text)
     if not m:
         return None

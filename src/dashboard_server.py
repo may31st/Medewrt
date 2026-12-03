@@ -378,9 +378,27 @@ def asset_response(path, args):
     return body, "no-store"
 
 
+RISE_PREFIX = "Tỷ trọng tăng nhiều nhất so với"
+
+
 def trends_page(week):
+    """Nhận định của trang Xu hướng so với cùng mốc của bảng và biểu đồ (các tuần có dữ liệu trước đó gộp lại),
+    không so với một tuần liền trước như trang Tổng quan (03/12/2026)."""
     trends = data.trends(week)
-    return {**trends, "findings": data.overview(f"week:{trends['week']}")["findings"]}
+    findings = data.overview(f"week:{trends['week']}")["findings"]
+    at = next((i for i, f in enumerate(findings) if f["text"].startswith(RISE_PREFIX)), None)
+    findings = [f for f in findings if not f["text"].startswith(RISE_PREFIX)]
+    top = next(iter(trends.get("rising_countries") or []), None)
+    n, nb = trends.get("stories"), trends.get("base_stories")
+    if top and nb and top["delta"] >= 3:
+        k = len(trends["base_weeks"])
+        rise = dict(text=f"{RISE_PREFIX} {k} tuần có dữ liệu trước đó: {top['name']}, từ "
+                         f"{round(100 * top['base_count'] / nb)}% ({top['base_count']}/{nb} tin) lên "
+                         f"{round(100 * top['count'] / n)}% ({top['count']}/{n} tin).",
+                    filter=dict(country=top["name"]),
+                    note=f"So với {k} tuần có dữ liệu trước đó gộp lại, cùng mốc với bảng chủ đề; so theo tỷ trọng vì số tin mỗi kỳ khác nhau")
+        findings.insert(at if at is not None else len(findings), rise)
+    return {**trends, "findings": findings}
 
 
 class Dashboard(BaseHTTPRequestHandler):
@@ -655,6 +673,8 @@ class Dashboard(BaseHTTPRequestHandler):
                 self.send_json(chat_history_change(body, user))
                 return
             if self.path == "/api/profile":
+                if user["role"] != "admin":
+                    raise PermissionError("Chỉ quản trị viên được biên tập hồ sơ quốc gia.")
                 country = body.get("country")
                 if not isinstance(country, str) or not country.strip():
                     raise ValueError("Thiếu tên quốc gia.")

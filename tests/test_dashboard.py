@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+import country_catalog as catalog
 import dashboard_data as D
 import dashboard_server as S
 
@@ -438,6 +439,49 @@ class CountryCatalog(unittest.TestCase):
     def points(self, profile):
         return next(sec["points"] for sec in profile["sections"] if sec["name"] == self.policy)
 
+    def test_centre_rules_skip_generic_names_and_read_calls_as_proposals(self):
+        def first(title):
+            story = dict(id="x", title=title, specifications="", summary="s", dimension="Dịch vụ mới", themes=[],
+                         week="2026-11-09", published="2026-11-10")
+            c = next(catalog._candidates(story))
+            return c["section"], c["name"], c["context"], c["status"]
+
+        self.assertEqual(first("Nghị viên Lee Sun-hwa kêu gọi mở trung tâm ở cữ công lập tại Gwangju"),
+                         (catalog.POLICY, "Trung tâm ở cữ công lập", "Địa phương: Gwangju", "Đề xuất"))
+        self.assertEqual(first("Sản phụ kể trải nghiệm ở trung tâm ở cữ La Henne ở Pyeongtaek")[:3],
+                         (catalog.SERVICES, "La Henne", "Địa phương: Pyeongtaek"))
+        self.assertEqual(first("Mẹ bỉm ở trung tâm ở cữ công lập ở Busan")[1], "")
+
+    def test_picker_counts_use_profile_stories(self):
+        page = D.country_profile(self.country)
+        self.assertEqual(page["choices"], [{"name": self.country, "total": 3}])
+        self.assertEqual(page["choices"][0]["total"], page["stats"]["total"])
+
+    def test_only_admin_may_edit_profile(self):
+        from email.message import Message
+        from io import BytesIO
+        from types import SimpleNamespace
+
+        def send(role):
+            handler = object.__new__(S.Dashboard)
+            body = json.dumps({"country": self.country}).encode()
+            handler.path, handler.rfile = "/api/profile", BytesIO(body)
+            handler.headers = Message()
+            for key, value in (("Host", "localhost:8768"), ("Origin", "http://localhost:8768"),
+                               ("Content-Type", "application/json"), ("Content-Length", str(len(body)))):
+                handler.headers[key] = value
+            handler.server = SimpleNamespace(server_port=8768)
+            handler.guard = lambda *_: {"role": role}
+            captured = []
+            handler.send_json = lambda payload, status=200, headers=(): captured.append(status)
+            handler.do_POST()
+            return captured[0]
+
+        self.assertEqual(send("staff"), 403)
+        self.assertFalse(D.PROFILE_PATH.exists())
+        self.assertEqual(send("admin"), 200)
+        self.assertTrue(D.PROFILE_PATH.exists())
+
     def test_backfill_groups_old_reports_and_preserves_scope(self):
         profile = self.build()
         self.assertEqual({p["context"] for p in self.points(profile)}, {"Địa phương: Seoul", "Địa phương: Busan"})
@@ -834,7 +878,10 @@ def test_weekly_analysis_updates_overview_and_report_but_keeps_published_email(t
     assert overview["kpis"][0]["value"] == 6
     assert overview["trend"][-1]["in_file"] == 6
     assert D.trends(week)["stories"] == 6
-    assert D.country_trends()["detail"]["total"] == 6
+    countries = D.country_trends()
+    assert countries["detail"]["total"] == 6
+    assert [s["id"] for s in countries["detail"]["recent"][:2]] == ["replay-0", "replay-1"]  # highest score first
+    assert countries["countries"][0]["share"] == 100.0
     report = S.report_list({"weeks": week})
     assert report["total"] == 6
     assert report["weeks"][0]["collected"] == 8
@@ -911,6 +958,20 @@ def test_dashboard_trends_include_findings_for_resolved_week():
             assert S.trends_page(None) == {"week": "2026-11-23", "findings": [{"text": "A"}]}
     trends.assert_called_once_with(None)
     overview.assert_called_once_with("week:2026-11-23")
+
+
+def test_trends_page_compares_rise_with_the_same_base_as_the_table():
+    import dashboard_server as S
+
+    trend = {"week": "2026-11-23", "stories": 566, "base_stories": 1422, "base_weeks": ["a", "b", "c", "d"],
+             "rising_countries": [{"name": "Hàn Quốc", "delta": 11.0, "count": 119, "base_count": 142}]}
+    findings = [{"text": "Hàn Quốc có nhiều tin nhất."}, {"text": "Tỷ trọng tăng nhiều nhất so với kỳ trước: Hàn Quốc"}, {"text": "Khác"}]
+    with mock.patch.object(S.data, "trends", return_value=trend):
+        with mock.patch.object(S.data, "overview", return_value={"findings": findings}):
+            texts = [f["text"] for f in S.trends_page(None)["findings"]]
+    assert texts[0] == "Hàn Quốc có nhiều tin nhất." and texts[2] == "Khác"
+    assert texts[1] == ("Tỷ trọng tăng nhiều nhất so với 4 tuần có dữ liệu trước đó: Hàn Quốc, từ 10% (142/1422 tin) "
+                        "lên 21% (119/566 tin).")
 
 
 def test_dashboard_json_gzip_negotiation():
