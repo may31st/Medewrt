@@ -104,10 +104,14 @@ def check_admin(username, password, client="local"):
 
 # ---------------------------------------------------------------- sessions
 
+# DDL SQLite; PostgreSQL: migrations/postgres/0004_app.sql.
+SCHEMA = """CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, role TEXT NOT NULL, email TEXT,
+              name TEXT, picture TEXT, created REAL NOT NULL, expires REAL NOT NULL);"""
+
+
 def _db(path=None):
     db = store.connect(Path(path or SESSIONS), timeout=30, rows=True, create_dir=True)
-    db.execute("""CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, role TEXT NOT NULL, email TEXT,
-                  name TEXT, picture TEXT, created REAL NOT NULL, expires REAL NOT NULL)""")
+    store.ensure_schema(db, SCHEMA)
     return db
 
 

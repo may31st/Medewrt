@@ -10,6 +10,7 @@ import json
 import random
 import sys
 from collections import Counter, defaultdict
+from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -72,8 +73,8 @@ def sli(monday, report_dir, snapshot_dir, collection_db=ROOT / "data" / "collect
     # 2. paid routes that ran: ok / ran, between the Monday and the snapshot
     until = manifest.get("built_at") or datetime.now().isoformat()
     ran = Counter()
-    if collection_db.exists():
-        with store.connect(collection_db) as db:
+    if store.exists(collection_db):
+        with closing(store.connect(collection_db)) as db:  # `with connect()` chỉ commit, không đóng kết nối
             for source_id, status in db.execute("SELECT source_id, status FROM runs WHERE observed_at >= ? AND observed_at <= ?",
                                                 (str(monday), until)):
                 if source_id in groups and status != "skipped":

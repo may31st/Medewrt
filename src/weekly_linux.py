@@ -19,7 +19,8 @@ def backup_collection(week):
     target.parent.mkdir(parents=True, exist_ok=True)
     staged = target.with_suffix(".tmp")
     source = ROOT / "data" / "collection.sqlite3"
-    store.snapshot(source, staged)
+    import collect
+    store.snapshot(source, staged, schema=collect.snapshot_schema())  # schema: chỉ dùng khi chạy PostgreSQL
     staged.replace(target)
     for old in sorted(target.parent.glob("collection-????-??-??.sqlite3"), reverse=True)[4:]:
         old.unlink()

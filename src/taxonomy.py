@@ -66,7 +66,8 @@ def sync(db):
     """Tạo các bảng danh mục (nếu chưa có) và ghi danh mục hiện tại vào. Chạy lại bao nhiêu lần cũng cho cùng kết quả.
     Không xóa scope cũ: dữ liệu thu thập có thể còn tham chiếu nó (đổi tên thì sửa SCOPES, không đổi mã).
     Chỉ ghi khi danh mục khác với bảng: mở DB không làm đổi file (bộ đệm dashboard dựa vào thời gian sửa file)."""
-    db.executescript(SCHEMA)
+    import store
+    store.ensure_schema(db, SCHEMA)  # PostgreSQL: migrations/postgres/0002_collection.sql
     scopes = [(code, name, json.dumps(SCOPE_COUNTRIES[code]) if code in SCOPE_COUNTRIES else None, int(reported), i)
               for i, (code, name, reported) in enumerate(SCOPES)]
     dimensions = [(code, name, i) for i, (code, name) in enumerate(DIMENSIONS)]

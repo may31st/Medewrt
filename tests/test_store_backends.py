@@ -224,6 +224,21 @@ def test_sqlite_transaction_statements(opener):
         assert other.execute("SELECT k FROM meta ORDER BY k").fetchall() == [("a",), ("b",)]
 
 
+def test_write_lock_serializes_writers(opener):
+    # collect.save: "đọc last_hash rồi quyết định ghi" giữ khóa từ đầu giao dịch (X15)
+    with closing(opener()) as first, closing(opener(timeout=0.3)) as second:
+        store.write_lock(first, "collect.save")
+        assert first.in_transaction
+        with pytest.raises(store.OperationalError):
+            store.write_lock(second, "collect.save", wait=0.3)
+        first.commit()
+        second.rollback()
+        store.write_lock(second, "collect.save")
+        second.execute("INSERT INTO meta VALUES (?, ?)", ("a", "1"))
+        second.commit()
+        assert first.execute("SELECT count(*) FROM meta").fetchone() == (1,)
+
+
 def test_exists(tmp_path, monkeypatch):
     assert store.exists(":memory:") and not store.exists(tmp_path / "none.sqlite3")
     monkeypatch.setenv("MEDIREPORT_DB", "postgres")

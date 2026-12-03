@@ -699,7 +699,7 @@ def sources():
         status_daily = defaultdict(lambda: Counter())
         since = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
         group_of = {k: GROUPS.get(v.get("source_group"), "?") for k, v in registry.items()}
-        if db.exists():
+        if store.exists(db):
             with closing(store.connect(db, readonly=True)) as c:
                 for source, stamp, status, found in c.execute(
                         "SELECT source_id, observed_at, status, found FROM runs WHERE observed_at >= ?", (since,)):
@@ -1009,7 +1009,7 @@ def run_history():
                 seconds = collect["ms"] / 1000 if collect else (end - start).total_seconds()
                 r["collection_minutes"] = round(seconds / 60, 1)
         # Items each finished run brought in (owner 26/11): route results logged between its START and DONE.
-        if db.exists():
+        if store.exists(db):
             with closing(store.connect(db, readonly=True)) as c:
                 for r in runs:
                     r["found"] = r["added"] = r["routes"] = None
@@ -1050,7 +1050,7 @@ def recipients_view():
     from delivery import DATABASE, recipient_settings
     people = recipient_settings()
     attempts = defaultdict(list)
-    if DATABASE.exists():
+    if store.exists(DATABASE):
         with closing(store.connect(DATABASE)) as db:
             for run_id, email, state in db.execute("SELECT run_id, email, state FROM send_attempts ORDER BY run_id DESC"):
                 attempts[email].append(dict(run=run_id, state=state))
@@ -1142,7 +1142,7 @@ def collection_profile(week=None, *, report_week=None, started=None, allow_targe
     else:
         run = next((r for r in candidates if not r["targeted"]), candidates[0] if (week or allow_targeted) and candidates else None)
     db = ROOT / "data" / "collection.sqlite3"
-    if not run or not db.exists():
+    if not run or not store.exists(db):
         return None
     registry = read_json(ROOT / "sources.json")
     origin, finished = _collection_bounds(run)
