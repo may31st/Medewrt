@@ -40,10 +40,17 @@ def test_create_dir_and_pragmas(tmp_path):
     assert store.identity(db).endswith("x.sqlite3")
 
 
-def test_postgres_backend_not_before_stage_c(monkeypatch):
-    monkeypatch.setenv("MEDIREPORT_DB", "postgres")
-    with pytest.raises(NotImplementedError):
+def test_backend_choice(monkeypatch, tmp_path):
+    monkeypatch.setenv("MEDIREPORT_DB", "mysql")
+    with pytest.raises(ValueError):
         store.connect(":memory:")
+    # postgres chỉ áp cho file của một miền; DB tạm, ảnh chụp tuần và :memory: vẫn là SQLite (X2)
+    monkeypatch.setenv("MEDIREPORT_DB", "postgres")
+    assert isinstance(store.connect(":memory:"), sqlite3.Connection)
+    assert isinstance(store.connect(tmp_path / "snapshot.sqlite3"), sqlite3.Connection)
+    assert store.domain_of(store.DATABASES["delivery"]) == "delivery"
+    assert store.domain_of(str(store.DATABASES["kite_history"])) == "kite_history"
+    assert store.domain_of(tmp_path / "delivery.sqlite3") is None
 
 
 def test_upsert_sql_matches_insert_or_replace():

@@ -1,0 +1,29 @@
+# PostgreSQL cục bộ cho MediReport (giai đoạn C, docs/PostgreSQL Migration Plan 2026-12-03.md).
+# Chạy từ gốc repo:   docker compose -f deploy/postgres/docker-compose.yml --env-file .env up -d
+# Rồi tạo schema:      python -X utf8 -B src/migrate.py apply
+# Mật khẩu chỉ ở .env (MEDIREPORT_PG_PASSWORD); repo công khai, không ghi mật khẩu vào file này.
+# Cổng chỉ mở trên 127.0.0.1. Locale C.UTF-8 (provider builtin): thứ tự sắp xếp chữ trùng SQLite (X18).
+name: medireport-postgres
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: medireport-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: medireport
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${MEDIREPORT_PG_PASSWORD:?set MEDIREPORT_PG_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8 --encoding=UTF8
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - medireport-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d medireport"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  medireport-pg-data:

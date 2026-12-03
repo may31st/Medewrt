@@ -11,6 +11,24 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Giai đoạn C: PostgreSQL tạm cho test hai backend (tests/test_store_backends.py, tests/test_postgres_modules.py).
+    # Mật khẩu chỉ dùng cho container CI dùng một lần, không phải bí mật.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8 --encoding=UTF8
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      MEDIREPORT_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+      MEDIREPORT_REQUIRE_PG: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
