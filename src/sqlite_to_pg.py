@@ -6,6 +6,7 @@
     python -X utf8 -B src/sqlite_to_pg.py check collection     # chỉ so, không ghi
     python -X utf8 -B src/sqlite_to_pg.py load kite             # chat/index.sqlite3 + chat/jev_cache.sqlite3
     python -X utf8 -B src/sqlite_to_pg.py load kite-history     # chat/history.sqlite3 + chat/history-staff/*.sqlite3
+    python -X utf8 -B src/sqlite_to_pg.py dump collection --data-dir <thư mục trống>     # quay lại (X13): PostgreSQL -> file
     python -X utf8 -B src/sqlite_to_pg.py dump kite-history --data-dir <thư mục trống>   # quay lại: tách theo tài khoản
 
 Chuỗi kết nối: MEDIREPORT_DATABASE_URL (.env) hoặc --url-env; không in ra. File nguồn: data/ (hoặc --data-dir, ví dụ
@@ -346,6 +347,32 @@ def check_history(url, files):
     return report
 
 
+def sqlite_ddl(name):
+    """DDL SQLite của một miền store (file đầy đủ, kể cả cột thêm sau): bố cục của file khi chụp ngược từ PostgreSQL."""
+    if name == "collection":
+        import collect
+        return collect.snapshot_schema()
+    if name in ("kite", "kite_jev"):
+        import chatbot
+        return chatbot.SCHEMA if name == "kite" else chatbot.JEV_SCHEMA
+    module = {"auth": "dashboard_auth", "subscriptions": "subscriptions", "delivery": "delivery"}[name]
+    return __import__(module).SCHEMA
+
+
+def dump(url, schema, data_dir=None):
+    """Đường quay lại (X13) cho một miền: chụp từng file của miền từ PostgreSQL (store.snapshot, REPEATABLE READ) theo
+    DDL của module. Không ghi đè file đã có (xuất vào thư mục trống rồi mới đổi chỗ). Trả {tên miền store: file};
+    kiểm lại bằng check."""
+    files = sources(schema, data_dir)
+    existing = [str(p) for p in files.values() if p.exists()]
+    if existing:
+        raise LoadError(f"đã có file {existing[0]}; xuất vào một --data-dir trống")
+    for name, path in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        store.snapshot(name, path, schema=sqlite_ddl(name), url=url)
+    return files
+
+
 def dump_history(url, data_dir=None):
     """Đường quay lại (X13) cho lịch sử Kite: tách kite.conversations/messages ra lại từng file theo owner, đúng bố cục
     cũ (admin -> chat/history.sqlite3, sha256 -> chat/history-staff/<sha256>.sqlite3), giữ id tin nhắn. store.snapshot
@@ -387,7 +414,7 @@ def dump_history(url, data_dir=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=["load", "check", "dump"],
-                        help="dump: chỉ cho kite-history, xuất PostgreSQL ra lại từng file (đường quay lại)")
+                        help="dump: xuất PostgreSQL ra lại file SQLite của miền (đường quay lại), rồi kiểm")
     parser.add_argument("schema", choices=sorted(DOMAINS) + [HISTORY])
     parser.add_argument("--data-dir", type=Path, help="thư mục thay cho data/ (ví dụ một bản sao)")
     parser.add_argument("--replace", action="store_true", help="xóa các bảng sẽ nạp của miền trước khi nạp")
@@ -396,10 +423,12 @@ def main(argv=None):
     url = store.database_url(args.url_env)
     try:
         if args.action == "dump":
-            if args.schema != HISTORY:
-                raise LoadError("dump chỉ dành cho kite-history; miền khác chụp bằng store.snapshot")
-            files = dump_history(url, args.data_dir)
-            report = dict(check_history(url, files), files={k[:12]: str(v) for k, v in files.items()})
+            if args.schema == HISTORY:
+                files = dump_history(url, args.data_dir)
+                report = dict(check_history(url, files), files={k[:12]: str(v) for k, v in files.items()})
+            else:
+                files = dump(url, args.schema, args.data_dir)
+                report = dict(check(url, args.schema, files), files={k: str(v) for k, v in files.items()})
             print(json.dumps(report, ensure_ascii=False, indent=1))
             return 0 if report["ok"] else 1
         if args.schema == HISTORY:

@@ -128,14 +128,15 @@ def connect(target, *, readonly=False, rows=False, timeout=5.0, wal=False, forei
     return db
 
 
-def snapshot(target, dest, schema=None, batch=5000):
+def snapshot(target, dest, schema=None, batch=5000, url=None):
     """Chụp toàn bộ một cơ sở dữ liệu ra file SQLite `dest` (ảnh chụp tuần, X2; đường quay lại SQLite, X13).
     SQLite: backup API, không khóa lâu file gốc. PostgreSQL (giai đoạn D): `schema` là DDL SQLite của miền (ví dụ
     collect.SCHEMA + taxonomy.SCHEMA); file mới dựng theo DDL đó, rồi mỗi bảng có trong DDL được chép từ schema
     PostgreSQL theo đúng các cột của file, trong một giao dịch đọc REPEATABLE READ (mọi bảng cùng một thời điểm).
-    Kết quả đọc được như file cũ: dashboard và việc dựng lại tuần không phải đổi."""
+    Kết quả đọc được như file cũ: dashboard và việc dựng lại tuần không phải đổi. `url`: đọc từ database này thay cho
+    MEDIREPORT_DATABASE_URL, bất kể MEDIREPORT_DB (sqlite_to_pg.py dump, đường quay lại)."""
     from contextlib import closing
-    if not (backend() == "postgres" and domain_of(target)):
+    if not ((url or backend() == "postgres") and domain_of(target)):
         with closing(connect(target, readonly=True)) as db, closing(sqlite3.connect(dest)) as out:
             db.backup(out)
         return Path(dest)
@@ -143,7 +144,7 @@ def snapshot(target, dest, schema=None, batch=5000):
         raise ValueError("snapshot từ PostgreSQL cần DDL SQLite của miền (tham số schema)")
     dest = Path(dest)
     dest.unlink(missing_ok=True)
-    with closing(sqlite3.connect(dest)) as out, closing(connect(target, readonly=True)) as db:
+    with closing(sqlite3.connect(dest)) as out,             closing(pg_connect(SCHEMAS[domain_of(target)], readonly=True, url=url)) as db:
         out.executescript(schema)
         # bảng ảo FTS5 (Kite, giai đoạn E) chép như bảng thường; bảng phụ của nó (fts_data, fts_idx...) SQLite tự dựng
         virtual = [name for (name,) in out.execute("SELECT name FROM sqlite_master WHERE type='table' "

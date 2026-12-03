@@ -470,6 +470,35 @@ def test_snapshot_from_postgres_matches(pg_url, tmp_path, monkeypatch, backend):
 
 
 @POSTGRES_ONLY
+def test_sqlite_to_pg_dump_every_domain(pg_url, tmp_path, monkeypatch, capsys, backend):
+    """Đường quay lại (X13) bằng CLI: `dump <miền> --data-dir` cho mọi miền ra đúng bố cục data/, khớp PostgreSQL,
+    đọc được bằng module SQLite; không ghi đè file đã có. Chạy được khi MEDIREPORT_DB vẫn là sqlite."""
+    import json
+    import sqlite3
+    import collect
+    import sqlite_to_pg
+    _sqlite_fixture(tmp_path / "data", monkeypatch)
+    for schema in sqlite_to_pg.DOMAINS:
+        assert sqlite_to_pg.load(pg_url, schema, sqlite_to_pg.sources(schema, tmp_path / "data"))["ok"]
+    assert sqlite_to_pg.load_history(pg_url, sqlite_to_pg.history_files(tmp_path / "data"))["ok"]
+    monkeypatch.setenv("MEDIREPORT_DUMP_URL", pg_url)
+    monkeypatch.setenv("MEDIREPORT_DB", "sqlite")
+    back = tmp_path / "back" / "data"
+    for schema in [*sqlite_to_pg.DOMAINS, sqlite_to_pg.HISTORY]:
+        capsys.readouterr()
+        assert sqlite_to_pg.main(["dump", schema, "--data-dir", str(back), "--url-env", "MEDIREPORT_DUMP_URL"]) == 0
+        assert json.loads(capsys.readouterr().out)["ok"], schema
+    assert sorted(str(p.relative_to(back)).replace("\\", "/") for p in back.rglob("*.sqlite3")) == sorted(
+        str(p.relative_to(tmp_path / "data")).replace("\\", "/") for p in (tmp_path / "data").rglob("*.sqlite3"))
+    with closing(collect.connect(back / "collection.sqlite3")) as db:  # module SQLite ghi tiếp được vào file chụp ngược
+        assert collect.save(db, "src-2", "postpartum_care", [{"url": "https://a.example/3"}]) == (1, 0)
+    with closing(sqlite3.connect(back / "chat" / "index.sqlite3")) as lite:
+        assert lite.execute("SELECT count(*) FROM fts WHERE fts MATCH 'massage'").fetchone()[0] >= 1
+    assert sqlite_to_pg.main(["dump", "delivery", "--data-dir", str(back), "--url-env", "MEDIREPORT_DUMP_URL"]) == 1
+    assert "--data-dir trống" in capsys.readouterr().err
+
+
+@POSTGRES_ONLY
 def test_sqlite_to_pg_failure_loads_nothing(pg_url, tmp_path, monkeypatch, backend):
     """Một dòng hỏng (scope không có trong danh mục) làm hủy cả miền: dữ liệu đã có trên PostgreSQL giữ nguyên."""
     import psycopg
