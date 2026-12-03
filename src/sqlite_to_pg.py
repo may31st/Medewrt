@@ -4,6 +4,9 @@
     python -X utf8 -B src/sqlite_to_pg.py load delivery
     python -X utf8 -B src/sqlite_to_pg.py load collection --replace
     python -X utf8 -B src/sqlite_to_pg.py check collection     # chỉ so, không ghi
+    python -X utf8 -B src/sqlite_to_pg.py load kite             # chat/index.sqlite3 + chat/jev_cache.sqlite3
+    python -X utf8 -B src/sqlite_to_pg.py load kite-history     # chat/history.sqlite3 + chat/history-staff/*.sqlite3
+    python -X utf8 -B src/sqlite_to_pg.py dump kite-history --data-dir <thư mục trống>   # quay lại: tách theo tài khoản
 
 Chuỗi kết nối: MEDIREPORT_DATABASE_URL (.env) hoặc --url-env; không in ra. File nguồn: data/ (hoặc --data-dir, ví dụ
 một bản sao). Database đích phải đã chạy `src/migrate.py apply`.
@@ -26,8 +29,10 @@ from pathlib import Path
 
 import store
 
-# Miền PostgreSQL -> các miền của store (mỗi miền một file SQLite hiện tại). Kite: giai đoạn E.
-DOMAINS = {"app": ("auth", "subscriptions"), "delivery": ("delivery",), "collection": ("collection",)}
+# Miền PostgreSQL -> các miền của store (mỗi miền một file SQLite hiện tại). kite-history nạp riêng (load_history).
+DOMAINS = {"app": ("auth", "subscriptions"), "delivery": ("delivery",), "collection": ("collection",),
+           "kite": ("kite", "kite_jev")}
+HISTORY = "kite-history"
 SKIP = ("sqlite_",)  # bảng nội bộ của SQLite (sqlite_sequence, sqlite_stat1)
 
 
@@ -69,8 +74,10 @@ def checksum(rows):
 
 
 def _sqlite_tables(db):
+    """Bảng cần nạp: bỏ bảng nội bộ của SQLite và bảng phụ của bảng ảo (fts_data, fts_idx... của FTS5 `fts`)."""
+    virtual = [t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL%'")]
     return [t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-            if not t.startswith(SKIP)]
+            if not t.startswith(SKIP) and not any(t.startswith(v + "_") for v in virtual)]
 
 
 def _sqlite_columns(db, table):
@@ -237,16 +244,170 @@ def check(url, schema, files):
     return report
 
 
+# ---- lịch sử Kite: nhiều file SQLite (admin + từng nhân viên) -> kite.conversations/messages có cột owner ----
+
+def history_files(data_dir=None):
+    """{owner: file}: 'admin' -> chat/history.sqlite3, sha256 email -> chat/history-staff/<sha256>.sqlite3."""
+    import chat_history
+    admin = Path(data_dir) / store.FILES["kite_history"] if data_dir else store.DATABASES["kite_history"]
+    files = {chat_history.ADMIN: admin} if admin.exists() else {}
+    staff = admin.parent / "history-staff"
+    for path in sorted(staff.glob("*.sqlite3")) if staff.is_dir() else ():
+        if not chat_history.OWNER.fullmatch(path.stem):
+            raise LoadError(f"tên file lịch sử nhân viên lạ: {path.name}")
+        files[path.stem] = path
+    return files
+
+
+CONVERSATION_COLS = ("id", "title", "variant", "created_at", "updated_at", "state")
+MESSAGE_COLS = ("conversation_id", "role", "text", "item_title", "data", "created_at")
+
+
+def _read_history(files):
+    """(hội thoại [(owner, *cột)], tin nhắn [(owner, conversation_id, thứ tự trong hội thoại, *cột)]), theo thứ tự nạp."""
+    conversations, messages, seen = [], [], {}
+    for owner, path in files.items():
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as lite:
+            lite.execute("BEGIN")
+            for row in lite.execute(f"SELECT {', '.join(CONVERSATION_COLS)} FROM conversations ORDER BY id"):
+                if row[0] in seen:
+                    raise LoadError(f"hội thoại {row[0]} có ở cả {seen[row[0]]} và {path.name}")
+                seen[row[0]] = path.name
+                conversations.append((owner, *row))
+            order = {}
+            for row in lite.execute(f"SELECT {', '.join(MESSAGE_COLS)} FROM messages ORDER BY id"):
+                order[row[0]] = order.get(row[0], 0) + 1
+                messages.append((owner, row[0], order[row[0]], *row[1:]))
+            lite.execute("ROLLBACK")
+    return conversations, messages
+
+
+def _pg_history(pg):
+    conversations = [tuple(store.plain(v) for v in r) for r in pg.execute(
+        f"SELECT owner, {', '.join(CONVERSATION_COLS)} FROM kite.conversations")]
+    messages = [tuple(store.plain(v) for v in r) for r in pg.execute(
+        "SELECT c.owner, m.conversation_id, row_number() OVER (PARTITION BY m.conversation_id ORDER BY m.id), "
+        f"{', '.join('m.' + c for c in MESSAGE_COLS[1:])} FROM kite.messages m "
+        "JOIN kite.conversations c ON c.id = m.conversation_id")]
+    return conversations, messages
+
+
+def _history_report(pg, source):
+    target = _pg_history(pg)
+    tables = {}
+    for name, lite, have in zip(("conversations", "messages"), source, target):
+        a, b = checksum(lite), checksum(have)
+        tables[name] = dict(sqlite=list(a), postgres=list(b), match=a == b)
+    identities = {k: v for k, v in identities_ok(pg, "kite").items() if k.startswith("messages.")}
+    return tables, identities
+
+
+def load_history(url, files, *, replace=False):
+    """Gộp lịch sử Kite của mọi tài khoản. id tin nhắn đánh lại (mỗi file SQLite tự đếm từ 1) nhưng giữ thứ tự trong
+    từng hội thoại; checksum so theo (owner, hội thoại, thứ tự, nội dung)."""
+    import psycopg
+    report = dict(schema=HISTORY, files={k[:12]: str(v) for k, v in files.items()}, nul_cleaned=0)
+    started = time.monotonic()
+    conversations, messages = _read_history(files)
+    with psycopg.connect(url, autocommit=True, connect_timeout=10, application_name="medireport-sqlite-to-pg") as pg:
+        with pg.transaction():
+            have = _pg_history(pg)[0]
+            if have and not (replace or set(have) <= set(conversations)):
+                raise LoadError(f"kite.conversations đã có {len(have)} dòng; dùng --replace để nạp lại")
+            pg.execute("TRUNCATE kite.messages, kite.conversations")
+            with pg.cursor().copy(f"COPY kite.conversations (owner, {', '.join(CONVERSATION_COLS)}) FROM STDIN") as copy:
+                for row in conversations:
+                    copy.write_row(row)
+            with pg.cursor().copy(f"COPY kite.messages ({', '.join(MESSAGE_COLS)}) FROM STDIN") as copy:
+                for owner, cid, _, *rest in messages:
+                    fixed = []
+                    for value in rest:
+                        if isinstance(value, str) and "\x00" in value:
+                            report["nul_cleaned"] += value.count("\x00")
+                            value = store.clean_text(value)
+                        fixed.append(value)
+                    copy.write_row((cid, *fixed))
+            pg.execute("SELECT setval(pg_get_serial_sequence('kite.messages', 'id'), "
+                       "(SELECT coalesce(max(id), 0) + 1 FROM kite.messages), false)")
+        report["tables"], report["identities"] = _history_report(pg, (conversations, messages))
+    report["accounts"] = len(files)
+    report["seconds"] = round(time.monotonic() - started, 1)
+    report["ok"] = all(t["match"] for t in report["tables"].values()) and \
+        all(i["ok"] for i in report["identities"].values())
+    return report
+
+
+def check_history(url, files):
+    import psycopg
+    with psycopg.connect(url, autocommit=True, connect_timeout=10, application_name="medireport-sqlite-to-pg") as pg:
+        tables, identities = _history_report(pg, _read_history(files))
+    report = dict(schema=HISTORY, tables=tables, identities=identities, accounts=len(files))
+    report["ok"] = all(t["match"] for t in tables.values()) and all(i["ok"] for i in identities.values())
+    return report
+
+
+def dump_history(url, data_dir=None):
+    """Đường quay lại (X13) cho lịch sử Kite: tách kite.conversations/messages ra lại từng file theo owner, đúng bố cục
+    cũ (admin -> chat/history.sqlite3, sha256 -> chat/history-staff/<sha256>.sqlite3), giữ id tin nhắn. store.snapshot
+    không dùng được ở đây: nó đổ mọi tài khoản vào một file. Đọc trong một giao dịch REPEATABLE READ; không ghi đè file
+    đã có (ghi vào thư mục trống rồi mới đổi chỗ). Trả {owner: file}; kiểm lại bằng check_history."""
+    import chat_history
+    import psycopg
+    base = Path(data_dir) / store.FILES["kite_history"] if data_dir else store.DATABASES["kite_history"]
+    with psycopg.connect(url, connect_timeout=10, application_name="medireport-sqlite-to-pg") as pg:
+        pg.isolation_level, pg.read_only = psycopg.IsolationLevel.REPEATABLE_READ, True
+        conversations = pg.execute(f"SELECT owner, {', '.join(CONVERSATION_COLS)} FROM kite.conversations "
+                                   "ORDER BY owner, id").fetchall()
+        messages = pg.execute(f"SELECT c.owner, m.id, {', '.join('m.' + c for c in MESSAGE_COLS)} FROM kite.messages m "
+                              "JOIN kite.conversations c ON c.id = m.conversation_id ORDER BY m.id").fetchall()
+    files = {}
+    for owner in sorted({row[0] for row in conversations}):
+        if owner == chat_history.ADMIN:
+            files[owner] = base
+        elif chat_history.OWNER.fullmatch(owner):
+            files[owner] = base.parent / "history-staff" / f"{owner}.sqlite3"
+        else:
+            raise LoadError(f"owner lạ trong kite.conversations: {owner[:20]!r}")
+    existing = [str(p) for p in files.values() if p.exists()]
+    if existing:
+        raise LoadError(f"đã có file {existing[0]}; xuất vào một --data-dir trống")
+    for owner, path in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path)) as lite, lite:
+            lite.executescript(chat_history.SCHEMA)
+            lite.executemany(f"INSERT INTO conversations ({', '.join(CONVERSATION_COLS)}) "
+                             f"VALUES ({', '.join('?' * len(CONVERSATION_COLS))})",
+                             [tuple(store.plain(v) for v in row[1:]) for row in conversations if row[0] == owner])
+            lite.executemany(f"INSERT INTO messages (id, {', '.join(MESSAGE_COLS)}) "
+                             f"VALUES ({', '.join('?' * (len(MESSAGE_COLS) + 1))})",
+                             [tuple(store.plain(v) for v in row[1:]) for row in messages if row[0] == owner])
+    return files
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=["load", "check"])
-    parser.add_argument("schema", choices=sorted(DOMAINS))
+    parser.add_argument("action", choices=["load", "check", "dump"],
+                        help="dump: chỉ cho kite-history, xuất PostgreSQL ra lại từng file (đường quay lại)")
+    parser.add_argument("schema", choices=sorted(DOMAINS) + [HISTORY])
     parser.add_argument("--data-dir", type=Path, help="thư mục thay cho data/ (ví dụ một bản sao)")
     parser.add_argument("--replace", action="store_true", help="xóa các bảng sẽ nạp của miền trước khi nạp")
     parser.add_argument("--url-env", default="MEDIREPORT_DATABASE_URL", help="tên biến chứa chuỗi kết nối")
     args = parser.parse_args(argv)
     url = store.database_url(args.url_env)
     try:
+        if args.action == "dump":
+            if args.schema != HISTORY:
+                raise LoadError("dump chỉ dành cho kite-history; miền khác chụp bằng store.snapshot")
+            files = dump_history(url, args.data_dir)
+            report = dict(check_history(url, files), files={k[:12]: str(v) for k, v in files.items()})
+            print(json.dumps(report, ensure_ascii=False, indent=1))
+            return 0 if report["ok"] else 1
+        if args.schema == HISTORY:
+            files = history_files(args.data_dir)
+            report = load_history(url, files, replace=args.replace) if args.action == "load" \
+                else check_history(url, files)
+            print(json.dumps(report, ensure_ascii=False, indent=1))
+            return 0 if report["ok"] else 1
         files = sources(args.schema, args.data_dir)
         report = load(url, args.schema, files, replace=args.replace) if args.action == "load" \
             else check(url, args.schema, files)

@@ -1,7 +1,7 @@
 """Module thật chạy trên cả hai backend (giai đoạn C): cùng thao tác, cùng kết quả trên SQLite và PostgreSQL.
 
 Mỗi test trỏ mọi miền của store sang file tạm (SQLite) hoặc database tạm (PostgreSQL), nên không chạm dữ liệu thật.
-Các module chưa chạy được trên PostgreSQL được đánh dấu xfail(strict): khi giai đoạn D sửa xong, test sẽ báo để bỏ dấu."""
+Giai đoạn E (03/12): hết xfail; Kite (chỉ mục, bộ đệm Jev, lịch sử chat theo tài khoản) cũng chạy trên cả hai backend."""
 import shutil
 import uuid
 from contextlib import closing
@@ -14,7 +14,7 @@ DOMAIN_TABLES = {
     "collection": ("sightings", "revisions", "items", "runs", "scope_dimensions", "dimensions"),
     "delivery": ("recipients", "deliveries", "send_attempts", "published_items", "published_weeks"),
     "app": ("subscription_items", "subscription_runs", "subscriptions", "digest_batches", "sessions"),
-    "kite": ("messages", "conversations", "stories", "vectors", "meta", "cache", "jev"),
+    "kite": ("messages", "conversations", "stories", "fts", "vectors", "meta", "cache", "jev"),
 }
 
 
@@ -141,44 +141,143 @@ def test_dashboard_sessions(backend):
     assert not dashboard_auth.current_user(token, path, recipients=[{"email": "staff@example.test", "enabled": True}])
 
 
-@POSTGRES_ONLY
-@pytest.mark.xfail(strict=True, reason="giai đoạn D: chat_history chạy DDL SQLite (AUTOINCREMENT) mỗi lần mở; "
-                                       "lịch sử nhân viên là file riêng từng tài khoản (history-staff/*.sqlite3)")
-def test_chat_history_on_postgres(backend):
+def test_chat_history_accounts_are_isolated(backend, monkeypatch):
+    """Giai đoạn E: admin và từng nhân viên chỉ thấy, sửa, xóa hội thoại của mình. SQLite: mỗi tài khoản một file;
+    PostgreSQL: chung bảng kite.conversations, lọc theo owner."""
     import chat_history
-    path = store.DATABASES["kite_history"]
-    chat_history.save_turn("a" * 32, "Câu hỏi?", {"text": "Trả lời"}, path=path)
-    assert [c["id"] for c in chat_history.list_conversations(path)] == ["a" * 32]
+    monkeypatch.setattr(chat_history, "PATH", store.DATABASES["kite_history"])
+    admin = chat_history.account_path({"role": "admin"})
+    staff = chat_history.account_path({"role": "staff", "email": " Nv@Example.TEST "})
+    other = chat_history.account_path({"role": "staff", "email": "khac@example.test"})
+    a = chat_history.save_turn(None, "Giá ở cữ Seoul?", {"text": "A", "export": {"file": "a.xlsx"}}, path=admin)
+    s = chat_history.save_turn(None, "Massage sau sinh?", {"text": "S", "state": {"k": 1}}, path=staff)
+    assert chat_history.save_turn(s, "Còn Đài Bắc?", {"text": "S2"}, item_title="tin 1", path=staff) == s
+    assert [c["id"] for c in chat_history.list_conversations(admin)["conversations"]] == [a]
+    assert [(c["id"], c["questions"]) for c in chat_history.list_conversations(staff)["conversations"]] == [(s, 2)]
+    assert chat_history.list_conversations(other)["conversations"] == []
+    got = chat_history.get_conversation(s, path=staff)
+    assert [m["role"] for m in got["messages"]] == ["user", "bot", "user", "bot"] and got["state"] == {"k": 1}
+    assert got["messages"][2]["item"] == "tin 1" and got["messages"][3]["data"] == {"text": "S2"}
+    assert len(chat_history.routing_context(s, path=staff)) > 0
+    # tài khoản khác không đọc, không ghi tiếp, không xóa được hội thoại không phải của mình
+    with pytest.raises(FileNotFoundError):
+        chat_history.get_conversation(a, path=staff)
+    with pytest.raises(FileNotFoundError):
+        chat_history.delete_conversation(a, path=other)
+    assert chat_history.save_turn(a, "chen vao", {"text": "x"}, path=other) != a
+    assert chat_history.owns_export("a.xlsx", admin) and not chat_history.owns_export("a.xlsx", staff)
+    chat_history.clear(other)
+    assert [c["id"] for c in chat_history.list_conversations(admin)["conversations"]] == [a]
+    assert chat_history.delete_conversation(s, path=staff)["conversations"] == []
+    assert len(chat_history.get_conversation(a, path=admin)["messages"]) == 2
 
 
-@POSTGRES_ONLY
-@pytest.mark.xfail(strict=True, reason="giai đoạn E: chỉ mục Kite dùng FTS5 và vector blob; PostgreSQL dùng tsvector "
-                                       "và pgvector, đo bằng bench_chat.py")
-def test_kite_index_on_postgres(backend):
+KITE_BODIES = {
+    "s1": "Trung tâm ở cữ tại Seoul tăng giá gói chăm sóc sau sinh 2 tuần",
+    "s2": "Dịch vụ massage cho mẹ sau sinh ở Đài Bắc, giá theo buổi",
+    "s3": "Giá gói ở cữ Seoul giảm trong tháng 11; khách sạn ở cữ mới khai trương",
+    "s4": "Bệnh viện Thượng Hải mở dịch vụ chăm sóc trẻ sơ sinh tại nhà",
+    "s5": "산후조리원 가격 인상 서울 강남",
+}
+KITE_QUERIES = [["ở cữ Seoul"], ["o cu"], ["massage sau sinh"], ["giá gói", "Đài Bắc"], ["chăm sóc trẻ sơ sinh"],
+                ["산후조리원"], ["Thượng Hải", "khách sạn ở cữ"], ["không có tin nào"], ["giá"]]
+
+
+def _fts(db, words, mode):
+    """Tập tin khớp; câu MATCH rỗng (chỉ toàn âm tiết chung) thì không hỏi, như search()."""
+    import chatbot
+    match = chatbot.fts_query(words, mode)
+    return set(chatbot.fts_hits(db, match)) if match else set()
+
+
+def _kite_rows(db):
+    import chatbot
+    store.ensure_schema(db, chatbot.SCHEMA)
+    with db:
+        for sid, body in KITE_BODIES.items():
+            db.execute(chatbot.UPSERT_STORY, (sid, "2026-11-23", int(sid[1:]), "{}", "", "title", "[]", body))
+            db.execute("insert into fts(id, body) values (?,?)", (sid, body))
+
+
+def test_kite_fts_on_both_backends(backend):
+    """Chỉ mục Kite (giai đoạn E): cùng câu INSERT/DELETE, cùng câu MATCH của fts_query; bỏ dấu như FTS5."""
     import chatbot
     with closing(chatbot._connect(store.DATABASES["kite"])) as db:
-        assert db.execute("SELECT count(*) FROM fts").fetchone() == (0,)
+        _kite_rows(db)
+        hits = {mode: [_fts(db, q, mode) for q in KITE_QUERIES]
+                for mode in ("phrase", "and", "bigram")}
+        assert hits["and"][:3] == [{"s1", "s3"}, {"s1", "s3"}, {"s2"}]
+        assert hits["phrase"][5] == {"s5"} and hits["and"][7] == set()
+        assert chatbot.fts_hits(db, chatbot.fts_query(["ở cữ Seoul"], "and"), 1) in (["s1"], ["s3"])
+        with db:
+            db.execute("delete from fts where id = ?", ("s3",))
+        assert chatbot.fts_hits(db, chatbot.fts_query(["ở cữ Seoul"], "and")) == ["s1"]
+
+
+def test_kite_build_skips_when_another_process_just_built(backend, monkeypatch):
+    """Hai tiến trình cùng dựng chỉ mục: bên chờ khóa đọc lại stamp và thôi, không xóa rồi chèn trùng khóa
+    (PostgreSQL trước khi sửa: duplicate key ở stories_pkey)."""
+    import chatbot
+    monkeypatch.setattr(chatbot, "index_stamp", lambda: "S1")
+    monkeypatch.setattr(chatbot.dd, "weeks", lambda: [])
+    real_lock = store.write_lock
+
+    def other_process_builds_first(db, name, wait=60.0):
+        with closing(chatbot._connect(store.DATABASES["kite"])) as other:
+            _kite_rows(other)
+            with other:
+                other.execute(chatbot.UPSERT_META, ("stamp", "S1"))
+        return real_lock(db, name, wait)
+    monkeypatch.setattr(store, "write_lock", other_process_builds_first)
+    assert chatbot.build_index(embed=lambda texts: [], path=store.DATABASES["kite"]) == {"changed": False}
+    with closing(chatbot._connect(store.DATABASES["kite"])) as db:
+        assert db.execute("select count(*) from stories").fetchone()[0] == len(KITE_BODIES)
+
+
+def test_pg_tsquery_follows_fts5_grammar():
+    import chatbot
+    assert chatbot.pg_tsquery('"a b" OR ("a b" OR ("a" AND "b")) AND "c"') == (
+        "phraseto_tsquery('simple', kite.f_unaccent(?)) || (phraseto_tsquery('simple', kite.f_unaccent(?)) || "
+        "(phraseto_tsquery('simple', kite.f_unaccent(?)) && phraseto_tsquery('simple', kite.f_unaccent(?)))) && "
+        "phraseto_tsquery('simple', kite.f_unaccent(?))", ["a b", "a b", "a", "b", "c"])
+    for q in KITE_QUERIES:
+        for mode in ("phrase", "and", "bigram"):
+            match = chatbot.fts_query(q, mode)
+            if match:
+                sql, params = chatbot.pg_tsquery(match)
+                assert sql.count("?") == len(params)
+    for bad in ('"a" AND', '("a"', "a b", '"a" "b"', ""):
+        with pytest.raises(ValueError):
+            chatbot.pg_tsquery(bad)
 
 
 # ---- giai đoạn D: DDL của module khớp migration, nạp SQLite -> PostgreSQL, ảnh chụp từ PostgreSQL ----
 
 def _module_ddl():
+    import chat_history
+    import chatbot
     import collect
     import dashboard_auth
     import delivery
     import subscriptions
     return {"collection": collect.snapshot_schema(), "delivery": delivery.SCHEMA,
-            "app": dashboard_auth.SCHEMA + subscriptions.SCHEMA}
+            "app": dashboard_auth.SCHEMA + subscriptions.SCHEMA,
+            "kite": chatbot.SCHEMA + chatbot.JEV_SCHEMA + chat_history.SCHEMA}
+
+
+# cột chỉ PostgreSQL có (giai đoạn E): tsvector sinh từ body; owner thay cho "mỗi tài khoản một file"
+PG_ONLY_COLUMNS = {("kite", "fts"): ["tsv"], ("kite", "conversations"): ["owner"]}
 
 
 def test_module_ddl_matches_the_migrations(pg_url):
     """DDL SQLite của module (vẫn dựng file SQLite và ảnh chụp) và migration PostgreSQL có cùng bảng, cùng cột."""
     import sqlite3
+    import sqlite_to_pg
     for schema, ddl in _module_ddl().items():
         lite = sqlite3.connect(":memory:")
         lite.executescript(ddl)
-        want = {t: [r[1] for r in lite.execute(f'PRAGMA table_info("{t}")')]
-                for (t,) in lite.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        want = {t: [r[1] for r in lite.execute(f'PRAGMA table_info("{t}")')] + PG_ONLY_COLUMNS.get((schema, t), [])
+                for t in sqlite_to_pg._sqlite_tables(lite)}
         with closing(store.pg_connect(schema, url=pg_url)) as db:
             have = {t: [r[0] for r in db.execute("SELECT column_name FROM information_schema.columns WHERE "
                                                  "table_schema=? AND table_name=? ORDER BY ordinal_position", (schema, t))]
@@ -215,7 +314,36 @@ def _sqlite_fixture(folder, monkeypatch):
     dashboard_auth.create_session({"role": "staff", "email": "s@example.test", "name": "S"}, files["auth"])
     with closing(subscriptions.connect()) as db, db:
         db.execute("INSERT INTO digest_batches VALUES ('b1', 's@example.test', 'sent', '2026-12-01')")
+    _kite_fixture(files, monkeypatch)
     return files
+
+
+def _kite_fixture(files, monkeypatch):
+    """Chỉ mục Kite (FTS5 + vector), bộ đệm Jev và lịch sử của admin và hai nhân viên, dựng bằng chính module."""
+    import numpy as np
+    import chat_history
+    import chatbot
+    with closing(chatbot._connect(files["kite"])) as db:
+        _kite_rows(db)
+        rng = np.random.default_rng(7)
+        with db:
+            for sid in KITE_BODIES:
+                db.execute(chatbot.UPSERT_VECTOR, (sid, "h" + sid, rng.random(8, dtype=np.float32).tobytes()))
+            db.execute(chatbot.UPSERT_META, ("stamp", "test"))
+            db.execute(chatbot.UPSERT_CACHE, ("q1", '{"a": 1}', "2026-12-01"))
+    db = store.connect(files["kite_jev"])
+    with closing(db):
+        store.ensure_schema(db, chatbot.JEV_SCHEMA)
+        with db:
+            db.execute(chatbot.UPSERT_JEV, ("k1", "[1, 0]", "2026-12-01"))
+    monkeypatch.setattr(chat_history, "PATH", files["kite_history"])
+    admin = chat_history.account_path({"role": "admin"})
+    staff = [chat_history.account_path({"role": "staff", "email": e}) for e in ("a@example.test", "b@example.test")]
+    chat_history.save_turn(None, "Giá ở cữ?", {"text": "x\x00y"}, path=admin)
+    c = chat_history.save_turn(None, "Massage?", {"text": "1"}, path=staff[0])
+    chat_history.save_turn(c, "Tiếp?", {"text": "2"}, item_title="t\x00", path=staff[0])
+    chat_history.save_turn(None, "Đài Bắc?", {"text": "3"}, path=staff[1])
+    return admin, staff
 
 
 @POSTGRES_ONLY
@@ -249,6 +377,75 @@ def test_sqlite_to_pg_loads_checks_and_continues_ids(pg_url, tmp_path, monkeypat
         with db:
             run = db.execute("INSERT INTO runs(source_id, observed_at, status) VALUES ('x', 'y', 'ok') RETURNING id")
             assert run.fetchone()[0] == 2
+
+
+@POSTGRES_ONLY
+def test_sqlite_to_pg_kite_search_and_history_match(pg_url, tmp_path, monkeypatch, backend):
+    """Giai đoạn E: nạp chỉ mục Kite và lịch sử mọi tài khoản; tìm kiếm cho cùng tin trên hai backend; nhân viên chỉ
+    thấy hội thoại của mình sau khi gộp vào một bảng."""
+    import chat_history
+    import chatbot
+    import sqlite_to_pg
+    files = _sqlite_fixture(tmp_path / "data", monkeypatch)
+    rep = sqlite_to_pg.load(pg_url, "kite", sqlite_to_pg.sources("kite", tmp_path / "data"))
+    assert rep["ok"] and rep["postgres_only_tables"] == ["conversations", "messages"], rep
+    accounts = sqlite_to_pg.history_files(tmp_path / "data")
+    assert len(accounts) == 3 and chat_history.ADMIN in accounts
+    hist = sqlite_to_pg.load_history(pg_url, accounts)
+    assert hist["ok"] and hist["nul_cleaned"] == 1, hist  # item_title; data là JSON nên NUL đã thoát
+    assert hist["tables"]["messages"]["postgres"][0] == 8 and hist["identities"]["messages.id"]["next_id"] == 9
+    assert sqlite_to_pg.check_history(pg_url, accounts)["ok"]
+    with pytest.raises(sqlite_to_pg.LoadError, match="--replace"):
+        sqlite_to_pg.load_history(pg_url, {chat_history.ADMIN: accounts[chat_history.ADMIN]})
+    # tìm kiếm: cùng tập tin cho mọi câu và mọi kiểu ghép; search() (FTS + vector, RRF) cho cùng kết quả
+    embed = lambda texts: [[1.0] * 8 for _ in texts]  # noqa: E731
+    with closing(chatbot._connect(files["kite"])) as lite:
+        want = [_fts(lite, q, m) for q in KITE_QUERIES for m in ("phrase", "and", "bigram")]
+        want_search = chatbot.search(lite, "ở cữ Seoul", ["giá gói"], KITE_BODIES, 5, embed=embed)
+    monkeypatch.setenv("MEDIREPORT_DB", "postgres")
+    monkeypatch.setenv("MEDIREPORT_DATABASE_URL", pg_url)
+    with closing(chatbot._connect(files["kite"])) as pg:
+        assert isinstance(pg, store.PgConnection)
+        have = [_fts(pg, q, m) for q in KITE_QUERIES for m in ("phrase", "and", "bigram")]
+        assert have == want
+        got = chatbot.search(pg, "ở cữ Seoul", ["giá gói"], KITE_BODIES, 5, embed=embed)
+        assert {x[0] for x in got[0]} == {x[0] for x in want_search[0]} and got[1] == want_search[1]
+    # ảnh chụp ngược (bench redteam, đường quay lại): file SQLite có FTS5 dựng lại từ body, tìm ra cùng tin
+    import sqlite3
+    snap = tmp_path / "snap" / "index.sqlite3"
+    snap.parent.mkdir()
+    store.snapshot("kite", snap, schema=chatbot.SCHEMA)
+    with closing(sqlite3.connect(snap)) as lite:
+        assert [_fts(lite, q, m) for q in KITE_QUERIES for m in ("phrase", "and", "bigram")] == want
+        assert lite.execute("SELECT count(*) FROM vectors").fetchone() == (len(KITE_BODIES),)
+    # lịch sử sau khi gộp: mỗi tài khoản chỉ thấy của mình; tin nhắn mới nhận id kế tiếp
+    for owner, path in accounts.items():
+        mine = chat_history.list_conversations(path)["conversations"]
+        assert {c["id"] for c in mine} == {r[1] for r in hist_rows(accounts[owner])}
+    new = chat_history.save_turn(None, "Mới?", {"text": "m"}, path=accounts[chat_history.ADMIN])
+    with closing(store.pg_connect("kite", url=pg_url)) as db:
+        assert db.execute("SELECT min(id) FROM messages WHERE conversation_id = ?", (new,)).fetchone() == (9,)
+    # quay lại (X13): tách ra lại từng file theo tài khoản, gồm cả hội thoại ghi trên PostgreSQL; không ghi đè
+    back = tmp_path / "back"
+    dumped = sqlite_to_pg.dump_history(pg_url, back)
+    assert {k: p.relative_to(back) for k, p in dumped.items()} == \
+        {k: p.relative_to(tmp_path / "data") for k, p in accounts.items()}
+    assert sqlite_to_pg.check_history(pg_url, dumped)["ok"]
+    assert new in {r[1] for r in hist_rows(dumped[chat_history.ADMIN])}
+    for owner, path in dumped.items():
+        assert {r[1] for r in hist_rows(path)} == {c["id"] for c in chat_history.list_conversations(accounts[owner])
+                                                    ["conversations"]}
+    with pytest.raises(sqlite_to_pg.LoadError, match="trống"):
+        sqlite_to_pg.dump_history(pg_url, back)
+    monkeypatch.setenv("MEDIREPORT_DB", "sqlite")
+    monkeypatch.setattr(chat_history, "PATH", dumped[chat_history.ADMIN])
+    assert chat_history.save_turn(new, "Sau khi quay lại?", {"text": "ok"}, path=dumped[chat_history.ADMIN]) == new
+
+
+def hist_rows(path):
+    import sqlite3
+    with closing(sqlite3.connect(path)) as lite:
+        return lite.execute("SELECT 0, id FROM conversations").fetchall()
 
 
 @POSTGRES_ONLY

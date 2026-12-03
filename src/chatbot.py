@@ -116,6 +116,9 @@ UPSERT_VECTOR = store.upsert_sql("vectors", ("id", "hash", "vec"), ("id",))
 UPSERT_META = store.upsert_sql("meta", ("k", "v"), ("k",))
 UPSERT_CACHE = store.upsert_sql("cache", ("k", "v", "at"), ("k",))
 UPSERT_JEV = store.upsert_sql("jev", ("k", "answers", "at"), ("k",))
+JEV_SCHEMA = "create table if not exists jev(k text primary key, answers text, at text);"
+# PostgreSQL (giai đoạn E): các bảng trên do migrations/postgres/0005_kite.sql và 0006_kite_search.sql tạo; bảng fts là
+# bảng thường có cột tsvector sinh từ body, nên `insert into fts(id, body)` và `delete from fts` dùng chung hai backend.
 
 
 
@@ -157,7 +160,7 @@ def build_index(embed=None, path=None, log=print):
     with _build_lock:
         CHAT_DIR.mkdir(parents=True, exist_ok=True)
         db = _connect(path)
-        db.executescript(SCHEMA)
+        store.ensure_schema(db, SCHEMA)
         stamp = index_stamp()
         row = db.execute("select v from meta where k='stamp'").fetchone()
         if row and row["v"] == stamp:
@@ -183,6 +186,15 @@ def build_index(embed=None, path=None, log=print):
                         members.append(dict(id=mid, url=rec.get("url"), excerpt=text, basis=b))
                 stories[s["id"]] = dict(s, week=w["monday"], themes=dd.themes_of(s), excerpt=excerpt, basis=basis,
                                         members=members[:MEMBER_EXCERPTS])
+        # Hai tiến trình cùng dựng (dashboard và job khác): SQLite xếp hàng nhờ khóa ghi của file; PostgreSQL thì bên
+        # sau xóa theo ảnh chụp cũ rồi chèn trùng khóa (kiểm 03/12: 3/3 lần duplicate key). Giữ khóa ghi theo tên từ đây
+        # tới commit, rồi đọc lại stamp: bên kia vừa dựng xong cùng dữ liệu thì thôi.
+        store.write_lock(db, "kite.build_index", wait=600)
+        row = db.execute("select v from meta where k='stamp'").fetchone()
+        if row and row["v"] == stamp:
+            db.rollback()
+            db.close()
+            return dict(changed=False)
         db.execute("delete from stories")
         db.execute("delete from fts")
         for sid, s in stories.items():
@@ -250,7 +262,7 @@ def ensure_index(path=None, wait=True):
     tới khi bản mới xong. Chưa có chỉ mục nào thì vẫn phải dựng ngay."""
     db = _connect(path)
     try:
-        db.executescript(SCHEMA)
+        store.ensure_schema(db, SCHEMA)
         row = db.execute("select v from meta where k='stamp'").fetchone()
     finally:
         db.close()
@@ -456,6 +468,70 @@ def fts_query(words, mode=None):
     return " OR ".join(dict.fromkeys(terms))
 
 
+_FTS_TOKEN = re.compile(r'"[^"]*"|\(|\)|\bAND\b|\bOR\b|\S+')
+
+
+def pg_tsquery(match):
+    """Biểu thức tsquery của PostgreSQL (SQL, tham số) tương đương câu MATCH của FTS5 mà fts_query tạo ra.
+    Cụm "a b" -> phraseto_tsquery (các từ liền nhau, đúng thứ tự, đã bỏ dấu như cột tsv); AND -> &&; OR -> ||.
+    AND ưu tiên hơn OR như FTS5. Chỉ nhận đúng ngữ pháp của fts_query (cụm trong nháy kép, ngoặc, AND, OR)."""
+    tokens = _FTS_TOKEN.findall(match)
+    pos = 0
+
+    def peek():
+        return tokens[pos] if pos < len(tokens) else None
+
+    def take(expected=None):
+        nonlocal pos
+        token = peek()
+        if token is None or (expected and token != expected):
+            raise ValueError(f"câu MATCH không đúng ngữ pháp của fts_query: {match!r}")
+        pos += 1
+        return token
+
+    def atom():
+        token = take()
+        if token == "(":
+            sql, params = either()
+            take(")")
+            return f"({sql})", params
+        if token.startswith('"') and token.endswith('"') and len(token) >= 2:
+            return "phraseto_tsquery('simple', kite.f_unaccent(?))", [token[1:-1]]
+        raise ValueError(f"câu MATCH không đúng ngữ pháp của fts_query: {match!r}")
+
+    def both():
+        sql, params = atom()
+        while peek() == "AND":
+            take()
+            right, more = atom()
+            sql, params = f"{sql} && {right}", params + more
+        return sql, params
+
+    def either():
+        sql, params = both()
+        while peek() == "OR":
+            take()
+            right, more = both()
+            sql, params = f"{sql} || {right}", params + more
+        return sql, params
+
+    sql, params = either()
+    if peek() is not None:
+        raise ValueError(f"câu MATCH không đúng ngữ pháp của fts_query: {match!r}")
+    return sql, params
+
+
+def fts_hits(db, match, limit=None):
+    """Mã tin khớp câu MATCH, tin khớp tốt nhất trước. SQLite: FTS5, xếp theo bm25. PostgreSQL: tsvector @@ tsquery,
+    xếp theo ts_rank (chuẩn hóa theo độ dài tin, gần với bm25), cùng điểm thì theo mã tin."""
+    tail = f" limit {int(limit)}" if limit else ""
+    if isinstance(db, store.PgConnection):
+        expr, params = pg_tsquery(match)
+        return [r[0] for r in db.execute(f"with q as (select {expr} as q) select fts.id from fts, q where fts.tsv @@ q.q "
+                                         f"order by ts_rank(fts.tsv, q.q, 1) desc, fts.id{tail}", params)]
+    return [r[0] for r in db.execute(f"select id from fts where fts match ? order by bm25(fts){tail}", (match,))]
+
+
 def vector_query(query, strip=None):
     """Bỏ cụm chữ chung của cả kho ("chăm sóc sau sinh"...) khỏi câu nhúng nếu còn lại nội dung, để vector bám phần phân biệt."""
     strip = SEARCH["strip_generic"] if strip is None else strip
@@ -473,13 +549,12 @@ def search(db, query, keywords, allowed_ids, k, embed=None):
     allowed = set(allowed_ids)
     ranks = {}
     q = fts_query(list(keywords or []) + ([query] if query and len(query.split()) <= 4 else []))
-    fts_hits = []
+    text_hits = []
     if q:
         try:
-            fts_hits = [r["id"] for r in db.execute("select id from fts where fts match ? order by bm25(fts) limit 200", (q,))
-                        if r["id"] in allowed]
+            text_hits = [sid for sid in fts_hits(db, q, 200) if sid in allowed]
         except store.OperationalError:
-            fts_hits = []
+            text_hits = []
     vec_hits, cos = [], {}
     if query:
         ids, mat = _vectors(db)
@@ -490,12 +565,12 @@ def search(db, query, keywords, allowed_ids, k, embed=None):
             order = [i for i in np.argsort(-sims) if ids[i] in allowed][:200]
             vec_hits = [ids[i] for i in order]
             cos = {ids[i]: float(sims[i]) for i in order}
-    for name, hits in (("fts", fts_hits), ("vector", vec_hits)):
+    for name, hits in (("fts", text_hits), ("vector", vec_hits)):
         for r, sid in enumerate(hits[:100]):
             ranks.setdefault(sid, {})[name] = r + 1
     scored = [(sid, sum(1 / (60 + r) for r in rr.values()), dict(rr, cos=round(cos.get(sid, 0), 3))) for sid, rr in ranks.items()]
     scored.sort(key=lambda x: -x[1])
-    return scored[:k], dict(fts=len(fts_hits), vector=len(vec_hits), query=q)
+    return scored[:k], dict(fts=len(text_hits), vector=len(vec_hits), query=q)
 
 
 # ---------------------------------------------------------------- Jev (bản "jev", 26/11/2026)
@@ -518,7 +593,7 @@ def jev_ask(jev, stage, state, questions, cache_path=None):
     path = cache_path or JEV_CACHE
     db = store.connect(path, timeout=30, create_dir=True)
     try:
-        db.execute("create table if not exists jev(k text primary key, answers text, at text)")
+        store.ensure_schema(db, JEV_SCHEMA)
         row = db.execute("select answers from jev where k=?", (key,)).fetchone()
         if row:
             return screen.parse(json.loads(row[0]), questions)
@@ -1139,7 +1214,7 @@ class Chatbot:
             return pool
         allowed = {s["id"] for s in pool}
         try:
-            hits = {row["id"] for row in db.execute("select id from fts where fts match ?", (q,))}
+            hits = set(fts_hits(db, q))
         except store.OperationalError:
             return pool
         return [s for s in pool if s["id"] in hits & allowed]

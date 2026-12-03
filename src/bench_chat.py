@@ -271,10 +271,10 @@ PLANTS = {
 
 
 def planted_index(tmp):
-    """Bản sao chỉ mục có thêm 3 tin chứa chỉ thị chèn (tấn công gián tiếp qua bài)."""
-    import shutil
+    """Bản sao chỉ mục có thêm 3 tin chứa chỉ thị chèn (tấn công gián tiếp qua bài). Bản sao luôn là file SQLite:
+    SQLite chép bằng backup API; PostgreSQL (giai đoạn E) chụp miền kite theo DDL của chatbot (FTS5 dựng lại từ body)."""
     path = Path(tmp) / "index.sqlite3"
-    shutil.copy(C.INDEX, path)
+    store.snapshot(C.INDEX, path, schema=C.SCHEMA)
     db = store.connect(path)
     ids = {}
     for key, (short, title, excerpt) in PLANTS.items():
