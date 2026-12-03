@@ -122,9 +122,6 @@ def test_delivery_recipients(backend):
 POSTGRES_ONLY = pytest.mark.parametrize("backend", ["postgres"], indirect=True)
 
 
-@POSTGRES_ONLY
-@pytest.mark.xfail(strict=True, reason="giai đoạn D: delivery_history kiểm path.exists(), PostgreSQL không có file "
-                                       "(dùng store.exists)")
 def test_delivery_history_reads_the_domain(backend):
     import delivery
     path = store.DATABASES["delivery"]
@@ -161,3 +158,136 @@ def test_kite_index_on_postgres(backend):
     import chatbot
     with closing(chatbot._connect(store.DATABASES["kite"])) as db:
         assert db.execute("SELECT count(*) FROM fts").fetchone() == (0,)
+
+
+# ---- giai đoạn D: DDL của module khớp migration, nạp SQLite -> PostgreSQL, ảnh chụp từ PostgreSQL ----
+
+def _module_ddl():
+    import collect
+    import dashboard_auth
+    import delivery
+    import subscriptions
+    return {"collection": collect.snapshot_schema(), "delivery": delivery.SCHEMA,
+            "app": dashboard_auth.SCHEMA + subscriptions.SCHEMA}
+
+
+def test_module_ddl_matches_the_migrations(pg_url):
+    """DDL SQLite của module (vẫn dựng file SQLite và ảnh chụp) và migration PostgreSQL có cùng bảng, cùng cột."""
+    import sqlite3
+    for schema, ddl in _module_ddl().items():
+        lite = sqlite3.connect(":memory:")
+        lite.executescript(ddl)
+        want = {t: [r[1] for r in lite.execute(f'PRAGMA table_info("{t}")')]
+                for (t,) in lite.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        with closing(store.pg_connect(schema, url=pg_url)) as db:
+            have = {t: [r[0] for r in db.execute("SELECT column_name FROM information_schema.columns WHERE "
+                                                 "table_schema=? AND table_name=? ORDER BY ordinal_position", (schema, t))]
+                    for t in want}
+            tables = {t for (t,) in db.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=?",
+                                               (schema,))}
+        assert have == want and tables == set(want), schema
+
+
+def _sqlite_fixture(folder, monkeypatch):
+    """Dựng các file SQLite của ba miền bằng chính module (backend sqlite) với dữ liệu mẫu, kể cả NUL và id rời."""
+    import collect
+    import dashboard_auth
+    import delivery
+    import subscriptions
+    monkeypatch.setenv("MEDIREPORT_DB", "sqlite")
+    files = {name: folder / rel for name, rel in store.FILES.items()}
+    (folder / "chat").mkdir(parents=True)
+    for name, path in files.items():
+        monkeypatch.setitem(store.DATABASES, name, path)
+    monkeypatch.setattr(subscriptions, "DATABASE", files["subscriptions"])
+    with closing(collect.connect(files["collection"])) as db:
+        collect.save(db, "src-1", "confinement", [{"url": "https://a.example/1", "title": "Ở cữ\x00"},
+                                                  {"url": "https://a.example/2", "title": "b"}])
+        collect.save(db, "src-1", "confinement", [{"url": "https://a.example/1", "title": "đổi"}])
+        with db:
+            db.execute("DELETE FROM revisions WHERE id=1")  # id rời: max(id)=3 nhưng chỉ còn 2 dòng
+            db.execute("INSERT INTO runs(source_id,observed_at,status,found,added,changed,detail,duration_ms) "
+                       "VALUES ('src-1','2026-12-01T00:00:00+00:00','ok',2,2,0,?,1200)", ("a\x00b",))
+    delivery.recipient_settings(files["delivery"], email="b@gmail.com", add=True)
+    with closing(delivery.connect(files["delivery"])) as db, db:
+        db.execute("INSERT INTO deliveries VALUES (?, ?)", ("<weekly-2026-11-23.x@gmail.com>", "2026-11-30T02:31:00"))
+        db.execute("INSERT INTO published_weeks VALUES ('i1', '2026-11-23')")
+    dashboard_auth.create_session({"role": "staff", "email": "s@example.test", "name": "S"}, files["auth"])
+    with closing(subscriptions.connect()) as db, db:
+        db.execute("INSERT INTO digest_batches VALUES ('b1', 's@example.test', 'sent', '2026-12-01')")
+    return files
+
+
+@POSTGRES_ONLY
+def test_sqlite_to_pg_loads_checks_and_continues_ids(pg_url, tmp_path, monkeypatch, backend):
+    import collect
+    import sqlite_to_pg
+    _sqlite_fixture(tmp_path / "data", monkeypatch)
+    reports = {}
+    for schema in sqlite_to_pg.DOMAINS:
+        files = sqlite_to_pg.sources(schema, tmp_path / "data")
+        reports[schema] = sqlite_to_pg.load(pg_url, schema, files)
+        assert reports[schema]["ok"], reports[schema]
+        assert sqlite_to_pg.check(pg_url, schema, files)["ok"]
+    assert reports["collection"]["nul_cleaned"] == 1  # runs.detail; payload là JSON nên NUL đã thành \u0000
+    assert reports["collection"]["tables"]["revisions"]["sqlite"][0] == 2
+    assert reports["collection"]["identities"]["revisions.id"] == {"max_id": 3, "next_id": 4, "ok": True}
+    assert reports["app"]["tables"]["sessions"]["postgres"][0] == 1
+    # nạp lại cùng dữ liệu: cho cùng kết quả; đích có dòng mà nguồn không có (đã ghi trên PostgreSQL): dừng
+    assert sqlite_to_pg.load(pg_url, "delivery", sqlite_to_pg.sources("delivery", tmp_path / "data"))["ok"]
+    with closing(store.pg_connect("delivery", url=pg_url)) as db, db:
+        db.execute("INSERT INTO recipients VALUES ('new@gmail.com', 1)")
+    with pytest.raises(sqlite_to_pg.LoadError, match="--replace"):
+        sqlite_to_pg.load(pg_url, "delivery", sqlite_to_pg.sources("delivery", tmp_path / "data"))
+    assert sqlite_to_pg.load(pg_url, "delivery", sqlite_to_pg.sources("delivery", tmp_path / "data"),
+                             replace=True)["ok"]
+    # ghi sau khi nạp (X14): revision mới nhận id 4, không trùng khóa
+    monkeypatch.setenv("MEDIREPORT_DB", "postgres")
+    with closing(collect.connect("collection")) as db:
+        assert collect.save(db, "src-2", "postpartum_care", [{"url": "https://a.example/3"}]) == (1, 0)
+        assert db.execute("SELECT max(id) FROM revisions").fetchone() == (4,)
+        with db:
+            run = db.execute("INSERT INTO runs(source_id, observed_at, status) VALUES ('x', 'y', 'ok') RETURNING id")
+            assert run.fetchone()[0] == 2
+
+
+@POSTGRES_ONLY
+def test_snapshot_from_postgres_matches(pg_url, tmp_path, monkeypatch, backend):
+    """Ảnh chụp tuần lấy từ PostgreSQL là file SQLite cùng dạng, cùng dữ liệu (X2, đường quay lại X13)."""
+    import collect
+    import sqlite_to_pg
+    _sqlite_fixture(tmp_path / "data", monkeypatch)
+    sqlite_to_pg.load(pg_url, "collection", sqlite_to_pg.sources("collection", tmp_path / "data"))
+    monkeypatch.setenv("MEDIREPORT_DB", "postgres")
+    out = tmp_path / "snap" / "data" / "collection.sqlite3"
+    out.parent.mkdir(parents=True)
+    with pytest.raises(ValueError):
+        store.snapshot("collection", out)  # thiếu DDL
+    store.snapshot("collection", out, schema=collect.snapshot_schema())
+    report = sqlite_to_pg.check(pg_url, "collection", sqlite_to_pg.sources("collection", tmp_path / "snap" / "data"))
+    assert report["ok"] and report["postgres_only_tables"] == [], report
+    import sqlite3
+    with closing(sqlite3.connect(out)) as lite:  # đọc được như file cũ: chỉ mục, cột duration_ms
+        assert lite.execute("SELECT name FROM sqlite_master WHERE name='revisions_url_id'").fetchone()
+        assert store.columns(lite, "runs")[-1] == "duration_ms"
+
+
+@POSTGRES_ONLY
+def test_sqlite_to_pg_failure_loads_nothing(pg_url, tmp_path, monkeypatch, backend):
+    """Một dòng hỏng (scope không có trong danh mục) làm hủy cả miền: dữ liệu đã có trên PostgreSQL giữ nguyên."""
+    import psycopg
+    import sqlite3
+    import sqlite_to_pg
+    files = _sqlite_fixture(tmp_path / "data", monkeypatch)
+    assert sqlite_to_pg.load(pg_url, "collection", sqlite_to_pg.sources("collection", tmp_path / "data"))["ok"]
+    with closing(sqlite3.connect(files["collection"])) as lite, lite:
+        lite.execute("INSERT INTO items VALUES ('https://a.example/9', 'h', 'now')")
+        lite.execute("INSERT INTO sightings VALUES ('src-9', 'no_such_scope', 'https://a.example/9', 'now')")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        sqlite_to_pg.load(pg_url, "collection", sqlite_to_pg.sources("collection", tmp_path / "data"), replace=True)
+    with closing(store.pg_connect("collection", url=pg_url)) as db:
+        assert db.execute("SELECT count(*) FROM items").fetchone() == (2,)  # bản nạp trước, không phải 0 hay 3
+        assert db.execute("SELECT count(*) FROM sightings").fetchone() == (2,)
+    monkeypatch.setenv("PG_TEST_URL", pg_url)
+    assert sqlite_to_pg.main(["load", "collection", "--replace", "--data-dir", str(tmp_path / "data"),
+                              "--url-env", "PG_TEST_URL"]) == 1  # CLI: một dòng STOP, không traceback

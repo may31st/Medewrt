@@ -195,11 +195,12 @@ def gated_counts(window_from, until):
     """Records the topic gate dropped at collection time in the window, per source (portfolio.py / relevance.gate).
     Counted per collection run, so an item gated on two days counts twice: an upper bound."""
     import store
+    from contextlib import closing
     path = ROOT / "data" / "collection.sqlite3"
-    if not path.exists():
+    if not store.exists(path):
         return Counter()
     out = Counter()
-    with store.connect(path) as db:
+    with closing(store.connect(path)) as db:  # `with connect()` chỉ commit, không đóng kết nối
         for source, detail in db.execute("SELECT source_id, detail FROM runs WHERE observed_at>=? AND observed_at<?",
                                          (window_from, until)):
             match = re.search(r"gated_low=(\d+)", detail or "")
@@ -212,9 +213,9 @@ def history_ids(exclude_week=None):
     """Mã tin đã gửi ở các kỳ trước. `exclude_week` (thứ Hai): bỏ ra các tin đã gửi trong chính tuần đó, để dựng lại
     một tuần đã gửi không loại tin của nó (sự cố 26/11/2026: tuần 16/11 dựng lại còn 4 tin, 1.094 bài "published_before")."""
     import delivery
-    if not delivery.DATABASE.exists():
-        return set()
     import store
+    if not store.exists(delivery.DATABASE):
+        return set()
     from contextlib import closing
     with closing(store.connect(delivery.DATABASE)) as db:  # `with connect()` chỉ commit, không đóng kết nối
         try:

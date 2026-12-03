@@ -26,16 +26,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 
-# Tên miền -> file SQLite hiện tại. Giai đoạn D: mỗi tên là một schema PostgreSQL.
-DATABASES = {
-    "collection": DATA / "collection.sqlite3",
-    "delivery": DATA / "delivery.sqlite3",
-    "subscriptions": DATA / "subscriptions.sqlite3",
-    "auth": DATA / "auth.sqlite3",
-    "kite": DATA / "chat" / "index.sqlite3",
-    "kite_jev": DATA / "chat" / "jev_cache.sqlite3",
-    "kite_history": DATA / "chat" / "history.sqlite3",
+# Tên miền -> file SQLite, tương đối với data/ (cố định; sqlite_to_pg dùng để tìm file trong một bản sao).
+FILES = {
+    "collection": "collection.sqlite3",
+    "delivery": "delivery.sqlite3",
+    "subscriptions": "subscriptions.sqlite3",
+    "auth": "auth.sqlite3",
+    "kite": "chat/index.sqlite3",
+    "kite_jev": "chat/jev_cache.sqlite3",
+    "kite_history": "chat/history.sqlite3",
 }
+# Tên miền -> file SQLite hiện tại (test có thể trỏ sang chỗ khác). Với PostgreSQL mỗi miền là một schema (SCHEMAS).
+DATABASES = {name: DATA / rel for name, rel in FILES.items()}
 
 # Tên miền -> schema PostgreSQL (migrations/postgres/0001_schemas.sql).
 SCHEMAS = {"collection": "collection", "delivery": "delivery", "subscriptions": "app", "auth": "app",
@@ -126,15 +128,65 @@ def connect(target, *, readonly=False, rows=False, timeout=5.0, wal=False, forei
     return db
 
 
-def snapshot(target, dest):
-    """Chụp toàn bộ một cơ sở dữ liệu ra file SQLite `dest` (ảnh chụp tuần, X2). SQLite: backup API, không khóa lâu
-    file gốc. Giai đoạn D: xuất từ PostgreSQL ra cùng dạng file để dashboard và việc dựng lại tuần đọc như cũ."""
+def snapshot(target, dest, schema=None, batch=5000):
+    """Chụp toàn bộ một cơ sở dữ liệu ra file SQLite `dest` (ảnh chụp tuần, X2; đường quay lại SQLite, X13).
+    SQLite: backup API, không khóa lâu file gốc. PostgreSQL (giai đoạn D): `schema` là DDL SQLite của miền (ví dụ
+    collect.SCHEMA + taxonomy.SCHEMA); file mới dựng theo DDL đó, rồi mỗi bảng có trong DDL được chép từ schema
+    PostgreSQL theo đúng các cột của file, trong một giao dịch đọc REPEATABLE READ (mọi bảng cùng một thời điểm).
+    Kết quả đọc được như file cũ: dashboard và việc dựng lại tuần không phải đổi."""
     from contextlib import closing
-    if backend() == "postgres" and domain_of(target):
-        raise NotImplementedError("xuất PostgreSQL ra file SQLite: giai đoạn D (X2)")
-    with closing(connect(target, readonly=True)) as db, closing(sqlite3.connect(dest)) as out:
-        db.backup(out)
-    return Path(dest)
+    if not (backend() == "postgres" and domain_of(target)):
+        with closing(connect(target, readonly=True)) as db, closing(sqlite3.connect(dest)) as out:
+            db.backup(out)
+        return Path(dest)
+    if not schema:
+        raise ValueError("snapshot từ PostgreSQL cần DDL SQLite của miền (tham số schema)")
+    dest = Path(dest)
+    dest.unlink(missing_ok=True)
+    with closing(sqlite3.connect(dest)) as out, closing(connect(target, readonly=True)) as db:
+        out.executescript(schema)
+        tables = [name for (name,) in out.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                                  "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        db._raw.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        try:
+            for table in tables:
+                cols = [row[1] for row in out.execute(f'PRAGMA table_info("{table}")')]
+                names = ", ".join(f'"{c}"' for c in cols)
+                insert = f'INSERT INTO "{table}" ({names}) VALUES ({", ".join("?" * len(cols))})'
+                with db._raw.cursor(name=f"snapshot_{table}") as cursor:  # đọc dần, không nạp cả bảng vào bộ nhớ
+                    cursor.execute(f'SELECT {names} FROM "{table}" ORDER BY {", ".join(str(i + 1) for i in range(len(cols)))}')
+                    while rows := cursor.fetchmany(batch):
+                        out.executemany(insert, [tuple(plain(v) for v in row) for row in rows])
+        finally:
+            db._raw.execute("ROLLBACK")
+        out.commit()
+    return dest
+
+
+def ensure_schema(db, ddl):
+    """Tạo bảng của một module nếu chưa có. SQLite: chạy `ddl` như trước (CREATE ... IF NOT EXISTS). PostgreSQL:
+    không làm gì, schema do migrations/postgres quản (X8); DDL SQLite của module vẫn là nguồn cho snapshot().
+    Trả về True khi đã chạy DDL."""
+    if isinstance(db, PgConnection):
+        return False
+    db.executescript(ddl)
+    return True
+
+
+def write_lock(db, name, wait=60.0):
+    """Mở giao dịch ghi và giữ khóa `name` tới khi commit/rollback (X15): các tiến trình cùng ghi một chỗ chạy lần lượt,
+    nên phép "đọc rồi quyết định ghi" (collect.save đọc last_hash) không đua nhau. SQLite: BEGIN IMMEDIATE (khóa ghi
+    cả file ngay từ đầu, thay vì từ câu ghi đầu tiên; chờ theo `timeout` của connect). PostgreSQL: pg_advisory_xact_lock
+    theo tên, chờ tối đa `wait` giây (chỉ trong giao dịch này): người giữ khóa giữ cả một lượt ghi, lâu hơn một câu,
+    nên lock_timeout thường của kết nối (03/12: 5 giây, 6 tiến trình x 300 URL thì 3 tiến trình bị hủy) là quá ngắn.
+    Nếu kết nối đang ở trong giao dịch thì không mở giao dịch mới (SQLite đã giữ khóa ghi từ câu ghi trước đó)."""
+    if isinstance(db, PgConnection):
+        if not db.in_transaction:
+            db.execute("BEGIN")
+        db.execute(f"SET LOCAL lock_timeout = '{int(wait * 1000)}ms'")
+        db.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (name,))
+    elif not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
 
 
 def exists(target):
@@ -401,7 +453,7 @@ class PgConnection:
             self._raw.close()
 
     def backup(self, *_args, **_kwargs):
-        raise NotImplementedError("xuất PostgreSQL ra file SQLite: giai đoạn D (X2)")
+        raise NotImplementedError("PostgreSQL không có backup() của sqlite3: dùng store.snapshot(miền, file, schema=DDL)")
 
     def __enter__(self):
         return self

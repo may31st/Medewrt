@@ -49,33 +49,42 @@ AGENT = "MediNewsReport/0.1"
 NCBI = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 
 
+# SQLite DDL of the collection store. On PostgreSQL the schema comes from migrations/postgres (0002_collection.sql);
+# this text still defines the SQLite file layout, including weekly snapshots taken from PostgreSQL (store.snapshot).
+SCHEMA = """
+    CREATE TABLE IF NOT EXISTS items (
+        url TEXT PRIMARY KEY, last_hash TEXT NOT NULL, observed_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS revisions (
+        id INTEGER PRIMARY KEY, url TEXT REFERENCES items(url),
+        payload TEXT NOT NULL, observed_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sightings (
+        source_id TEXT NOT NULL, scope TEXT NOT NULL,
+        url TEXT REFERENCES items(url), last_seen_at TEXT NOT NULL,
+        PRIMARY KEY(source_id, scope, url)
+    );
+    CREATE TABLE IF NOT EXISTS runs (
+        id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
+        status TEXT, found INTEGER, added INTEGER, changed INTEGER, detail TEXT
+    );
+    -- 03/12/2026: "newest revision per URL" (export, route_health) scanned the table once per row: 42.6 s -> 46 ms
+    CREATE INDEX IF NOT EXISTS revisions_url_id ON revisions(url, id);
+"""
+
+
 def connect(path, check_same_thread=True):
     # WAL: worker threads read while the main thread writes
     db = store.connect(path, check_same_thread=check_same_thread, foreign_keys=True, wal=True)
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS items (
-            url TEXT PRIMARY KEY, last_hash TEXT NOT NULL, observed_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS revisions (
-            id INTEGER PRIMARY KEY, url TEXT REFERENCES items(url),
-            payload TEXT NOT NULL, observed_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS sightings (
-            source_id TEXT NOT NULL, scope TEXT NOT NULL,
-            url TEXT REFERENCES items(url), last_seen_at TEXT NOT NULL,
-            PRIMARY KEY(source_id, scope, url)
-        );
-        CREATE TABLE IF NOT EXISTS runs (
-            id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
-            status TEXT, found INTEGER, added INTEGER, changed INTEGER, detail TEXT
-        );
-        -- 03/12/2026: "newest revision per URL" (export, route_health) scanned the table once per row: 42.6 s -> 46 ms
-        CREATE INDEX IF NOT EXISTS revisions_url_id ON revisions(url, id);
-    """)
-    if "duration_ms" not in store.columns(db, "runs"):
+    if store.ensure_schema(db, SCHEMA) and "duration_ms" not in store.columns(db, "runs"):
         db.execute("ALTER TABLE runs ADD COLUMN duration_ms INTEGER")
     taxonomy.sync(db)  # 03/12/2026, giai đoạn B: bảng scopes, dimensions, scope_dimensions
     return db
+
+
+def snapshot_schema():
+    """SQLite DDL of a full collection file: the tables above, runs.duration_ms and the taxonomy tables."""
+    return SCHEMA + "ALTER TABLE runs ADD COLUMN duration_ms INTEGER;\n" + taxonomy.SCHEMA
 
 
 def now():
@@ -86,6 +95,9 @@ def save(db, source, scope, rows):
     added = changed = 0
     seen = now()
     with db:
+        # Read-then-write (last_hash decides whether a revision is added): two collector processes saving the same
+        # URL at once both saw "new" and both added a revision (03/12/2026: 6 processes x 300 URLs gave 301-305).
+        store.write_lock(db, "collect.save")
         for row in {row["url"]: row for row in rows}.values():
             url = row["url"]
             payload = json.dumps(row, ensure_ascii=False, sort_keys=True)

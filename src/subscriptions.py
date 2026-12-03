@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS digest_batches (
 
 def connect():
     db = store.connect(DATABASE, timeout=15, rows=True, foreign_keys=True, create_dir=True)
-    db.executescript(SCHEMA)
+    store.ensure_schema(db, SCHEMA)  # PostgreSQL: migrations/postgres/0004_app.sql
     return db
 
 

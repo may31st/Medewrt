@@ -14,21 +14,25 @@ EMAIL_HEADERS = ("gmail", "địa chỉ gmail", "gmail nhân viên", "email", "e
                  "email nhân viên", "mail", "thư điện tử")
 
 
+# DDL SQLite của miền delivery. PostgreSQL: migrations/postgres/0003_delivery.sql (store.ensure_schema bỏ qua).
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS recipients(email TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS deliveries(
+    message_id TEXT PRIMARY KEY, sent_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS send_attempts(
+    run_id TEXT NOT NULL, email TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(run_id, email)
+);
+CREATE TABLE IF NOT EXISTS published_items(item_id TEXT PRIMARY KEY);
+-- 26/11/2026: tin đã gửi thuộc tuần nào. Thiếu bảng này thì dựng lại một tuần đã gửi sẽ loại chính tin của tuần đó
+-- ("published_before"): tuần 16/11 dựng lại còn 4 tin. weekly_report.history_ids(exclude_week) đọc bảng này.
+CREATE TABLE IF NOT EXISTS published_weeks(item_id TEXT NOT NULL, week TEXT NOT NULL, PRIMARY KEY(item_id, week));
+"""
+
+
 def connect(path):
     db = store.connect(path, create_dir=True)
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("CREATE TABLE IF NOT EXISTS recipients(email TEXT PRIMARY KEY, enabled INTEGER NOT NULL)")
-        db.execute("""CREATE TABLE IF NOT EXISTS deliveries(
-            message_id TEXT PRIMARY KEY, sent_at TEXT NOT NULL
-        )""")
-        db.execute("""CREATE TABLE IF NOT EXISTS send_attempts(
-            run_id TEXT NOT NULL, email TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(run_id, email)
-        )""")
-        db.execute("CREATE TABLE IF NOT EXISTS published_items(item_id TEXT PRIMARY KEY)")
-        # 26/11/2026: tin đã gửi thuộc tuần nào. Thiếu bảng này thì dựng lại một tuần đã gửi sẽ loại chính tin của tuần đó
-        # ("published_before"): tuần 16/11 dựng lại còn 4 tin. weekly_report.history_ids(exclude_week) đọc bảng này.
-        db.execute("CREATE TABLE IF NOT EXISTS published_weeks(item_id TEXT NOT NULL, week TEXT NOT NULL, PRIMARY KEY(item_id, week))")
+    store.ensure_schema(db, f"BEGIN IMMEDIATE;{SCHEMA}COMMIT;")  # cả khối trong một giao dịch, như trước
     return db
 
 
@@ -106,7 +110,7 @@ def import_recipients(values, path=None):
 def delivery_history(path=None, *, run_id=None):
     """Successful send times, optionally for one reporting period."""
     path = path or DATABASE
-    if not path.exists():
+    if not store.exists(path):
         return []
     with closing(store.connect(path)) as db:
         if run_id is None:
