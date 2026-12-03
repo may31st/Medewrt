@@ -334,8 +334,9 @@ def send_one(db, smtp, run_id, email, original, approved_ids, *, resend=False, r
         db.execute("INSERT INTO deliveries VALUES (?, ?)", (str(message["Message-ID"]), datetime.now(timezone.utc).isoformat()))
         if not record_published:
             return True
-        db.executemany("INSERT OR IGNORE INTO published_items VALUES (?)", approved_ids)
+        db.executemany("INSERT INTO published_items VALUES (?) ON CONFLICT DO NOTHING", approved_ids)
         week = re.fullmatch(r"weekly-(\d{4}-\d{2}-\d{2})", run_id)
         if week:  # ghi tin thuộc tuần nào, để dựng lại chính tuần đó không loại tin của nó (delivery.published_weeks)
-            db.executemany("INSERT OR IGNORE INTO published_weeks VALUES (?, ?)", [(i, week.group(1)) for (i,) in approved_ids])
+            db.executemany("INSERT INTO published_weeks VALUES (?, ?) ON CONFLICT DO NOTHING",
+                           [(i, week.group(1)) for (i,) in approved_ids])
     return True

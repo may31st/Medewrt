@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -28,6 +27,7 @@ import range_report
 import dashboard_auth as auth
 import schedule_admin
 import scope_review_queue
+import store
 import chatbot
 import dashboard_data as data
 from delivery import excel_emails, import_recipients, recipient_settings
@@ -546,7 +546,7 @@ class Dashboard(BaseHTTPRequestHandler):
             self.send_json({"error": "Không tìm thấy dữ liệu."}, status=404)
         except ValueError:
             self.send_json({"error": "Tham số không hợp lệ."}, status=400)
-        except (OSError, sqlite3.Error) as exc:
+        except (OSError, store.DatabaseError) as exc:
             self.send_json({"error": f"Lỗi đọc dữ liệu: {type(exc).__name__}"}, status=500)
 
     def google_callback(self, args):
@@ -684,7 +684,7 @@ class Dashboard(BaseHTTPRequestHandler):
             elif self.path.startswith("/api/subscriptions"):
                 message = "Không tìm thấy lịch theo dõi."
             self.send_json({"error": message}, status=404)
-        except (OSError, sqlite3.Error):
+        except (OSError, store.DatabaseError):
             self.send_json({"error": "Không ghi được dữ liệu."}, status=500)
         except Exception as exc:  # noqa: BLE001 - model errors reach the page as a message
             self.send_json({"error": f"Không tạo được hồ sơ: {type(exc).__name__}"}, status=502)

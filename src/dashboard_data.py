@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import threading
 import time
@@ -25,6 +24,7 @@ import countries
 import country_catalog as catalog
 import report_email
 import schedule_linux
+import store
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 REPORTS = ROOT / "reports"
@@ -699,7 +699,7 @@ def sources():
         since = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
         group_of = {k: GROUPS.get(v.get("source_group"), "?") for k, v in registry.items()}
         if db.exists():
-            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as c:
+            with closing(store.connect(db, readonly=True)) as c:
                 for source, stamp, status, found in c.execute(
                         "SELECT source_id, observed_at, status, found FROM runs WHERE observed_at >= ?", (since,)):
                     day = _local_day(stamp)
@@ -716,7 +716,7 @@ def sources():
             run_status=dict(days=sorted(status_daily), series=[
                 dict(name=name, values=[status_daily[d][key] for d in sorted(status_daily)])
                 for key, name in (("ok", "Thành công"), ("error", "Lỗi"), ("skipped", "Bỏ qua"))]))
-    return _memo("sources", _mtime(ROOT / "sources.json", health_path, db, db.with_suffix(".sqlite3-wal")), build)
+    return _memo("sources", _mtime(ROOT / "sources.json", health_path) + store.stamp(db), build)
 
 
 def _local_day(stamp):
@@ -1009,7 +1009,7 @@ def run_history():
                 r["collection_minutes"] = round(seconds / 60, 1)
         # Items each finished run brought in (owner 26/11): route results logged between its START and DONE.
         if db.exists():
-            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as c:
+            with closing(store.connect(db, readonly=True)) as c:
                 for r in runs:
                     r["found"] = r["added"] = r["routes"] = None
                     if not (r["started"] and r["finished"] and "collect" in r["steps"]):
@@ -1031,7 +1031,7 @@ def run_history():
     db = ROOT / "data" / "collection.sqlite3"
     job_logs = [path.with_suffix(".log") for path in jobs]
     manifests = [ROOT / w["folder"] / "manifest.json" for w in reports]
-    return _memo("runs", _mtime(*paths, *jobs, *job_logs, *manifests, db, db.with_suffix(".sqlite3-wal")), build)
+    return _memo("runs", _mtime(*paths, *jobs, *job_logs, *manifests) + store.stamp(db), build)
 
 
 def run_history_view(week=None, started=None, *, all_weeks=False):
@@ -1050,7 +1050,7 @@ def recipients_view():
     people = recipient_settings()
     attempts = defaultdict(list)
     if DATABASE.exists():
-        with closing(sqlite3.connect(DATABASE)) as db:
+        with closing(store.connect(DATABASE)) as db:
             for run_id, email, state in db.execute("SELECT run_id, email, state FROM send_attempts ORDER BY run_id DESC"):
                 attempts[email].append(dict(run=run_id, state=state))
             sent = [s for (s,) in db.execute("SELECT sent_at FROM deliveries ORDER BY sent_at DESC")]
@@ -1149,7 +1149,7 @@ def collection_profile(week=None, *, report_week=None, started=None, allow_targe
     per = defaultdict(lambda: dict(minutes=0.0, routes=0, found=0, errors=0, kinds=Counter()))
     groups = defaultdict(Counter)
     intervals = []
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as c:
+    with closing(store.connect(db, readonly=True)) as c:
         for source, status, found, ms, detail, observed in c.execute(
                 "SELECT source_id, status, found, duration_ms, detail, observed_at FROM runs WHERE observed_at BETWEEN ? AND ?", (start, end)):
             platform = platform_of(source, registry)
@@ -1550,7 +1550,7 @@ def route_costs():
     db = ROOT / "data" / "collection.sqlite3"
     since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
     spans = defaultdict(list)  # (account, actor) -> [(start, end, source, observed)]
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as c:
+    with closing(store.connect(db, readonly=True)) as c:
         for source, observed, ms in c.execute("SELECT source_id, observed_at, duration_ms FROM runs WHERE observed_at >= ? AND "
                                               "status != 'skipped'", (since,)):
             row = registry.get(source) or {}

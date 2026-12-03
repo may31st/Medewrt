@@ -74,7 +74,7 @@ def concentration(items_path, registry):
 
 
 def main():
-    import sqlite3
+    import store
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--registry", type=Path, default=ROOT / "sources.json")
@@ -84,7 +84,7 @@ def main():
     raw = args.registry.read_bytes().decode("utf-8")
     registry = json.loads(raw)
     health = json.loads((args.data_dir / "route_health.json").read_text(encoding="utf-8"))["routes"]
-    db = sqlite3.connect(args.data_dir / "collection.sqlite3")
+    db = store.connect(args.data_dir / "collection.sqlite3")
     first = dict(db.execute("SELECT source_id, min(observed_at) FROM runs WHERE status IN ('ok','error') GROUP BY 1"))
     last_detail = dict(db.execute("SELECT source_id, detail FROM runs r WHERE id=(SELECT max(id) FROM runs "
                                   "WHERE source_id=r.source_id AND status IN ('ok','error'))"))

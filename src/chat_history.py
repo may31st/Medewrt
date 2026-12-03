@@ -10,12 +10,13 @@ Each staff account uses its own database under data/chat/history-staff and can o
 import hashlib
 import json
 import re
-import sqlite3
 import sys
 import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+
+import store
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 PATH = ROOT / "data" / "chat" / "history.sqlite3"
@@ -38,11 +39,7 @@ def _now():
 
 
 def _connect(path=None):
-    path = Path(path or PATH)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=30)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
+    db = store.connect(Path(path or PATH), timeout=30, rows=True, foreign_keys=True, create_dir=True)
     db.executescript(SCHEMA)
     return db
 
@@ -58,10 +55,16 @@ def account_path(user):
 
 
 def owns_export(filename, path):
+    # Read the JSON in Python: json_extract is SQLite-only (PostgreSQL plan, X19).
     with closing(_connect(path)) as db:
-        return db.execute("""SELECT 1 FROM messages
-                             WHERE role = 'bot' AND json_extract(data, '$.export.file') = ? LIMIT 1""",
-                          (filename,)).fetchone() is not None
+        for (data,) in db.execute("SELECT data FROM messages WHERE role = 'bot' AND data IS NOT NULL"):
+            try:
+                export = (json.loads(data) or {}).get("export")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(export, dict) and export.get("file") == filename:
+                return True
+        return False
 
 
 def check_id(value):

@@ -2,7 +2,6 @@
 import argparse
 import json
 import re
-import sqlite3
 import unicodedata
 from collections import defaultdict
 from contextlib import closing
@@ -14,6 +13,7 @@ from uuid import uuid4
 
 import dashboard_data as data
 import delivery
+import store
 from filters import fold, matches
 from report_email import REPORT_EMAIL_POLICY
 
@@ -47,10 +47,7 @@ CREATE TABLE IF NOT EXISTS digest_batches (
 
 
 def connect():
-    DATABASE.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(DATABASE, timeout=15)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
+    db = store.connect(DATABASE, timeout=15, rows=True, foreign_keys=True, create_dir=True)
     db.executescript(SCHEMA)
     return db
 
@@ -520,7 +517,7 @@ def finish_batch(db, batch_id, status, now):
     for run in runs:
         if status == "sent":
             ids = {mid for item in json.loads(run["items"]) for mid in item["member_ids"]}
-            db.executemany("INSERT OR IGNORE INTO subscription_items VALUES (?, ?)",
+            db.executemany("INSERT INTO subscription_items VALUES (?, ?) ON CONFLICT DO NOTHING",
                            [(run["sub_id"], mid) for mid in ids])
         db.execute("UPDATE subscription_runs SET status=?, finished_at=? WHERE sub_id=? AND batch_id=?",
                    (status, now.isoformat(), run["sub_id"], batch_id))

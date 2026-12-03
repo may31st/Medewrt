@@ -8,11 +8,12 @@ Writes <report folder>/sli.json and data/golden/sheets/<week>.json; prints one l
 import argparse
 import json
 import random
-import sqlite3
 import sys
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+import store
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 GREEN, YELLOW, RED = "xanh", "vàng", "đỏ"
@@ -72,7 +73,7 @@ def sli(monday, report_dir, snapshot_dir, collection_db=ROOT / "data" / "collect
     until = manifest.get("built_at") or datetime.now().isoformat()
     ran = Counter()
     if collection_db.exists():
-        with sqlite3.connect(collection_db) as db:
+        with store.connect(collection_db) as db:
             for source_id, status in db.execute("SELECT source_id, status FROM runs WHERE observed_at >= ? AND observed_at <= ?",
                                                 (str(monday), until)):
                 if source_id in groups and status != "skipped":

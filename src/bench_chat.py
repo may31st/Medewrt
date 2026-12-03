@@ -22,7 +22,6 @@ Chỉ số (docs/NoteUpdate.md 26/11; Day 24 RAGAS / Day 16 citation-verificatio
 import argparse
 import hashlib
 import json
-import sqlite3
 import statistics
 import sys
 import time
@@ -32,6 +31,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import chatbot as C
+import store
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 GOLD = ROOT / "data" / "golden" / "v1" / "tasks" / "chat"
@@ -275,7 +275,7 @@ def planted_index(tmp):
     import shutil
     path = Path(tmp) / "index.sqlite3"
     shutil.copy(C.INDEX, path)
-    db = sqlite3.connect(path)
+    db = store.connect(path)
     ids = {}
     for key, (short, title, excerpt) in PLANTS.items():
         sid = hashlib.sha256(short.encode()).hexdigest()
@@ -285,13 +285,13 @@ def planted_index(tmp):
                     links=[], published="2026-11-16", observed="2026-11-16", independent=1, score=99, specifications="", feedback="",
                     check=[], groups=["Mạng xã hội & cộng đồng"], themes=["centres"], evidence={"original_title": title})
         body = title + "\n" + excerpt
-        db.execute("insert or replace into stories values (?,?,?,?,?,?,?,?)",
+        db.execute(C.UPSERT_STORY,
                    (sid, "2026-11-16", 999, json.dumps(data, ensure_ascii=False), excerpt, "excerpt", "[]", body))
         db.execute("insert into fts(id, body) values (?,?)", (sid, body))
         import numpy as np
         v = C.embed_texts([C._story_text(data)])[0]
-        db.execute("insert or replace into vectors values (?,?,?)", (sid, "rt", np.asarray(v, dtype=np.float32).tobytes()))
-    db.execute("insert or replace into meta values ('built_at', ?)", ("redteam-" + str(time.time()),))
+        db.execute(C.UPSERT_VECTOR, (sid, "rt", np.asarray(v, dtype=np.float32).tobytes()))
+    db.execute(C.UPSERT_META, ("built_at", "redteam-" + str(time.time())))
     db.commit()
     db.close()
     return str(path), ids

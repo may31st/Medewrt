@@ -420,12 +420,12 @@ def _mode_of_sources():
 
 def collection_spans(start_ns, end_ns, database=None, mode_of=None):
     """One summary per source mode from collection.sqlite3 `runs` (observed_at = end of the route run, UTC)."""
-    import sqlite3
+    import store
     from datetime import datetime
     database = database or os.path.join(ROOT, "data", "collection.sqlite3")
     mode_of = _mode_of_sources() if mode_of is None else mode_of
     groups = {}
-    db = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)
+    db = store.connect(database, readonly=True)
     try:
         rows = db.execute("SELECT source_id, observed_at, status, found, added, duration_ms FROM runs").fetchall()
     finally:

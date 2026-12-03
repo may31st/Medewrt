@@ -1,7 +1,6 @@
 """Run the existing weekly pipeline from the Lightsail systemd timers."""
 import argparse
 import json
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -9,6 +8,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import store
 from weekly_window import VN, previous_week
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
@@ -19,9 +19,7 @@ def backup_collection(week):
     target.parent.mkdir(parents=True, exist_ok=True)
     staged = target.with_suffix(".tmp")
     source = ROOT / "data" / "collection.sqlite3"
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
-        with closing(sqlite3.connect(staged)) as backup:
-            db.backup(backup)
+    store.snapshot(source, staged)
     staged.replace(target)
     for old in sorted(target.parent.glob("collection-????-??-??.sqlite3"), reverse=True)[4:]:
         old.unlink()

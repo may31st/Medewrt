@@ -1,10 +1,10 @@
 """Read-only summary of the most recent collector run per configured route."""
 import json
-import sqlite3
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
+import store
 from collect import source_enabled
 
 
@@ -22,7 +22,7 @@ def main():
         urls.add(row["url"])
         if not row["group"] or not set(row["group"]).issubset(GROUPS):
             raise ValueError("export row without a valid group")
-    with closing(sqlite3.connect((ROOT / "data/collection.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(store.connect(ROOT / "data/collection.sqlite3", readonly=True)) as db:
         latest = {row[0]: row[1:] for row in db.execute(
             "SELECT source_id,status,found,added,changed,detail FROM runs "
             "WHERE id IN (SELECT MAX(id) FROM runs GROUP BY source_id)"

@@ -22,7 +22,6 @@ chiến lược, thiếu dữ liệu thì ghi "[Chưa có thông tin]". Chatbot 
 import hashlib
 import json
 import re
-import sqlite3
 import sys
 import threading
 import time
@@ -33,6 +32,7 @@ from pathlib import Path
 import numpy as np
 
 import dashboard_data as dd
+import store
 import telemetry
 from filters import fold, matches
 
@@ -97,10 +97,8 @@ def quote_in(quote, source_text):
 # ---------------------------------------------------------------- index
 
 def _connect(path=None):
-    db = sqlite3.connect(path or INDEX, timeout=30)
-    db.row_factory = sqlite3.Row
-    db.execute("pragma journal_mode=wal")  # 02/12/2026: đọc chỉ mục cũ trong lúc luồng nền đang ghi bản mới
-    return db
+    # WAL (02/12/2026): đọc chỉ mục cũ trong lúc luồng nền đang ghi bản mới
+    return store.connect(path or INDEX, timeout=30, rows=True, wal=True)
 
 
 SCHEMA = """
@@ -111,6 +109,12 @@ create table if not exists vectors(id text primary key, hash text, vec blob);
 create table if not exists meta(k text primary key, v text);
 create table if not exists cache(k text primary key, v text, at text);
 """
+STORY_COLUMNS = ("id", "week", "rank", "data", "excerpt", "basis", "members", "body")
+UPSERT_STORY = store.upsert_sql("stories", STORY_COLUMNS, ("id",))
+UPSERT_VECTOR = store.upsert_sql("vectors", ("id", "hash", "vec"), ("id",))
+UPSERT_META = store.upsert_sql("meta", ("k", "v"), ("k",))
+UPSERT_CACHE = store.upsert_sql("cache", ("k", "v", "at"), ("k",))
+UPSERT_JEV = store.upsert_sql("jev", ("k", "answers", "at"), ("k",))
 
 
 
@@ -182,9 +186,9 @@ def build_index(embed=None, path=None, log=print):
         db.execute("delete from fts")
         for sid, s in stories.items():
             data = {k: v for k, v in s.items() if k not in ("excerpt", "basis", "members")}
-            body = _story_body(s, s["excerpt"])
-            db.execute("insert into stories values (?,?,?,?,?,?,?,?)",
-                       (sid, s["week"], s["rank"], json.dumps(data, ensure_ascii=False), s["excerpt"], s["basis"],
+            body = store.clean_text(_story_body(s, s["excerpt"]))  # NUL: PostgreSQL text không nhận (X10)
+            db.execute(f"insert into stories ({', '.join(STORY_COLUMNS)}) values (?,?,?,?,?,?,?,?)",
+                       (sid, s["week"], s["rank"], json.dumps(data, ensure_ascii=False), store.clean_text(s["excerpt"]), s["basis"],
                         json.dumps(s["members"], ensure_ascii=False), body))
             db.execute("insert into fts(id, body) values (?,?)", (sid, body))
         have = {r["id"]: r["hash"] for r in db.execute("select id, hash from vectors")}
@@ -198,11 +202,11 @@ def build_index(embed=None, path=None, log=print):
         for i in range(0, len(todo), 100):
             chunk = todo[i:i + 100]
             vectors = embed([t for _, _, t in chunk])
-            db.executemany("insert or replace into vectors values (?,?,?)",
+            db.executemany(UPSERT_VECTOR,
                            [(sid, h, np.asarray(v, dtype=np.float32).tobytes()) for (sid, h, _), v in zip(chunk, vectors)])
             log(f"vector {min(i + 100, len(todo))}/{len(todo)}")
-        db.execute("insert or replace into meta values ('stamp', ?)", (stamp,))
-        db.execute("insert or replace into meta values ('built_at', ?)", (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
+        db.execute(UPSERT_META, ("stamp", stamp))
+        db.execute(UPSERT_META, ("built_at", datetime.now(timezone.utc).isoformat(timespec="seconds")))
         db.execute("delete from cache")  # dữ liệu đổi thì câu trả lời cũ không còn đúng
         db.commit()
         db.close()
@@ -271,7 +275,7 @@ def ensure_index(path=None, wait=True):
 
 def _vectors(db):
     stamp = db.execute("select v from meta where k='built_at'").fetchone()
-    key = (str(db.execute("pragma database_list").fetchone()["file"]), stamp["v"] if stamp else None)
+    key = (store.identity(db), stamp["v"] if stamp else None)
     if _vector_memo.get("key") != key:
         rows = db.execute("select id, vec from vectors").fetchall()
         ids = [r["id"] for r in rows]
@@ -473,7 +477,7 @@ def search(db, query, keywords, allowed_ids, k, embed=None):
         try:
             fts_hits = [r["id"] for r in db.execute("select id from fts where fts match ? order by bm25(fts) limit 200", (q,))
                         if r["id"] in allowed]
-        except sqlite3.OperationalError:
+        except store.OperationalError:
             fts_hits = []
     vec_hits, cos = [], {}
     if query:
@@ -511,16 +515,14 @@ def jev_ask(jev, stage, state, questions, cache_path=None):
     import screen
     key = screen.key_for(jev.model, state, questions)
     path = cache_path or JEV_CACHE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=30)
+    db = store.connect(path, timeout=30, create_dir=True)
     try:
         db.execute("create table if not exists jev(k text primary key, answers text, at text)")
         row = db.execute("select answers from jev where k=?", (key,)).fetchone()
         if row:
             return screen.parse(json.loads(row[0]), questions)
         raw = jev.call(stage, state, questions)
-        db.execute("insert or replace into jev values (?,?,?)", (key, json.dumps(raw, ensure_ascii=False),
-                                                                 datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        db.execute(UPSERT_JEV, (key, json.dumps(raw, ensure_ascii=False), datetime.now(timezone.utc).isoformat(timespec="seconds")))
         db.commit()
         return screen.parse(raw, questions)
     finally:
@@ -867,7 +869,7 @@ class Chatbot:
                        cost_usd=round(sum(c.get("estimated_usd") or 0 for c in calls), 6),
                        calls=[dict(stage=c["stage"], ms=c.get("elapsed_ms"), status=c["status"]) for c in calls])
             if self.use_cache and not out.get("error"):
-                db.execute("insert or replace into cache values (?,?,?)",
+                db.execute(UPSERT_CACHE,
                            (key, json.dumps(out, ensure_ascii=False), datetime.now(timezone.utc).isoformat(timespec="seconds")))
                 db.commit()
             self._log(message, out)
@@ -1137,7 +1139,7 @@ class Chatbot:
         allowed = {s["id"] for s in pool}
         try:
             hits = {row["id"] for row in db.execute("select id from fts where fts match ?", (q,))}
-        except sqlite3.OperationalError:
+        except store.OperationalError:
             return pool
         return [s for s in pool if s["id"] in hits & allowed]
 

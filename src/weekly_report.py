@@ -194,12 +194,12 @@ def read_jsonl(path):
 def gated_counts(window_from, until):
     """Records the topic gate dropped at collection time in the window, per source (portfolio.py / relevance.gate).
     Counted per collection run, so an item gated on two days counts twice: an upper bound."""
-    import sqlite3
+    import store
     path = ROOT / "data" / "collection.sqlite3"
     if not path.exists():
         return Counter()
     out = Counter()
-    with sqlite3.connect(path) as db:
+    with store.connect(path) as db:
         for source, detail in db.execute("SELECT source_id, detail FROM runs WHERE observed_at>=? AND observed_at<?",
                                          (window_from, until)):
             match = re.search(r"gated_low=(\d+)", detail or "")
@@ -214,17 +214,17 @@ def history_ids(exclude_week=None):
     import delivery
     if not delivery.DATABASE.exists():
         return set()
-    import sqlite3
+    import store
     from contextlib import closing
-    with closing(sqlite3.connect(delivery.DATABASE)) as db:  # `with connect()` chỉ commit, không đóng kết nối
+    with closing(store.connect(delivery.DATABASE)) as db:  # `with connect()` chỉ commit, không đóng kết nối
         try:
             ids = {row[0] for row in db.execute("SELECT item_id FROM published_items")}
-        except sqlite3.OperationalError:
+        except store.OperationalError:
             return set()
         if exclude_week:
             try:
                 own = {row[0] for row in db.execute("SELECT item_id FROM published_weeks WHERE week=?", (str(exclude_week),))}
-            except sqlite3.OperationalError:
+            except store.OperationalError:
                 own = set()
             ids -= own
         return ids

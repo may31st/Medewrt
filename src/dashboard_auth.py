@@ -23,7 +23,6 @@ import hmac
 import json
 import os
 import secrets
-import sqlite3
 import sys
 import threading
 import time
@@ -32,6 +31,7 @@ import urllib.request
 from contextlib import closing
 from pathlib import Path
 
+import store
 from delivery import recipient_settings
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
@@ -105,10 +105,7 @@ def check_admin(username, password, client="local"):
 # ---------------------------------------------------------------- sessions
 
 def _db(path=None):
-    path = Path(path or SESSIONS)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=30)
-    db.row_factory = sqlite3.Row
+    db = store.connect(Path(path or SESSIONS), timeout=30, rows=True, create_dir=True)
     db.execute("""CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, role TEXT NOT NULL, email TEXT,
                   name TEXT, picture TEXT, created REAL NOT NULL, expires REAL NOT NULL)""")
     return db
