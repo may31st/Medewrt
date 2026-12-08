@@ -11,7 +11,7 @@ Nguyên tắc thiết kế: **dữ liệu và phép tính do mã đảm nhận, 
 
 ## Luồng xử lý
 
-1. **Thu thập.** `collect.py` chạy các tuyến khai báo trong `sources.json`, gồm RSS, website, tìm kiếm, mạng xã hội, newsletter và dữ liệu mở. Bản ghi được chuẩn hóa và lưu vào SQLite.
+1. **Thu thập.** `collect.py` chạy các tuyến khai báo trong `sources.json`, gồm RSS, website, tìm kiếm, mạng xã hội, newsletter và dữ liệu mở. Bản ghi được chuẩn hóa và lưu vào cơ sở dữ liệu (PostgreSQL trên máy chủ, SQLite khi chạy cục bộ; xem [Lưu trữ](#lưu-trữ)).
 2. **Chốt tuần.** Snapshot gồm tin của tuần trước, từ thứ Hai 00:00 đến Chủ nhật 23:59 giờ Việt Nam. Snapshot có thêm tin đến muộn (`weekly_window.py`).
 3. **Gộp tin.** Các bài cùng sự kiện được gộp thành một cụm tin (`story.py`).
 4. **Sàng lọc.** Câu hỏi Jev và luật định tuyến xét phạm vi và độ hữu ích. Luna rà các ca cần phân xử (`screen.py`, `scope_routing.py`).
@@ -27,7 +27,9 @@ Nguyên tắc thiết kế: **dữ liệu và phép tính do mã đảm nhận, 
 ├── dashboard/            Giao diện web của dashboard (HTML, JS, CSS, ảnh)
 ├── tests/                Bộ kiểm thử pytest
 ├── configs/              Cấu hình biến thể cho bench.py, mẫu CSV nhập HKEX
-├── deploy/lightsail/     Unit systemd cho lịch tuần trên Ubuntu
+├── migrations/postgres/  Migration PostgreSQL theo thứ tự số (src/migrate.py)
+├── deploy/lightsail/     Unit systemd, cấu hình PostgreSQL và sao lưu trên Ubuntu
+├── deploy/postgres/      docker-compose cho PostgreSQL cục bộ (chạy test)
 ├── scripts/windows/      Script PowerShell cho Task Scheduler
 ├── docs/                 Runbook và khảo sát nguồn (docs/research/)
 ├── sources.json          Danh mục tuyến thu thập
@@ -39,13 +41,15 @@ Các module trong `src/` theo nhóm:
 
 | Nhóm | Module |
 |---|---|
-| Thu thập | `collect`, `*_sources`, `x_scweet`, `newsletter_imap`, `record_contract`, `raw_store`, `language`, `countries`, `quality`, `streams`, `relevance`, `route_health`, `portfolio`, `collection_audit`, `youtube_retention`, `history_backfill` |
+| Thu thập | `collect`, `*_sources`, `social_free`, `article_text`, `pacing`, `x_scweet`, `newsletter_imap`, `record_contract`, `raw_store`, `language`, `countries`, `quality`, `streams`, `relevance`, `route_health`, `portfolio`, `collection_audit`, `youtube_retention`, `history_backfill` |
 | Báo cáo tuần | `weekly_report`, `screen`, `scope_routing`, `ranking_s`, `story`, `weekly_window`, `report_email`, `report_operations`, `delivery`, `range_report` |
 | Mô hình | `jev`, `luna`, `telemetry` |
-| Dashboard | `dashboard_server`, `dashboard_data`, `dashboard_auth`, `subscriptions`, `filters`, `scope_review_queue`, `url_blocklist`, `schedule_admin`, `schedule_linux`, `country_catalog` |
+| Dashboard | `dashboard_server`, `dashboard_data`, `dashboard_auth`, `subscriptions`, `story_review`, `filters`, `scope_review_queue`, `url_blocklist`, `schedule_admin`, `schedule_linux`, `country_catalog` |
+| Theo dõi đối thủ | `watchlist`, `watch_report` |
 | Kite | `chatbot`, `chat_history` |
 | Đo lường | `golden`, `bench`, `bench_chat`, `eval_week`, `auto_audit`, `blind_sheet`, `scope_eval`, `rank_draft`, `compare_runs` |
 | Đường cũ còn được dùng lại | `baseline`, `baseline_report`, `screen_luna`, `eval_screen`, `label_sample`, `rank_labels`, `rank_shadow_eval`, `ranking_a` |
+| Lưu trữ | `store`, `taxonomy`, `migrate`, `sqlite_to_pg`, `shadow_week`, `pg_parity` |
 | Vận hành | `weekly_linux`, `gmail_auth` |
 
 Thư mục `data/` và `reports/` chứa dữ liệu chạy thật và được git bỏ qua.
@@ -61,7 +65,7 @@ Copy-Item .env.example .env
 python -X utf8 -B src/dashboard_auth.py set-admin-password
 ```
 
-Điền các biến cần dùng vào `.env`. Khóa API chỉ đặt trong `.env`, không commit file này. Các nguồn tùy chọn cần thêm thư viện riêng, ví dụ `Scweet` cho X. Nguồn nào thiếu khóa hoặc thiếu thư viện sẽ được bỏ qua và ghi trạng thái `credentials_required`.
+Điền các biến cần dùng vào `.env`. Khóa API chỉ đặt trong `.env`, không commit file này. Các nguồn tùy chọn cần khóa hoặc thư viện riêng, ví dụ token Apify cho X, TikTok và Facebook. Nguồn nào thiếu khóa hoặc thiếu thư viện sẽ được bỏ qua và ghi trạng thái `credentials_required`.
 
 ## Chạy
 
@@ -77,16 +81,31 @@ python -X utf8 -B src/dashboard_server.py --port 8768                  # dashboa
 
 ## Lịch tự động
 
-- **Ubuntu (đang vận hành):** hai timer systemd trong `deploy/lightsail/`, xem [hướng dẫn triển khai](deploy/lightsail/README.md).
-  - Thứ Hai 06:00 (giờ Việt Nam): thu thập, chốt tuần và dựng báo cáo.
-  - Thứ Hai 09:30: gửi email, chỉ khi tuần đã được chốt.
+- **Ubuntu (đang vận hành):** sáu timer systemd trong `deploy/lightsail/`, giờ Việt Nam; xem [hướng dẫn triển khai](deploy/lightsail/README.md).
+  - Thứ Hai 06:00: thu thập, chốt tuần và dựng báo cáo (`medireport-cutoff`).
+  - Thứ Hai 09:30: gửi email, chỉ khi tuần đã được chốt (`medireport-report`).
+  - Thứ Năm 06:00: thu thập giữa tuần (`medireport-midweek`).
+  - Thứ Hai và thứ Năm 06:00: lượt Theo dõi đối thủ (`medireport-watch`).
+  - Mỗi 15 phút: gửi Lịch riêng đến hạn (`medireport-digests`).
+  - Hằng ngày 03:30: sao lưu PostgreSQL bằng `pg_dump`, giữ 7 bản (`medireport-pgdump`).
 - **Windows:** `scripts/windows/run_weekly.ps1` và `scripts/windows/run_report.ps1` với Task Scheduler.
+
+## Lưu trữ
+
+Mọi module mở cơ sở dữ liệu qua `src/store.py`. Biến `MEDIREPORT_DB` (trong `.env` hoặc môi trường) chọn backend:
+
+- `postgres`: máy chủ chạy PostgreSQL 16 từ 08/12/2026. Mỗi miền dữ liệu là một schema, gồm thu thập, gửi, ứng dụng, Kite, theo dõi và duyệt cờ. Schema được dựng bằng `python -X utf8 -B src/migrate.py`.
+- `sqlite` (mặc định): mỗi miền là một file trong `data/`, dùng khi chạy cục bộ.
+
+`src/sqlite_to_pg.py` chuyển dữ liệu giữa hai backend và kiểm số dòng. `src/pg_parity.py` so kết quả dashboard trên hai backend. Cách quay lại SQLite ghi trong [hướng dẫn triển khai](deploy/lightsail/README.md).
 
 ## Kiểm thử và đo
 
 ```powershell
 python -X utf8 -B -m pytest -q
 ```
+
+Test chạy trên SQLite. Khi đặt `MEDIREPORT_TEST_DATABASE_URL`, các test hai backend chạy thêm trên PostgreSQL. CI dựng sẵn một PostgreSQL cho việc này.
 
 Các bài cần dữ liệu cục bộ sẽ tự bỏ qua khi thiếu dữ liệu. GitHub Actions chạy bộ test này mỗi lần push lên `main` và với mọi pull request. Mọi thay đổi ngưỡng, câu hỏi Jev hoặc công thức xếp hạng được đo bằng `src/bench.py` trên tập dev, không chỉnh theo tập test.
 
