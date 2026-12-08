@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
-from apify_sources import (apify_facebook, apify_instagram, apify_naver, apify_naver_place, apify_threads, apify_xhs,
+from apify_sources import (apify_facebook, apify_instagram, apify_naver, apify_naver_place, apify_threads, apify_x, apify_xhs,
                            check_budget, route_slot)
 from tiktok_sources import apify_search, omkar_comments
 from social_free import FREE_MODES, bilibili_search, reddit_arctic, youtube_ytdlp
@@ -68,7 +68,7 @@ HASHTAGS = {
 # Platform language codes where they differ from the keys above.
 PLATFORM_LANG = {"zh-Hant": "zh"}
 MODES = {"bluesky_search", "ndl_search", "naver_news", "naver_cafe", "brave_web", "x_recent", "youtube_search", "youtube_feed", "threads_search", "dtk_bilibili",
-         "omkar_tiktok_comments", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_naver", "apify_naver_place", "newsletter_imap"} | FREE_MODES
+         "omkar_tiktok_comments", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_x", "apify_naver", "apify_naver_place", "newsletter_imap"} | FREE_MODES
 
 
 def localized(scope, language):
@@ -249,7 +249,7 @@ def collect_extra(source, days, limit, fetch, env=None):
             return apify_search(queries, token, cutoff, limit, fetch, timestamp,
                                 per_query=int(source.get("per_term", 1)), cap_usd=float(source.get("max_charge_usd", 0.15)),
                                 date_filter="PAST_WEEK" if days <= 9 else "PAST_MONTH" if days <= 31 else "LAST_3_MONTHS")
-    if mode in {"apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_naver", "apify_naver_place"}:
+    if mode in {"apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_x", "apify_naver", "apify_naver_place"}:
         token, = require_keys(env, source.get("token_env", "BC53_APIFY_TOKEN"))  # one Apify account per route
         if mode == "apify_instagram":
             terms = source.get("queries") or [HASHTAGS[lang][source["scope"] == "postpartum_care"]
@@ -257,7 +257,7 @@ def collect_extra(source, days, limit, fetch, env=None):
         else:
             terms = source.get("queries") or [localized(source["scope"], lang) for lang in source["query_languages"]]
         run = {"apify_facebook": apify_facebook, "apify_xhs": apify_xhs, "apify_instagram": apify_instagram,
-               "apify_threads": apify_threads, "apify_naver": apify_naver, "apify_naver_place": apify_naver_place}[mode]
+               "apify_threads": apify_threads, "apify_x": apify_x, "apify_naver": apify_naver, "apify_naver_place": apify_naver_place}[mode]
         with route_slot(token, env):
             return run(source, terms, token, cutoff, limit, fetch, timestamp, env)
     if mode == "youtube_feed":

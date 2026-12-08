@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 GATEABLE = {"rss", "web", "bing_news", "gdelt_doc", "newsletter_imap", "brave_web", "naver_news"}
 QUERY_SOCIAL = {"youtube_ytdlp", "youtube_search", "bluesky_search", "mastodon_tag", "bilibili_search",
-                "reddit_arctic", "x_recent", "threads_search", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_naver", "apify_naver_place", "omkar_tiktok_comments"}
+                "reddit_arctic", "x_recent", "threads_search", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_x", "apify_naver", "apify_naver_place", "omkar_tiktok_comments"}
 MIN_ITEMS, NOISY, RETIRE_DAYS, EARLY_DAYS = 10, 0.3, 28, 14
 EXTERNAL = ("402", "429", "crawl-delay", "Payment Required", "Too Many Requests")
 

@@ -494,14 +494,14 @@ def source_regions(source_id, source):
 # Routes that run a query in a market (search engines, social search): their market says where the search ran,
 # not where the item comes from. Fixed outlets (RSS, web pages, newsletters) say where the publisher is.
 QUERY_MODES = {"bing_news", "gdelt_doc", "brave_web", "naver_news", "naver_cafe", "bluesky_search", "mastodon_tag",
-               "youtube_search", "youtube_ytdlp", "youtube_feed", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_naver", "apify_naver_place", "omkar_tiktok_comments",
+               "youtube_search", "youtube_ytdlp", "youtube_feed", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_x", "apify_naver", "apify_naver_place", "omkar_tiktok_comments",
                "bilibili_search", "dtk_bilibili", "reddit_arctic", "x_recent", "threads_search", "openalex"}
 BODY_WINDOW = 1500
 # 01/12/2026: on a global platform the route's market is only where the search ran. On weeks 16-29/11, 343 kept
 # YouTube videos took it as their country (English videos as Saudi Arabia, France, Brazil, Germany); golden country:
 # search_market 2/6 right. Their country now comes from the text, the draft (Luna) or a single-country language.
 GLOBAL_PLATFORM_MODES = {"youtube_search", "youtube_ytdlp", "youtube_feed", "apify_tiktok",
-                         "omkar_tiktok_comments", "apify_instagram", "apify_facebook", "apify_threads", "threads_search",
+                         "omkar_tiktok_comments", "apify_instagram", "apify_facebook", "apify_threads", "apify_x", "threads_search",
                          "x_recent", "bluesky_search", "mastodon_tag", "reddit_arctic"}
 # Chinese domestic platforms on .com hosts (.cn is already the domain rule): simplified-Chinese posts there are about
 # China (golden country: 4 Weibo misses; week 23/11: 106 kept Weibo records without a country).

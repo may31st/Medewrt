@@ -757,7 +757,7 @@ HOST_BY_MODE = {
 SECOND_LEVEL = {"co", "com", "org", "gov", "ac", "or", "ne", "go", "net", "edu"}
 PLATFORM_BY_MODE = {
     "apify_facebook": "facebook.com", "apify_instagram": "instagram.com", "apify_naver": "naver.com",
-    "apify_naver_place": "naver.com", "apify_threads": "threads.net", "apify_tiktok": "tiktok.com",
+    "apify_naver_place": "naver.com", "apify_threads": "threads.net", "apify_x": "x.com", "apify_tiktok": "tiktok.com",
     "apify_xhs": "xiaohongshu.com", "reddit_arctic": "reddit.com",
     "youtube_search": "youtube.com",
 }
@@ -804,7 +804,7 @@ def source_enabled(source):
         return True
     tokens = {"apify_tiktok": ("BC53_APIFY_TOKEN",), "apify_facebook": ("BC53_APIFY_TOKEN",),
               "apify_xhs": ("BC53_APIFY_TOKEN",), "apify_instagram": ("BC53_APIFY_TOKEN",),
-              "apify_threads": ("BC53_APIFY_TOKEN",), "apify_naver": ("BC53_APIFY_TOKEN",),
+              "apify_threads": ("BC53_APIFY_TOKEN",), "apify_x": ("BC53_APIFY_TOKEN",), "apify_naver": ("BC53_APIFY_TOKEN",),
               "apify_naver_place": ("BC53_APIFY_TOKEN",),
               "newsletter_imap": ("BC53_GMAIL_APP_PASSWORD",), "youtube_search": ("BC53_YOUTUBE_KEY",),
               "naver_news": ("BC53_NAVER_ID", "BC53_NAVER_KEY"), "naver_cafe": ("BC53_NAVER_ID", "BC53_NAVER_KEY"),

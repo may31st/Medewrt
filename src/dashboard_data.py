@@ -1149,7 +1149,7 @@ def recipients_view():
 
 PLATFORM = {
     "x_recent": "X (Scweet)", "youtube_ytdlp": "YouTube (yt-dlp)", "youtube_search": "YouTube API", "youtube_feed": "YouTube RSS",
-    "apify_threads": "Threads (Apify)", "apify_tiktok": "TikTok (Apify)", "apify_facebook": "Facebook (Apify)",
+    "apify_threads": "Threads (Apify)", "apify_x": "X (Apify)", "apify_tiktok": "TikTok (Apify)", "apify_facebook": "Facebook (Apify)",
     "apify_instagram": "Instagram (Apify)", "apify_xhs": "Xiaohongshu (Apify)", "apify_naver": "Naver (Apify)",
     "apify_naver_place": "Naver Place (Apify)", "reddit_arctic": "Reddit",
     "bing_news": "Bing News", "rss": "RSS", "web": "Web crawl", "bluesky_search": "Bluesky", "openalex": "OpenAlex",
@@ -1622,7 +1622,7 @@ QUOTA_FREE = {"youtube_search": "YouTube Data API", "naver_news": "Naver API", "
 MODE_ACTOR = {
     "apify_tiktok": "clockworks/free-tiktok-scraper", "apify_facebook": "apify/facebook-search-scraper",
     "apify_xhs": "socialdatax/socialdatax-xhs-data-api", "apify_instagram": "apify/instagram-hashtag-scraper",
-    "apify_threads": "automation-lab/threads-scraper", "apify_naver": "huggable_quote/naver-blog-cafe-scraper",
+    "apify_threads": "automation-lab/threads-scraper", "apify_x": "kaitoeasyapi/twitter-x-data-tweet-scraper-pay-per-result-cheapest", "apify_naver": "huggable_quote/naver-blog-cafe-scraper",
     "apify_naver_place": "huggable_quote/naver-place-reviews-scraper",
 }
 # Costs are read from every account; the dashboard shows Apify as one provider, not per account (owner, 01/12/2026).
