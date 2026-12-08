@@ -100,7 +100,7 @@ Hệ thống dùng PostgreSQL 16. Mọi module mở cơ sở dữ liệu qua `sr
 python -X utf8 -B -m pytest -q
 ```
 
-Test cơ sở dữ liệu chạy trên PostgreSQL qua `MEDIREPORT_TEST_DATABASE_URL`; `deploy/postgres/docker-compose.yml` dựng một PostgreSQL cục bộ, CI dựng sẵn một PostgreSQL cho việc này.
+Đặt `MEDIREPORT_TEST_DATABASE_URL` để chạy các test cơ sở dữ liệu trên PostgreSQL; `deploy/postgres/docker-compose.yml` dựng một PostgreSQL cục bộ. CI luôn chạy các test này trên PostgreSQL.
 
 Các bài cần dữ liệu cục bộ sẽ tự bỏ qua khi thiếu dữ liệu. GitHub Actions chạy bộ test này mỗi lần push lên `main` và với mọi pull request. Mọi thay đổi ngưỡng, câu hỏi Jev hoặc công thức xếp hạng được đo bằng `src/bench.py` trên tập dev, không chỉnh theo tập test.
 
