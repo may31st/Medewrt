@@ -11,7 +11,7 @@ Nguyên tắc thiết kế: **dữ liệu và phép tính do mã đảm nhận, 
 
 ## Luồng xử lý
 
-1. **Thu thập.** `collect.py` chạy các tuyến khai báo trong `sources.json`, gồm RSS, website, tìm kiếm, mạng xã hội, newsletter và dữ liệu mở. Bản ghi được chuẩn hóa và lưu vào cơ sở dữ liệu (PostgreSQL trên máy chủ, SQLite khi chạy cục bộ; xem [Lưu trữ](#lưu-trữ)).
+1. **Thu thập.** `collect.py` chạy các tuyến khai báo trong `sources.json`, gồm RSS, website, tìm kiếm, mạng xã hội, newsletter và dữ liệu mở. Bản ghi được chuẩn hóa và lưu vào PostgreSQL (xem [Lưu trữ](#lưu-trữ)).
 2. **Chốt tuần.** Snapshot gồm tin của tuần trước, từ thứ Hai 00:00 đến Chủ nhật 23:59 giờ Việt Nam. Snapshot có thêm tin đến muộn (`weekly_window.py`).
 3. **Gộp tin.** Các bài cùng sự kiện được gộp thành một cụm tin (`story.py`).
 4. **Sàng lọc.** Câu hỏi Jev và luật định tuyến xét phạm vi và độ hữu ích. Luna rà các ca cần phân xử (`screen.py`, `scope_routing.py`).
@@ -49,7 +49,7 @@ Các module trong `src/` theo nhóm:
 | Kite | `chatbot`, `chat_history` |
 | Đo lường | `golden`, `bench`, `bench_chat`, `eval_week`, `auto_audit`, `blind_sheet`, `scope_eval`, `rank_draft`, `compare_runs` |
 | Đường cũ còn được dùng lại | `baseline`, `baseline_report`, `screen_luna`, `eval_screen`, `label_sample`, `rank_labels`, `rank_shadow_eval`, `ranking_a` |
-| Lưu trữ | `store`, `taxonomy`, `migrate`, `sqlite_to_pg`, `shadow_week`, `pg_parity` |
+| Lưu trữ | `store`, `taxonomy`, `migrate`, `pg_parity` |
 | Vận hành | `weekly_linux`, `gmail_auth` |
 
 Thư mục `data/` và `reports/` chứa dữ liệu chạy thật và được git bỏ qua.
@@ -92,12 +92,7 @@ python -X utf8 -B src/dashboard_server.py --port 8768                  # dashboa
 
 ## Lưu trữ
 
-Mọi module mở cơ sở dữ liệu qua `src/store.py`. Biến `MEDIREPORT_DB` (trong `.env` hoặc môi trường) chọn backend:
-
-- `postgres`: máy chủ chạy PostgreSQL 16 từ 08/12/2026. Mỗi miền dữ liệu là một schema, gồm thu thập, gửi, ứng dụng, Kite, theo dõi và duyệt cờ. Schema được dựng bằng `python -X utf8 -B src/migrate.py`.
-- `sqlite` (mặc định): mỗi miền là một file trong `data/`, dùng khi chạy cục bộ.
-
-`src/sqlite_to_pg.py` chuyển dữ liệu giữa hai backend và kiểm số dòng. `src/pg_parity.py` so kết quả dashboard trên hai backend. Cách quay lại SQLite ghi trong [hướng dẫn triển khai](deploy/lightsail/README.md).
+Hệ thống dùng PostgreSQL 16. Mọi module mở cơ sở dữ liệu qua `src/store.py`. Mỗi miền dữ liệu là một schema: thu thập, gửi, ứng dụng, Kite, theo dõi và duyệt cờ. Đặt `MEDIREPORT_DB=postgres` và chuỗi kết nối `MEDIREPORT_DATABASE_URL` trong `.env`, rồi dựng schema bằng `python -X utf8 -B src/migrate.py`. Máy chủ sao lưu bằng `pg_dump` mỗi ngày (xem [hướng dẫn triển khai](deploy/lightsail/README.md)).
 
 ## Kiểm thử và đo
 
@@ -105,7 +100,7 @@ Mọi module mở cơ sở dữ liệu qua `src/store.py`. Biến `MEDIREPORT_DB
 python -X utf8 -B -m pytest -q
 ```
 
-Test chạy trên SQLite. Khi đặt `MEDIREPORT_TEST_DATABASE_URL`, các test hai backend chạy thêm trên PostgreSQL. CI dựng sẵn một PostgreSQL cho việc này.
+Test cơ sở dữ liệu chạy trên PostgreSQL qua `MEDIREPORT_TEST_DATABASE_URL`; `deploy/postgres/docker-compose.yml` dựng một PostgreSQL cục bộ, CI dựng sẵn một PostgreSQL cho việc này.
 
 Các bài cần dữ liệu cục bộ sẽ tự bỏ qua khi thiếu dữ liệu. GitHub Actions chạy bộ test này mỗi lần push lên `main` và với mọi pull request. Mọi thay đổi ngưỡng, câu hỏi Jev hoặc công thức xếp hạng được đo bằng `src/bench.py` trên tập dev, không chỉnh theo tập test.
 
