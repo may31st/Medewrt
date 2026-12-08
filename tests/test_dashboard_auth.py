@@ -72,7 +72,7 @@ def test_roles():
         assert not A.can(staff, path) and A.can(admin, path)
     assert A.can(staff, "/api/schedules") and A.can(staff, "/api/overview")
     assert not A.can(None, "/api/overview")
-    assert A.public_user({"role": "staff", "email": "a"})["blocked_pages"] == ["accounts", "block", "runs"]
+    assert A.public_user({"role": "staff", "email": "a"})["blocked_pages"] == ["accounts", "block", "review", "runs"]
     assert A.public_user({"role": "admin"})["can_edit_schedules"] is True
 
 

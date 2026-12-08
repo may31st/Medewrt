@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from io import BytesIO
 
 from openpyxl import Workbook
 
@@ -456,9 +456,10 @@ def classify_with_luna(luna, story):
     return decision
 
 
-def detail_and_floor(jev, luna, kept, cache, workers=8, *, a_window=None):
+def detail_and_floor(jev, luna, kept, cache, workers=8, *, a_window=None, floor_usefulness=screen.FLOOR_USEFULNESS):
     """screen-v4, second request: the Nouls/Scores used only for kept stories, plus J3b. Then the usefulness floor: a story
-    both usefulness questions expect below screen.FLOOR_USEFULNESS is dropped. Stories without Jev answers, or whose
+    both usefulness questions expect below the configured floor is dropped, unless the caller disables the floor.
+    Stories without Jev answers, or whose
     dimension stays unclear, are classified by Luna as before. Changes the stories in place."""
     def one(story):
         state, evidence = screen.state_for(story["lead"])
@@ -492,11 +493,11 @@ def detail_and_floor(jev, luna, kept, cache, workers=8, *, a_window=None):
             story["j3b"] = round(ranking_s.expected(detail["usefulness_v3b"]), 3)
             rule = max(story["answers"].get(name, 0) for name in screen.OWNER_RULES)
             soft_excluded = screen.OWNER_RULE_SOFT <= rule < screen.OWNER_RULE_AT and story["j3b"] < screen.OWNER_RULE_SOFT_J3B
-            if max(ranking_s.expected(detail["usefulness"]), story["j3b"]) < screen.FLOOR_USEFULNESS:
+            if floor_usefulness is not None and max(ranking_s.expected(detail["usefulness"]), story["j3b"]) < floor_usefulness:
                 if a_window and not soft_excluded:
                     story["a_floor_candidate"] = True
                 story.update(route="drop", route_reason="Ít giá trị cho Khối Kinh doanh (Jev: hữu ích < "
-                                                         f"{screen.FLOOR_USEFULNESS:g})".replace(".", ","))
+                                                         f"{floor_usefulness:g})".replace(".", ","))
                 continue
             if soft_excluded:
                 story.update(route="drop", route_reason="Jev: thuộc trường hợp loại trừ")  # same reason as route_v4
@@ -557,33 +558,76 @@ def conflict_notes(luna, story):
     return [f"Nguồn mâu thuẫn: {quotes[0]} ({a}) | {quotes[1]} ({b})"]
 
 
+def add_editorial_abstracts(stories, records):
+    """Reuse permitted abstracts by DOI without changing event membership or ranking inputs."""
+    by_doi = {}
+    for record in records:
+        if (record.get("kind") == "research" and record.get("text_scope") == "abstract"
+                and evidence_for(record)[1] == "excerpt" and (doi := countries.doi_of(record))):
+            by_doi.setdefault(doi, record)
+    for story in stories:
+        lead = story["lead"]
+        if lead["kind"] != "research" or any(evidence_for(member)[1] == "excerpt" for member in story["members"]):
+            continue
+        abstract = by_doi.get(countries.doi_of(lead))
+        if abstract:
+            story["editorial_sources"] = [abstract]
+
+
+QUOTE_PROBLEM = "Trích dẫn không khớp nguồn"
+_LOOSE_DROP = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def loose_text(text):
+    """Text for a diagnostic match only: NFKC, case folded, punctuation and spaces removed."""
+    return _LOOSE_DROP.sub("", unicodedata.normalize("NFKC", text or "").casefold())
+
+
+def quote_reject(step, draft, quote, sources):
+    """08/12/2026: why a quote failed the exact check, kept in decisions.json for the review page and for measuring
+    whether a looser match would have found it (step draft = the first draft, repair = the evidence_id rewrite)."""
+    loose = loose_text(draft.get("evidence_quote") or quote)
+    return dict(step=step, quote=(draft.get("evidence_quote") or "")[:400], evidence_id=draft.get("evidence_id"),
+                empty=not quote, loose_match=bool(loose) and any(loose in loose_text(t) for t in sources.values()))
+
+
 def draft_story(writer, story):
     """Draft with one rewrite if the code checks fail. Returns a context dict; raises ModelError."""
     lead = story["lead"]
     evidence, level = evidence_for(lead)
-    others, other_urls = [], []
-    for record in story["members"]:
+    alternatives = []
+    for record in [*story.get("editorial_sources", ()), *story["members"]]:
         if record is not lead:
-            text, _ = evidence_for(record)
+            text, evidence_level = evidence_for(record)
             if text:
-                others.append(dict(source=registrable_domain(record["url"]), text=text[:1500]))
-                other_urls.append(record["url"])
-    data = dict(evidence=evidence, evidence_level=level, kind=lead["kind"], other_sources=others[:3])
-    pool = " ".join((evidence + " " + " ".join(o["text"] for o in data["other_sources"])).split())
+                alternatives.append((evidence_level, record["url"], text[:1500]))
+    if level != "excerpt" and all(kind != "excerpt" for kind, _, _ in alternatives[:3]):
+        alternatives.sort(key=lambda entry: entry[0] != "excerpt")
+    selected = alternatives[:3]
+    others = [dict(source=registrable_domain(url), text=text) for _, url, text in selected]
+    other_urls = [url for _, url, _ in selected]
+    level = "excerpt" if any(kind == "excerpt" for kind, _, _ in selected) else level
+    data = dict(evidence=evidence, evidence_level=level, kind=lead["kind"], other_sources=others)
+    sources = {lead["url"]: " ".join(evidence.split())}
+    sources.update((url, " ".join(other["text"].split())) for url, other in zip(other_urls, data["other_sources"]))
+    pool = " ".join(sources.values())
+
+    def normalized(draft):
+        return {**draft, **{key: plain_source_word(normalize_editorial_names(draft[key], pool)) for key in EDITORIAL_FIELDS}}
 
     def checks(draft):
         problems = []
         quote = " ".join(draft["evidence_quote"].split()).strip("\"'“”‘’«»「」『』 ").rstrip("….")
-        if not quote or quote not in pool:
-            problems.append("Trích dẫn không khớp nguồn")
-        written = " ".join(draft[k] for k in ("title_vi", "summary_vi", "specifications", "feedback"))
+        if not quote or not any(quote in text for text in sources.values()):
+            problems.append(QUOTE_PROBLEM)
+        written = " ".join(draft[k] for k in EDITORIAL_FIELDS)
         numbers = unsupported_values(written, pool)
         if numbers:
             problems.append(NUMBER_PROBLEM + ": " + ", ".join(readable_number(float(n)) for n in numbers[:5]))
         problems += script_problems(draft, pool)
         return quote, problems
 
-    def rewrite(previous, reasons):
+    def rewrite(previous, reasons, fields=None):
         source_sentences = []
         amounts = []
         inputs = [(lead["url"], "Bài gốc", evidence), *(
@@ -604,16 +648,28 @@ def draft_story(writer, story):
         retry = dict(kind=lead["kind"], evidence_level=level, previous_draft=previous, rejected_because=reasons,
                      source_amounts=amounts[:20], source_sentences=source_sentences)
         updated = writer.ask("draft", REPAIR_PROMPT, retry, REPORT_REPAIR)
-        chosen = next((s for s in source_sentences if s["id"] == updated.get("evidence_id")), {})
-        updated = {**updated, "evidence_quote": chosen.get("text", "")}
-        _, problems = checks(updated)
+        if fields:
+            updated = {**updated, **{key: previous[key] for key in EDITORIAL_FIELDS if key not in fields}}
+        # 08/12/2026: the writer sometimes lists several ids ("S2; S3; S4"); the two quote misses left in the golden
+        # weeks (09/11) were all of that kind. Take the first listed id that exists; the quote is still checked verbatim.
+        by_sentence = {s["id"]: s for s in source_sentences}
+        chosen = next((by_sentence[i] for i in re.findall(r"S\d+", str(updated.get("evidence_id") or ""))
+                       if i in by_sentence), {})
+        updated = normalized({**updated, "evidence_quote": chosen.get("text", "")})
+        quote, problems = checks(updated)
+        rejects = list(context.get("quote_rejects") or [])
+        if QUOTE_PROBLEM in problems:
+            rejects.append(dict(quote_reject("repair", updated, quote, sources),
+                                quote=(chosen.get("text") or "")[:400], id_known=bool(chosen)))
         return dict(draft=updated, quote=chosen.get("text", ""), quote_url=chosen.get("url"),
-                    problems=problems, rewrites=context["rewrites"] + 1)
+                    problems=problems, rewrites=context["rewrites"] + 1, quote_rejects=rejects)
 
-    draft = writer.ask("draft", DRAFT_PROMPT if TITLE_NAMES else DRAFT_PROMPT_V2B, data, REPORT_DRAFT)
+    draft = normalized(writer.ask("draft", DRAFT_PROMPT if TITLE_NAMES else DRAFT_PROMPT_V2B, data, REPORT_DRAFT))
     quote, problems = checks(draft)
-    context = dict(draft=draft, quote=quote, problems=problems, rewrites=0,
-                   evidence=evidence, others=others, pool=pool, rewrite=rewrite, quote_url=None)
+    context = dict(draft=draft, first_draft=draft, quote=quote, problems=problems, rewrites=0, evidence=evidence, others=others,
+                   pool=pool, sources=sources, rewrite=rewrite, evidence_level=level,
+                   quote_rejects=[quote_reject("draft", draft, quote, sources)] if QUOTE_PROBLEM in problems else [],
+                   quote_url=next((url for url, text in sources.items() if quote and quote in text), None))
     if problems:
         try:
             context.update(rewrite(draft, problems))
@@ -629,6 +685,7 @@ VERIFY_CLAIMS_PROMPT = VERIFY_PROMPT + (" Khi supported=false, chép nguyên vă
                                         "unsupported_claims; khi supported=true để mảng rỗng.")
 VERIFY_WITH_CLAIMS = schema(supported={"type": "boolean"}, reason=STRING,
                             unsupported_claims={"type": "array", "items": STRING})
+EDITORIAL_FIELDS = {"title_vi": "Tiêu đề", "summary_vi": "Tóm tắt", "specifications": "Thông số", "feedback": "Phản hồi"}
 
 
 def verify_story(verifier, context):
@@ -645,16 +702,36 @@ def verify_story(verifier, context):
         return ["Chưa kiểm chứng được: " + str(exc)]
     if checked["supported"] is True:
         return []
-    if VERIFY_CLAIMS and not [c for c in checked.get("unsupported_claims") or [] if str(c).strip()]:
+    claims = [" ".join(c.casefold().split()) for c in checked.get("unsupported_claims") or [] if isinstance(c, str) and c.strip()]
+    if VERIFY_CLAIMS and not claims:
         return []
+    if claims:
+        fields = {key: " ".join(draft[key].casefold().split()) for key in EDITORIAL_FIELDS}
+        matched = [{key for key, text in fields.items() if re.search(rf"(?<!\w){re.escape(claim)}(?!\w)", text)}
+                   for claim in claims]
+        if all(matched):
+            context["rejected_fields"] = set().union(*matched)
     reason = " ".join(checked["reason"].split())
     return ["Tóm tắt chưa được xác minh: " + (reason[:600] + "…" if len(reason) > 600 else reason)]
 
 
 VERIFY_ACCEPT, VERIFY_REJECT = 0.3, 0.7
+JEV_ACCEPT_LOW_FIRST = False  # benchmark candidate until the retained summaries have been checked
 OVERCLAIM_REJECT = 0.85
 VERIFY_VI = {"unsupported": "có chi tiết nguồn không có", "contradicts": "mâu thuẫn với nguồn",
              "overclaim": "trình bày quá mức nguồn cho phép"}
+
+
+def jev_editorial_route(answers, *, accept_low_first):
+    worst = max(answers, key=answers.get)
+    low = answers[worst] <= VERIFY_ACCEPT
+    if accept_low_first and low:
+        return "accept"
+    if worst == "overclaim" and answers[worst] < OVERCLAIM_REJECT and all(v < VERIFY_REJECT for k, v in answers.items() if k != worst):
+        return "unsure"
+    if answers[worst] >= VERIFY_REJECT:
+        return "reject"
+    return "accept" if low else "unsure"
 
 
 def jev_verify(jev, context, cache):
@@ -668,14 +745,11 @@ def jev_verify(jev, context, cache):
         a = screen.ask(jev, "verify", state, screen.VERIFY, cache)
     except ModelError:
         return "error", None, None
-    worst = max(a, key=a.get)
-    if worst == "overclaim" and a[worst] < OVERCLAIM_REJECT and all(v < VERIFY_REJECT for k, v in a.items() if k != worst):
-        return "unsure", a, None  # 01/12/2026: 0.70-0.85 overclaims were faithful on golden; Luna decides
-    if a[worst] >= VERIFY_REJECT:
+    verdict = jev_editorial_route(a, accept_low_first=JEV_ACCEPT_LOW_FIRST)
+    if verdict == "reject":
+        worst = max(a, key=a.get)
         return "reject", a, f"Tóm tắt chưa được xác minh: Jev đánh giá {VERIFY_VI[worst]} ({a[worst]:.2f})"
-    if all(v <= VERIFY_ACCEPT for v in a.values()):
-        return "accept", a, None
-    return "unsure", a, None
+    return verdict, a, None
 
 
 def write_story(luna, story, verifier=None, jev=None, cache=None):
@@ -688,6 +762,7 @@ def write_story(luna, story, verifier=None, jev=None, cache=None):
         return dict(title=lead.get("title") or "", summary=MISSING, problems=["Chưa tóm tắt được: " + str(exc)],
                     verified_by="none")
     def verify(current):
+        current.pop("rejected_fields", None)
         problems = list(current["problems"])
         # 01/12/2026 (soft number check): when the only problem left is a number the code cannot find in the sources,
         # the verifier reads the sources instead of hiding at once (a number may be derived or spelled out there).
@@ -702,27 +777,42 @@ def write_story(luna, story, verifier=None, jev=None, cache=None):
             found, verified_by, answers = verify_story(verifier or luna, current), "luna", None
         if numbers_only:
             context["numbers_reviewed"] = problems
+            if found:
+                current.pop("rejected_fields", None)
             found = problems + found if found else []  # keep the number reason only when the verifier also rejects
         return found, verified_by, answers
 
     problems, verified_by, jev_answers = verify(context)
     if any(p.startswith("Tóm tắt chưa được xác minh:") for p in problems):
         try:
-            context.update(context["rewrite"](context["draft"], problems))
+            fields = context.get("rejected_fields")
+            context.update(context["rewrite"](context["draft"], problems, fields))
         except ModelError:
             pass  # preserve the failed verification result
         else:
             problems, verified_by, jev_answers = verify(context)
     draft = context["draft"]
+    country_trace, text_country = draft_country(context["first_draft"], draft, context["sources"])
     result = dict(title=draft["title_vi"] or lead.get("title") or "", summary=draft["summary_vi"] or MISSING,
                   specifications=draft["specifications"], feedback=draft["feedback"], quote=context["quote"],
-                  problems=problems, text_country=grounded_country(draft, context["pool"]),
+                  problems=problems, text_country=text_country, country_trace=country_trace,
+                  editorial_evidence=context["evidence_level"],
                   draft_evidence=dict(id=draft.get("evidence_id"), url=context["quote_url"], quote=context["quote"]),
                   verified_by=verified_by, jev_verify=jev_answers, draft_rewrites=context["rewrites"],
-                  numbers_reviewed=context.get("numbers_reviewed"), draft_shown=dict(
+                  numbers_reviewed=context.get("numbers_reviewed"), quote_rejects=context.get("quote_rejects") or None,
+                  draft_shown=dict(
                       title_vi=draft["title_vi"], summary_vi=draft["summary_vi"]))
-    if problems:  # keep the story, but never show text that failed a check (BRD 3.6: no information beyond the source)
-        result.update(title=fallback_title(lead, context.get("evidence")), summary=MISSING, specifications="", feedback="")
+    if problems:
+        rejected = context.get("rejected_fields")
+        invalid = rejected or EDITORIAL_FIELDS.keys()
+        for key, output, fallback in (("title_vi", "title", fallback_title(lead, context["evidence"])),
+                                      ("summary_vi", "summary", MISSING), ("specifications", "specifications", ""),
+                                      ("feedback", "feedback", "")):
+            if key in invalid:
+                result[output] = fallback
+        if rejected:
+            reason = problems[0].split(": ", 1)[-1]
+            result["problems"] = [f"{label} chưa được xác minh: {reason}" for key, label in EDITORIAL_FIELDS.items() if key in rejected]
     return result
 
 
@@ -746,14 +836,103 @@ def fallback_title(lead, evidence=None):
     return first if len(first) <= 140 else first[:139].rstrip() + "…"
 
 
-def grounded_country(draft, pool):
-    """The draft's country only when it is a known code and its quote is really in the sources."""
+def country_places(quote):
+    text = re.sub(r"#[^\s]+", " ", quote)
+    places = set(countries.mentions(text))
+    places.update(code for code, names in countries.COUNTRY_QUOTE_ALIASES.items()
+                  if any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.I) for name in names))
+    return places
+
+
+def country_proposal(draft, sources):
     code = (draft.get("country") or "").strip().upper()
     code = "GB" if code == "UK" else code
     quote = " ".join((draft.get("country_evidence") or "").split()).strip("\"'“”‘’«»「」『』 ").rstrip("….")
-    if code in countries.COUNTRIES and quote and quote in pool:
-        return dict(code=code, evidence=quote)
-    return None
+    url = next((url for url, text in sources.items() if quote and quote in text), None)
+    result = dict(code=code, evidence=quote, url=url)
+    if not code:
+        return dict(result, reason="no_code")
+    if code not in countries.COUNTRY_CODES:
+        return dict(result, reason="invalid_code")
+    if not url:
+        return dict(result, reason="quote_not_found" if quote else "no_quote")
+    mentions = country_places(quote)
+    if not mentions and code in countries.ISO_NAMES_VI:
+        name = countries.ISO_NAMES_VI[code]
+        if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", re.sub(r"#[^\s]+", " ", quote), re.I):
+            mentions.add(code)
+    reason = "multiple_places" if len(mentions) > 1 else "place_mismatch" if mentions - {code} else "grounded" if mentions else "weak_place"
+    return dict(result, reason=reason)
+
+
+def accepted_country(proposal):
+    if proposal["reason"] not in {"grounded", "weak_place"}:
+        return None
+    result = {key: proposal[key] for key in ("code", "evidence", "url")}
+    if proposal["reason"] == "weak_place":
+        result["unconfirmed"] = True
+    return result
+
+
+def grounded_country(draft, sources):
+    return accepted_country(country_proposal(draft, sources))
+
+
+def draft_country(first, final, sources):
+    initial = country_proposal(first, sources)
+    trace = {"draft": initial}
+    if first is final:
+        return trace, accepted_country(initial)
+    revised = country_proposal(final, sources)
+    trace["rewrite"] = revised
+    if initial["reason"] == "grounded" and revised["reason"] == "grounded" and initial["code"] != revised["code"]:
+        trace["conflict"] = True
+        return trace, None
+    chosen = initial if initial["reason"] == "grounded" and revised["reason"] != "grounded" else revised
+    return trace, accepted_country(chosen)
+
+
+COUNTRY_REVIEW_LIMIT = 24
+COUNTRY_REVIEW_PROMPT = """Xác định thị trường mà tin nói tới. Chỉ dùng các đoạn nguồn được cung cấp.
+Trả status single nếu có một nước, multiple nếu nội dung chính nói về nhiều thị trường, unknown nếu thiếu căn cứ.
+Với single, trả mã ISO alpha-2 và role là event, service, study hoặc market theo vai trò của địa danh.
+Nơi cơ quan báo chí đặt trụ sở, ngôn ngữ, tên thương hiệu và hashtag đứng riêng không đủ làm căn cứ.
+Với single hoặc multiple, trả source_id và country_evidence nguyên văn từ đúng một nguồn, nêu nơi diễn ra
+sự kiện, dịch vụ, địa điểm tuyển người tham gia nghiên cứu hoặc thị trường áp dụng. Có thể nêu tên cơ sở
+khi đoạn trích cho thấy đó là nơi diễn ra dịch vụ hoặc nghiên cứu. Với unknown, để trống các trường khác."""
+COUNTRY_REVIEW_SCHEMA = schema(status=STRING, country=STRING, role=STRING, source_id=STRING, country_evidence=STRING)
+
+
+def review_country(reviewer, story):
+    excerpts = {}
+    for record in [story["lead"], *story["members"]]:
+        text, level = evidence_for(record)
+        if level == "excerpt" and record["url"] not in excerpts:
+            excerpts[record["url"]] = " ".join(text.split())
+        if len(excerpts) == 5:
+            break
+    if not excerpts:
+        return {"reason": "no_excerpt", "country": None}
+    indexed = {f"S{i}": pair for i, pair in enumerate(excerpts.items(), 1)}
+    try:
+        answer = reviewer.ask("country_review", COUNTRY_REVIEW_PROMPT,
+                              [{"id": key, "text": text} for key, (_, text) in indexed.items()], COUNTRY_REVIEW_SCHEMA)
+    except ModelError:
+        return {"reason": "model_unavailable", "country": None}
+    source_id = answer.get("source_id")
+    url, text = indexed.get(source_id, (None, ""))
+    proposal = country_proposal(answer, {url: text} if url else {})
+    proposal["role"] = answer.get("role") or ""
+    proposal["status"] = answer.get("status") or ""
+    if proposal["status"] == "multiple" and proposal["url"] and len(country_places(proposal["evidence"])) > 1:
+        return {"reason": "multiple", "proposal": proposal, "country": None}
+    if proposal["status"] != "single":
+        return {"reason": "unknown", "proposal": proposal, "country": None}
+    if proposal["role"] not in {"event", "service", "study", "market"}:
+        return {"reason": "indirect_role", "proposal": proposal, "country": None}
+    reason = proposal["reason"]
+    return {"reason": reason, "proposal": proposal,
+            "country": accepted_country(proposal) if reason == "grounded" else None}
 
 
 class AuthorCountry:
@@ -867,31 +1046,86 @@ def _dotenv(name):
     return ""
 
 
+def country_hints(story, channel_country=None):
+    hints = {(record["country"], record["country_basis"]) for record in [story["lead"], *story["members"]]
+             if record.get("country") and record.get("country_basis") in countries.HINT_NOTE}
+    for basis, code in (("channel", channel_country(story["lead"]) if channel_country is not None else None),
+                        ("language", countries.language_country(story["lead"].get("language")))):
+        if code:
+            hints.add((code, basis))
+    return [dict(code=code, basis=basis) for code, basis in sorted(hints)]
+
+
 def story_country(story, author_country, channel_country=None):
-    """(code, basis). Order: collection rules on the lead, then on other members; the country the draft found in
-    the text (with a quote); research: the authors' country (OpenAlex); a YouTube video: its channel's country;
-    a language spoken mainly in one country."""
-    for record in [story["lead"]] + [r for r in story["members"] if r is not story["lead"]]:
+    """Prefer the location of the story over the route and the source's own location."""
+    records = [story["lead"], *story["members"]]
+    titles = {r["country"] for r in records if r.get("country") and r.get("country_basis") == "text_title"
+              and r.get("country_confidence") != "medium"}
+    if len(titles) > 1:
+        return None, "unknown"
+    if titles:
+        return next(iter(titles)), "text_title"
+    proposed = story.get("text_country")
+    if proposed and not proposed.get("unconfirmed"):
+        return proposed["code"], "text_model"
+    if proposed:
+        return proposed["code"], "text_hint"
+    uncertain_titles = {r["country"] for r in records if r.get("country") and r.get("country_basis") == "text_title"}
+    bodies = {r["country"] for r in records if r.get("country") and r.get("country_basis") == "text_body"}
+    if len(uncertain_titles | bodies) > 1:
+        return None, "unknown"
+    if uncertain_titles:
+        return next(iter(uncertain_titles)), "title_hint"
+    if bodies:
+        return next(iter(bodies)), "text_body"
+    for record in records:
+        basis = record.get("country_basis") or "rules"
         if record.get("country"):
-            # 01/12/2026 (golden country, week 23/11): "a country named in the first 1500 characters" was right 5/13
-            # times (a Taiwanese brand in a Shenyang article, Italy in a British story); the draft's country, which
-            # reads the whole text and quotes it, wins over it (10/13).
-            if record.get("country_basis") == "text_body" and story.get("text_country"):
-                return story["text_country"]["code"], "text_model"
-            return record["country"], record.get("country_basis") or "rules"
-    if story.get("text_country"):
-        return story["text_country"]["code"], "text_model"
+            return record["country"], basis
     lead = story["lead"]
     if lead.get("kind") == "research" and author_country:
         code = author_country(lead)
-        if code in countries.COUNTRIES:
+        if code in countries.COUNTRY_CODES:
             return code, "author"
-    if channel_country is not None:
-        code = channel_country(lead)
-        if code:
-            return code, "channel"
+    if channel_country is not None and (code := channel_country(lead)):
+        return code, "channel"
     code = countries.language_country(lead.get("language"))
     return (code, "language") if code else (None, "unknown")
+
+
+DIRECT_COUNTRY_BASES = {"text_title", "text_model", "review_model"}
+
+
+def previous_country_labels(folder, snapshot):
+    manifest = folder / "manifest.json"
+    decisions = folder / "decisions.json"
+    if not manifest.is_file() or not decisions.is_file():
+        return {}
+    if json.loads(manifest.read_text(encoding="utf8")).get("snapshot_sha256") != hashlib.sha256(snapshot.read_bytes()).hexdigest():
+        return {}
+    return {row["item_id"]: row for row in json.loads(decisions.read_text(encoding="utf8")) if row.get("country")}
+
+
+def review_country_batch(stories, reviewer, previous, workers):
+    candidates = []
+    for story in stories:
+        old = previous.get(story["item_id"], {})
+        lost = bool(old.get("country") and not story["country"] and old.get("member_ids") == story.get("member_ids"))
+        trace = story.setdefault("country_trace", {})
+        if lost:
+            trace["previous"] = {"code": old["country"], "basis": old["country_basis"]}
+        if story["country_basis"] not in DIRECT_COUNTRY_BASES and any(evidence_for(r)[1] == "excerpt" for r in story["members"]):
+            candidates.append((lost, bool(trace.get("conflict")), not story["country"], story))
+    selected = [item[-1] for item in sorted(candidates, key=lambda item: item[:3], reverse=True)[:COUNTRY_REVIEW_LIMIT]]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for story, decision in zip(selected, pool.map(lambda s: review_country(reviewer, s), selected)):
+            story["country_trace"]["review"] = decision
+            if decision["country"]:
+                resolved = decision["country"]
+                story.update(country=resolved["code"], country_basis="review_model", text_country=resolved)
+            elif decision["reason"] == "multiple":
+                story.update(country=None, country_basis="multiple")
+    return len(candidates), len(selected)
 
 
 def country_cell(code, basis):
@@ -1041,8 +1275,34 @@ FOREIGN_CHAR = re.compile(f"[{FOREIGN_SCRIPT}]")
 # A Vietnamese word running straight into another script ("làmพ่อแม่", "Miזם"); a brand such as "熊猫布布Pro" is fine.
 LATIN_WORD = "A-Za-zÀ-ɏḀ-ỿ"
 GLUED = re.compile(f"[{LATIN_WORD}]+[{FOREIGN_SCRIPT}]+")
+GLUED_SOURCE_NAME = re.compile(rf"(?<![{LATIN_WORD}])(tại|ở|của|với|từ)([{FOREIGN_SCRIPT}]+)\s+\(([A-Za-z][^()\n]{{0,48}})\)", re.IGNORECASE)
 VN_MARKED = set("đĐ") | {chr(c) for c in range(0x00c0, 0x1f00)
                          if chr(c).isalpha() and len(unicodedata.normalize("NFD", chr(c))) > 1}
+
+
+# The prompt calls the source "evidence"; drafts of 23/11/2026 wrote "Theo evidence, …" and "Evidence nêu …".
+EVIDENCE_WORD = re.compile(r"\b(theo|trong|của)?(\s*)\bevidence\b(?=\s*(?:,|nêu|cho biết|ghi|mô tả|đề cập|nói|có))",
+                           re.IGNORECASE)
+
+
+def plain_source_word(text):
+    """Replace the prompt's word "evidence" with "bài viết" where a draft used it as a Vietnamese noun."""
+    def replace(match):
+        lead, space = match.group(1), match.group(2)
+        if lead:
+            return lead + space + "bài viết"
+        start = not text[:match.start()].strip() or text[:match.start()].rstrip().endswith((".", "!", "?", ":"))
+        return space + ("Bài viết" if start else "bài viết")
+    return EVIDENCE_WORD.sub(replace, text)
+
+
+def normalize_editorial_names(text, source):
+    """Separate a glued Vietnamese word from a source name with an existing Latin rendering."""
+    def replace(match):
+        connector, original, alias = match.groups()
+        return f"{connector} {alias} ({original})" if original in source else match.group()
+
+    return GLUED_SOURCE_NAME.sub(replace, text)
 
 
 def script_problems(draft, source=None):
@@ -1102,7 +1362,8 @@ def scopes_of(a):
 def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, workers=8, snapshot_dir=WEEKLY,
           cache=None, gated=None, author_country=None, channel_country=None, previous_top=None,
           variant=OFFICIAL_VARIANT, shadow_jev=None,
-          selective_scope=True, scope_jev=None, parallel_a=False, sjf_only=False, detail_jev=None):
+          selective_scope=True, scope_jev=None, parallel_a=False, sjf_only=False, detail_jev=None, export=None,
+          floor_usefulness=screen.FLOOR_USEFULNESS, country_reviewer=None):
     """variant "v1": the report as sent until 19/11/2026. "v2" (docs/Jev Usage Review 2026-11-18.md): Jev also merges
     news stories (J2) and checks summaries before Luna (J1); battery screen-v2 adds the re-rank Nouls (J3, ranking R5,
     used for the file) and the ad-gain Noul (J4). "v3" (official from 19/11/2026, docs/System Upgrade 2026-11-19.md):
@@ -1130,7 +1391,8 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     stage_calls = defaultdict(list)
     clients = {id(client): client for client in (jev, detail_jev, shadow_jev, scope_jev if selective_scope else None)
                if client is not None}
-    call_lists = {id(client.calls): client.calls for client in (*clients.values(), luna)}
+    luna_clients = [luna] + ([country_reviewer] if country_reviewer is not None and country_reviewer is not luna else [])
+    call_lists = {id(client.calls): client.calls for client in (*clients.values(), *luna_clients)}
     call_offsets = {key: len(calls) for key, calls in call_lists.items()}
     active_stage = None
     stage_started = perf_counter()
@@ -1228,7 +1490,8 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
     a_window = a_window if parallel_a and len(a_window) == 2 else None
     detail_started = perf_counter()
     if v4:
-        detail_and_floor(detail_jev, luna, [s for s in fresh_stories if s["route"] == "keep"], cache, workers, a_window=a_window)
+        detail_and_floor(detail_jev, luna, [s for s in fresh_stories if s["route"] == "keep"], cache, workers,
+                         a_window=a_window, floor_usefulness=floor_usefulness)
     detail_ms = round((perf_counter() - detail_started) * 1000)
     a_only = []
     a_scope_calls = a_scope_luna_calls = a_scope_ms = 0
@@ -1306,6 +1569,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
                 story["scores"].update(official_scores)
 
     mark("write", "Viết & kiểm chứng tóm tắt", kept=len(kept))
+    add_editorial_abstracts(kept, usable)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         conflicts = list(pool.map(lambda s: contradiction(detail_jev, s, cache), kept))
         written = list(pool.map(lambda s: write_story(luna, s, jev=detail_jev if jev_checks else None, cache=cache), kept))
@@ -1315,6 +1579,9 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             story["flags"].append("Các nguồn nêu giá trị khác nhau")
         story.update(text)
         story["flags"] += text["problems"]
+        if story["evidence"] == "title" and text.get("editorial_evidence") == "excerpt":
+            story["evidence"] = "excerpt"
+            story["flags"].remove("Chỉ có tiêu đề")
     mark("classify", "Quốc gia", kept=len(kept))
     if channel_country is None and author_country_default:
         channel_country = YouTubeChannels()
@@ -1324,6 +1591,20 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         countries_found = list(pool.map(lambda s: story_country(s, author_country, channel_country), kept))
     for story, (code, basis) in zip(kept, countries_found):
         story.update(country=code, country_basis=basis)
+    country_review_stats = None
+    if country_reviewer is not None:
+        baseline = Path(out_dir or OUT / str(monday))
+        if not (baseline / "manifest.json").is_file() and Path(snapshot_dir).resolve() == ROOT / "data" / "weekly-analysis":
+            baseline = ROOT / "reports" / "weekly-analysis" / str(monday)
+        eligible, reviewed = review_country_batch(kept, country_reviewer, previous_country_labels(baseline, snapshot), workers)
+        country_review_stats = dict(eligible=eligible, reviewed=reviewed)
+    for story in kept:
+        basis = story["country_basis"]
+        status = ("multiple" if basis == "multiple" else "unknown" if not story["country"]
+                  else "verified" if basis in DIRECT_COUNTRY_BASES else "estimated")
+        story["country_status"] = status
+        if status == "unknown" or basis in countries.HINT_NOTE:
+            story["country_hints"] = country_hints(story, channel_country)
 
     mark("rank", "Xếp hạng", kept=len(kept))
     rankings = {}
@@ -1467,6 +1748,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         gated = gated_counts(window.get("window_from", ""), window.get("snapshot_at", "9999"))
     overview = sheet2(records, extra, outcome, ranked, window, gated)
     jev_calls = [call for client in clients.values() for call in client.calls]
+    luna_calls = [call for client in luna_clients for call in client.calls]
     manifest = dict(week=str(monday), built_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     snapshot=snapshot.name, snapshot_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(),
                     rubric=SPEC, battery=(screen.BATTERY_V4 if v4 else screen.BATTERY_V3 if v3 else screen.BATTERY_V2 if v2
@@ -1479,13 +1761,16 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
                                                     and s.get("summary", "").strip() not in ("", MISSING) for s in kept)),
                     jev_errors=sum(1 for c in jev_calls if c.get("status") != "ok"),
                     call_limit_hits=dict(jev=sum(len(getattr(c, "refused", ())) for c in clients.values()),
-                                         luna=len(getattr(luna, "refused", ()))),
-                    thresholds=(dict(screen.THRESHOLDS_V4, owner_rules=screen.OWNER_RULE_AT, floor_usefulness=screen.FLOOR_USEFULNESS)
+                                         luna=sum(len(getattr(c, "refused", ())) for c in luna_clients)),
+                    thresholds=(dict(screen.THRESHOLDS_V4, owner_rules=screen.OWNER_RULE_AT, floor_usefulness=floor_usefulness)
                                 if v4 else screen.THRESHOLDS),
                     sg_moved=sg_moved, email_held=email_held, stories=len(story_list), in_file=len(ranked),
                     routes=dict(Counter(s["route"] for s in fresh_stories)), luna_classify=len(to_luna),
-                    rankings=rankings, cost_usd=dict(jev=_usd(jev_calls), luna=_usd(luna.calls)),
-                    calls=dict(jev=len(jev_calls), luna=len(luna.calls)), langfuse=telemetry.status(), overview=overview)
+                    rankings=rankings, cost_usd=dict(jev=_usd(jev_calls), luna=_usd(luna_calls)),
+                    calls=dict(jev=len(jev_calls), luna=len(luna_calls)), langfuse=telemetry.status(), overview=overview)
+    if country_review_stats is not None:
+        manifest["country_review"] = {**country_review_stats, "outcomes": dict(Counter(
+            s.get("country_trace", {}).get("review", {}).get("reason") for s in kept if "review" in s.get("country_trace", {})))}
     if sjf_only:
         manifest["score_coverage"] = dict(scored=sum(row["score"] is not None for row in rows), total=len(rows))
         overview["score_coverage"] = manifest["score_coverage"]
@@ -1508,19 +1793,24 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
                           scores=s.get("scores"), j3b=s.get("j3b"), jev_error=s.get("jev_error"),
                           flags=s.get("flags"), title=s.get("title") or s["lead"].get("title"),
                           original_title=s["lead"].get("title"), member_ids=s["member_ids"], duplicate_of=s.get("duplicate_of"),
+                          editorial_member_ids=[item_id(record) for record in s.get("editorial_sources", ())],
                           country=s.get("country"), country_basis=s.get("country_basis"),
-                          country_evidence=(s.get("text_country") or {}).get("evidence"),
+                          country_evidence=(s.get("text_country") or {}).get("evidence") if s.get("country_basis") in {"text_model", "text_hint", "review_model"} else None,
+                          country_evidence_url=(s.get("text_country") or {}).get("url") if s.get("country_basis") in {"text_model", "text_hint", "review_model"} else None,
+                          country_hints=s.get("country_hints"), country_status=s.get("country_status"),
+                          country_trace=s.get("country_trace"),
                           dimension=s.get("dimension"), scopes=s.get("scopes"),  # 26/11/2026: golden dimension task
                           merged_from=s.get("merged_from"), verified_by=s.get("verified_by"),
                           jev_verify=s.get("jev_verify"), draft_shown=s.get("draft_shown"),
-                          draft_evidence=s.get("draft_evidence"),
-                          problems=s.get("problems"), scope_review=s.get("scope_review"),
+                          draft_evidence=s.get("draft_evidence"), quote_rejects=s.get("quote_rejects"),
+                          problems=s.get("problems"),
+                          summary_published=bool(s.get("summary") and s["summary"] != MISSING), scope_review=s.get("scope_review"),
                           **({"ranking_a": s.get("a_vote"), "ranking_a_country": s.get("a_country")} if parallel_a else {}))
                      for s in fresh_stories]
     if merges:
         (folder / "merges.json").write_text(json.dumps(merges, ensure_ascii=False, indent=1), encoding="utf-8")
     (folder / "decisions.json").write_text(json.dumps(decisions_out, ensure_ascii=False, indent=1), encoding="utf-8")
-    write_files(folder, monday, rows, overview, manifest)
+    (export or write_files)(folder, monday, rows, overview, manifest)
     mark(None)
     manifest["stage_ms"] = {key: round(ms) for key, ms in stage_ms.items()}
     manifest["stage_model_costs"] = {
@@ -2093,7 +2383,7 @@ def write_summary_sheet(sheet, monday, rows, overview, manifest, period):
     _print_setup(sheet, f"MediReport · Tổng hợp kỳ {period}", landscape=False)
 
 
-def write_files(folder, monday, rows, overview, manifest):
+def workbook_bytes(monday, rows, overview, manifest):
     book = Workbook()
     period = _period(monday)[1]
     book.properties.title = f"MediReport · Báo cáo {period_word(monday)} {period}"
@@ -2107,14 +2397,19 @@ def write_files(folder, monday, rows, overview, manifest):
     else:  # owner 01/12/2026: a week with no news attaches "Tổng hợp kỳ" only, as the e-mail says
         sheet.title = "Tổng hợp kỳ"
         write_summary_sheet(sheet, monday, rows, overview, manifest, period)
-    with NamedTemporaryFile(dir=folder, suffix=".xlsx", delete=False) as temporary:
-        path = Path(temporary.name)
-    try:
-        book.save(path)
-        attachment = path.read_bytes()
-    finally:
-        path.unlink(missing_ok=True)
-    save_atomic(folder / "BC53.xlsx", attachment)
+    with BytesIO() as output:
+        book.save(output)
+        return output.getvalue()
+
+
+def write_workbook(folder, monday, rows, overview, manifest, filename="BC53.xlsx"):
+    attachment = workbook_bytes(monday, rows, overview, manifest)
+    save_atomic(folder / filename, attachment)
+    return attachment
+
+
+def write_files(folder, monday, rows, overview, manifest):
+    attachment = write_workbook(folder, monday, rows, overview, manifest)
     save_atomic(folder / "BC53.eml", compose_email(monday, rows, overview, attachment).as_bytes())
 
 
@@ -2227,7 +2522,7 @@ def email_text(monday, rows, overview):
     return "\n".join(lines)
 
 
-def story_rows_html(rows):
+def story_rows_html(rows, *, metadata=_meta):
     """Table rows (STT · Nội dung · Thông tin) of the weekly email; reused by personal schedule emails."""
     from html import escape
     trs = []
@@ -2241,7 +2536,7 @@ def story_rows_html(rows):
         note_html = (f"<div style=\"margin-top:6px;font-size:12px;color:#9a5b00;\">Cần kiểm tra: {escape(note)}</div>"
                      if note else "")
         meta = "".join(f"<div style=\"margin-bottom:4px;\"><span style=\"color:#8a93a3;\">{escape(k)}</span><br>"
-                       f"{escape(v)}</div>" for k, v in _meta(row))
+                       f"{escape(v)}</div>" for k, v in metadata(row))
         shade = "#ffffff" if index % 2 else "#f7f9fc"
         trs.append(
             f"<tr style=\"background:{shade};\">"
@@ -2255,7 +2550,19 @@ def story_rows_html(rows):
     return trs
 
 
-def email_document(preheader, kicker, title, period_line, body):
+def story_table_html(rows, *, metadata=_meta):
+    th = ("padding:8px;font-size:12px;font-weight:bold;color:#5b6475;text-align:left;"
+          "border-bottom:2px solid #1f2a44;")
+    return (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        'style="border-collapse:collapse;border:1px solid #e3e8f0;">'
+        f'<tr class="bc-head" style="background:#f0f3f8;"><th style="{th}text-align:center;">STT</th>'
+        f'<th style="{th}">Nội dung</th><th class="bc-meta-h" style="{th}">Thông tin</th></tr>'
+        f'{"".join(story_rows_html(rows, metadata=metadata))}</table>'
+    )
+
+
+def email_document(preheader, kicker, title, period_line, body, *, disclaimer=DISCLAIMER):
     """Email shell shared by the weekly report and personal schedules: navy header, white card, disclaimer footer."""
     from html import escape
     font = "font-family:Arial,'Segoe UI',Helvetica,sans-serif;"
@@ -2284,7 +2591,7 @@ def email_document(preheader, kicker, title, period_line, body):
         f"<div style=\"font-size:13px;color:#dfe6f2;margin-top:4px;\">{escape(period_line)}</div></td></tr>"
         f"<tr><td style=\"padding:20px 22px 22px;\">{body}</td></tr>"
         "<tr><td style=\"padding:14px 22px;border-top:1px solid #e3e8f0;font-size:12px;color:#8a93a3;"
-        f"line-height:1.5;\">{escape(DISCLAIMER)}<br>{escape(AUTO_NOTE)}</td></tr>"
+        f"line-height:1.5;\">{escape(disclaimer)}<br>{escape(AUTO_NOTE)}</td></tr>"
         "</table></td></tr></table></body></html>")
 
 
@@ -2304,18 +2611,11 @@ def email_html(monday, rows, overview):
         head, dims = _overview_line(rows, overview)
         top, score_note = _email_selection(rows, overview)
         score_html = f'<p style="{p}">{escape(score_note)}</p>' if score_note else ""
-        trs = story_rows_html(top)
         dims_html = (f"<p style=\"margin:0 0 6px;font-size:13px;color:#5b6475;\">Số tin theo nhóm: "
                      f"{escape(' · '.join(dims))}.</p>" if dims else "")
-        th = ("padding:8px;font-size:12px;font-weight:bold;color:#5b6475;text-align:left;"
-              "border-bottom:2px solid #1f2a44;")
         top_html = (
             f"<h2 style=\"font-size:16px;color:#1f2a44;margin:20px 0 8px;\">{len(top)} tin điểm cao nhất kỳ này</h2>"
-            "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "
-            "style=\"border-collapse:collapse;border:1px solid #e3e8f0;\">"
-            f"<tr class=\"bc-head\" style=\"background:#f0f3f8;\"><th style=\"{th}text-align:center;\">STT</th>"
-            f"<th style=\"{th}\">Nội dung</th><th class=\"bc-meta-h\" style=\"{th}\">Thông tin</th></tr>"
-            f"{''.join(trs)}</table>"
+            f"{story_table_html(top)}"
         ) if top else ""
         body = (
             f"{greeting}<p style=\"{p}\">Hệ thống MediReport xin gửi Anh/Chị báo cáo xu hướng thị trường ở cữ và chăm sóc "
@@ -2404,6 +2704,8 @@ def main():
         luna = CachedModel(Luna(env("OPENAI_API_KEY"), max_calls=limit), ROOT / "data" / "luna_cache.jsonl")
         scope_jev = detail_jev = None
         sjf_only = args.variant == OFFICIAL_VARIANT and not args.backcut
+        country_reviewer = (CachedModel(Luna(env("OPENAI_API_KEY"), max_calls=COUNTRY_REVIEW_LIMIT),
+                                         ROOT / "data" / "country_review_cache.jsonl") if sjf_only and not custom else None)
         if args.judge == "luna":
             import screen_luna
             judge = screen_luna.make_judge(env("OPENAI_API_KEY"), max_calls=limit)
@@ -2425,7 +2727,7 @@ def main():
             folder, manifest = build(monday, jev=judge, luna=luna, out_dir=folder, cache=cache, variant=args.variant,
                                      snapshot_dir=snapshot_dir, history=set() if custom else None,
                                      scope_jev=scope_jev, selective_scope=scope_jev is not None,
-                                     sjf_only=sjf_only, detail_jev=detail_jev)
+                                     sjf_only=sjf_only, detail_jev=detail_jev, country_reviewer=country_reviewer)
             trace.output = dict(folder=folder.name, in_file=manifest["in_file"], routes=manifest["routes"],
                                 cost_usd=manifest["cost_usd"], calls=manifest["calls"],
                                 call_limit_hits=manifest["call_limit_hits"],

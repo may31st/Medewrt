@@ -13,7 +13,7 @@ class Routes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "sources.json"
             path.write_text(json.dumps({
-                "S09-a": {"mode": "bluesky_search"}, "S13-tt": {"mode": "tikhub_tiktok"},
+                "S09-a": {"mode": "bluesky_search"}, "S13-tt": {"mode": "apify_tiktok"},
                 "D05-brave": {"mode": "brave_web"},
                 "D13-bing": {"mode": "bing_news"}, "S20-apify": {"mode": "openalex", "token_env": "BC53_APIFY_TOKEN"},
             }), encoding="utf-8")

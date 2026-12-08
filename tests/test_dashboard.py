@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+import country_catalog as catalog
 import dashboard_data as D
 import dashboard_server as S
 
@@ -255,7 +256,41 @@ class Data(unittest.TestCase):
     def test_overview_trend_starts_in_september_unless_all_is_selected(self):
         self.assertTrue(all(row["start"] >= "2026-09-01" for row in D.overview("latest")["trend"]))
         self.assertTrue(all(row["month"] >= "2026-09" for row in D.overview("latest")["trend_months"]))
-        self.assertIn("2026-03", [row["month"] for row in D.overview("all")["trend_months"]])
+        overview = D.overview("all")
+        self.assertIn("2026-03", [row["month"] for row in overview["trend_months"]])
+        expected = [(week, story["id"]) for week in overview["mondays"][:3]
+                    for story in D.bundle(week, analysis=True)["stories"][:1]]
+        self.assertEqual([(story["week"], story["id"]) for story in overview["top"]], expected)
+
+    def test_history_rebuild_wins_over_analysis_replay(self):
+        week = "2026-10-26"
+        files = ("manifest.json", "decisions.json", "BC53.xlsx")
+        with TemporaryDirectory() as tmp:
+            reports = Path(tmp)
+            for name in (D.HISTORY_REBUILD, "backcut-v3", "weekly-analysis"):
+                folder = reports / name / week
+                folder.mkdir(parents=True)
+                for f in files:
+                    (folder / f).write_text("{}", encoding="utf-8")
+            with mock.patch.object(D, "REPORTS", reports):
+                self.assertEqual(D.week_folder(week)[0], reports / D.HISTORY_REBUILD / week)
+                self.assertIsNone(D.analysis_week_folder(week))
+                (reports / D.HISTORY_REBUILD / week / "BC53.xlsx").unlink()
+                self.assertEqual(D.analysis_week_folder(week), reports / "weekly-analysis" / week)
+
+    def test_sent_week_shows_history_rebuild_as_its_replay(self):
+        week = "2026-11-02"
+        files = ("manifest.json", "decisions.json", "BC53.xlsx")
+        with TemporaryDirectory() as tmp:
+            reports = Path(tmp)
+            for name in ("weekly", D.HISTORY_REBUILD, "weekly-analysis"):
+                folder = reports / name / week
+                folder.mkdir(parents=True)
+                for f in files:
+                    (folder / f).write_text("{}", encoding="utf-8")
+            with mock.patch.object(D, "REPORTS", reports):
+                self.assertEqual(D.week_folder(week), (reports / "weekly" / week, "official"))
+                self.assertEqual(D.analysis_week_folder(week), reports / D.HISTORY_REBUILD / week)
 
     def test_overview_trend_keeps_collection_without_a_report_and_clips_first_week(self):
         with TemporaryDirectory() as tmp:
@@ -274,7 +309,10 @@ class Data(unittest.TestCase):
             path.with_suffix(".manifest.json").write_text(json.dumps({
                 "origin": "history_backfill", "window_until": "2026-09-07T00:00:00+07:00", "records": 2,
             }), encoding="utf-8")
-            with mock.patch.object(D, "OVERVIEW_BACKFILL_DIRS", (free, brave), create=True):
+            # The real 31/08 rebuild must not stand in for the "no report" week this test needs.
+            sources = tuple(s for s in D.WEEK_SOURCES if s[0] != "dashboard-history-2026-09-01")
+            with mock.patch.object(D, "OVERVIEW_BACKFILL_DIRS", (free, brave), create=True), \
+                    mock.patch.object(D, "WEEK_SOURCES", sources):
                 overview = D.overview("latest")
         week = next(row for row in overview["trend"] if row["monday"] == "2026-08-31")
         self.assertEqual((week["start"], week["collected"], week["in_file"]), ("2026-09-01", 2, None))
@@ -304,7 +342,34 @@ class Data(unittest.TestCase):
         }):
             trend = D.overview("latest")["trend"]
         week = next(row for row in trend if row["monday"] == "2026-11-02")
-        self.assertEqual(week["collected"], len(report_rows) + 1)
+        # Every report version of the week counts (the sent one and the rebuild shown since 08/12/2026).
+        report_urls = D._week_report_urls("2026-11-02")
+        self.assertTrue({r["url"] for r in report_rows.values()} <= report_urls)
+        self.assertEqual(week["collected"], len(report_urls) + 1)
+
+    def test_every_page_has_a_bottleneck_answer(self):
+        # app.js asks /api/bottlenecks for every page it opens; a page missing here answered 400 (review, 08/12).
+        import re
+        html = (D.ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
+        pages = set(re.findall(r'data-page="([a-z]+)"', html))
+        self.assertIn("review", pages)
+        with mock.patch.object(D, "periods", return_value={"latest": None, "weeks": [], "months": []}):
+            for page in sorted(pages):
+                try:
+                    D.bottlenecks(page)
+                except ValueError:
+                    self.fail(f"bottlenecks has no entry for page {page}")
+                except Exception:  # noqa: BLE001 - only the page list is under test here
+                    pass
+
+    def test_week_across_overview_start_belongs_to_september(self):
+        self.assertEqual(D._overview_start("2026-08-31"), "2026-09-01")
+        self.assertEqual(D._overview_start("2026-09-07"), "2026-09-07")
+        self.assertEqual(D._overview_start("2026-08-24"), "2026-08-24")
+        listed = [dict(monday="2026-09-07", kind="rebuilt"), dict(monday="2026-08-31", kind="rebuilt")]
+        with mock.patch.object(D, "weeks", return_value=listed):
+            self.assertEqual(D.periods()["months"], ["2026-09"])
+            self.assertEqual(D._period("month:2026-09")[0], ["2026-09-07", "2026-08-31"])
 
     @requires_weekly_reports
     def test_overview_keeps_report_collection_totals_after_november_8(self):
@@ -386,8 +451,7 @@ class Billing(unittest.TestCase):
                                "b": dict(used=0.5, ceiling=4.5, plan=5.0, cycle_end="2026-12-31T23:59:59Z"),
                                "c": dict(error="không đọc được Apify")})
         self.assertEqual((total["name"], total["used"], total["ceiling"], total["cycle_end"]), ("Apify", 1.5, 9.0, "2026-12-18T23:59:59Z"))
-        self.assertEqual(D.billing_of({"mode": "tikhub_tiktok"})[0], "paid")
-        self.assertEqual(D.billing_of({"mode": "tikhub_tiktok", "access": "restricted"})[0], "inactive")
+        self.assertEqual(D.billing_of({"mode": "apify_tiktok", "access": "restricted"}), ("paid", "Apify"))
         self.assertEqual(D.billing_of({"mode": "brave_web"})[0], "free")
         self.assertEqual(D.billing_of({"mode": "rss"}), ("free", None))
         self.assertEqual(D.billing_of({"mode": "youtube_search"})[0], "free")
@@ -437,6 +501,49 @@ class CountryCatalog(unittest.TestCase):
 
     def points(self, profile):
         return next(sec["points"] for sec in profile["sections"] if sec["name"] == self.policy)
+
+    def test_centre_rules_skip_generic_names_and_read_calls_as_proposals(self):
+        def first(title):
+            story = dict(id="x", title=title, specifications="", summary="s", dimension="Dịch vụ mới", themes=[],
+                         week="2026-11-09", published="2026-11-10")
+            c = next(catalog._candidates(story))
+            return c["section"], c["name"], c["context"], c["status"]
+
+        self.assertEqual(first("Nghị viên Lee Sun-hwa kêu gọi mở trung tâm ở cữ công lập tại Gwangju"),
+                         (catalog.POLICY, "Trung tâm ở cữ công lập", "Địa phương: Gwangju", "Đề xuất"))
+        self.assertEqual(first("Sản phụ kể trải nghiệm ở trung tâm ở cữ La Henne ở Pyeongtaek")[:3],
+                         (catalog.SERVICES, "La Henne", "Địa phương: Pyeongtaek"))
+        self.assertEqual(first("Mẹ bỉm ở trung tâm ở cữ công lập ở Busan")[1], "")
+
+    def test_picker_counts_use_profile_stories(self):
+        page = D.country_profile(self.country)
+        self.assertEqual(page["choices"], [{"name": self.country, "total": 3}])
+        self.assertEqual(page["choices"][0]["total"], page["stats"]["total"])
+
+    def test_only_admin_may_edit_profile(self):
+        from email.message import Message
+        from io import BytesIO
+        from types import SimpleNamespace
+
+        def send(role):
+            handler = object.__new__(S.Dashboard)
+            body = json.dumps({"country": self.country}).encode()
+            handler.path, handler.rfile = "/api/profile", BytesIO(body)
+            handler.headers = Message()
+            for key, value in (("Host", "localhost:8768"), ("Origin", "http://localhost:8768"),
+                               ("Content-Type", "application/json"), ("Content-Length", str(len(body)))):
+                handler.headers[key] = value
+            handler.server = SimpleNamespace(server_port=8768)
+            handler.guard = lambda *_: {"role": role}
+            captured = []
+            handler.send_json = lambda payload, status=200, headers=(): captured.append(status)
+            handler.do_POST()
+            return captured[0]
+
+        self.assertEqual(send("staff"), 403)
+        self.assertFalse(D.PROFILE_PATH.exists())
+        self.assertEqual(send("admin"), 200)
+        self.assertTrue(D.PROFILE_PATH.exists())
 
     def test_backfill_groups_old_reports_and_preserves_scope(self):
         profile = self.build()
@@ -692,6 +799,17 @@ class Pipeline(unittest.TestCase):
         self.assertNotIn("Nội dung khác", rendered)
         self.assertNotIn("Tài liệu khác", rendered)
 
+    def test_pipeline_guide_reads_the_slide_heading(self):
+        # 08/12/2026: the guide is now slides; /pipeline-guide returned 404 because "#### Pipeline" was gone.
+        markdown = ("#### Slide 03 · Khác\n\nKhông lấy\n\n#### Slide 04 · Pipeline xử lý một kỳ\n\n**Lời nói**\n\nTám khâu."
+                    "\n\n<details>\n<summary>Chi tiết</summary>\n\nThêm số.\n\n</details>\n\n#### Slide 05 · Golden\n\nKhông lấy")
+        rendered = S.pipeline_guide_html(markdown)
+        self.assertIn("Tám khâu.", rendered)
+        self.assertIn("<h2>Chi tiết</h2>", rendered)
+        self.assertIn("Thêm số.", rendered)
+        self.assertNotIn("Không lấy", rendered)
+        self.assertNotIn("details", rendered)
+
     @requires_weekly_reports
     def test_every_stage_has_method_steps_results_and_sourced_comparisons(self):
         data = D.pipeline()
@@ -781,6 +899,19 @@ def test_dashboard_report_list_paginates_across_weeks_and_retrieves_detail():
     assert detail['evidence'] == {'source': 'detail'}
 
 
+def test_analysis_folder_accepts_an_archived_report_week(tmp_path, monkeypatch):
+    monkeypatch.setattr(D, "REPORTS", tmp_path)
+    week = "2026-10-26"
+    archive = tmp_path / "backcut-v3" / week
+    replay = tmp_path / "weekly-analysis" / week
+    for folder in (archive, replay):
+        folder.mkdir(parents=True)
+        for name in ("manifest.json", "decisions.json", "BC53.xlsx"):
+            (folder / name).touch()
+    assert D.week_folder(week) == (archive, "rebuilt")
+    assert D.analysis_week_folder(week) == replay
+
+
 def test_weekly_analysis_updates_overview_and_report_but_keeps_published_email(tmp_path, monkeypatch):
     from openpyxl import Workbook
     import chatbot
@@ -834,7 +965,10 @@ def test_weekly_analysis_updates_overview_and_report_but_keeps_published_email(t
     assert overview["kpis"][0]["value"] == 6
     assert overview["trend"][-1]["in_file"] == 6
     assert D.trends(week)["stories"] == 6
-    assert D.country_trends()["detail"]["total"] == 6
+    countries = D.country_trends()
+    assert countries["detail"]["total"] == 6
+    assert [s["id"] for s in countries["detail"]["recent"][:2]] == ["replay-0", "replay-1"]  # highest score first
+    assert countries["countries"][0]["share"] == 100.0
     report = S.report_list({"weeks": week})
     assert report["total"] == 6
     assert report["weeks"][0]["collected"] == 8
@@ -913,6 +1047,20 @@ def test_dashboard_trends_include_findings_for_resolved_week():
     overview.assert_called_once_with("week:2026-11-23")
 
 
+def test_trends_page_compares_rise_with_the_same_base_as_the_table():
+    import dashboard_server as S
+
+    trend = {"week": "2026-11-23", "stories": 566, "base_stories": 1422, "base_weeks": ["a", "b", "c", "d"],
+             "rising_countries": [{"name": "Hàn Quốc", "delta": 11.0, "count": 119, "base_count": 142}]}
+    findings = [{"text": "Hàn Quốc có nhiều tin nhất."}, {"text": "Tỷ trọng tăng nhiều nhất so với kỳ trước: Hàn Quốc"}, {"text": "Khác"}]
+    with mock.patch.object(S.data, "trends", return_value=trend):
+        with mock.patch.object(S.data, "overview", return_value={"findings": findings}):
+            texts = [f["text"] for f in S.trends_page(None)["findings"]]
+    assert texts[0] == "Hàn Quốc có nhiều tin nhất." and texts[2] == "Khác"
+    assert texts[1] == ("Tỷ trọng tăng nhiều nhất so với 4 tuần có dữ liệu trước đó: Hàn Quốc, từ 10% (142/1422 tin) "
+                        "lên 21% (119/566 tin).")
+
+
 def test_dashboard_json_gzip_negotiation():
     import gzip
     handler = object.__new__(S.Dashboard)
@@ -956,3 +1104,51 @@ def test_windows_once_task_note_names_its_step(monkeypatch):
     notes = {t["name"]: t["note"] for t in D.schedules()["tasks"]}
     assert notes["BC53 weekly cut-off once 2026-11-30"] == "Thu thập và chốt dữ liệu một lần"
     assert notes["BC53 report once 2026-11-20"] == "Gửi báo cáo một lần"
+
+
+def test_service_price_helpers_keep_ranges_and_skip_non_service_amounts():
+    row = {"amounts": ["15.000 nhân dân tệ"], "text": "Gói 28 ngày giá 3.600–15.000 nhân dân tệ."}
+    assert D._with_ranges(row)["amounts"] == ["3.600–15.000 nhân dân tệ"]
+    row = {"amounts": ["US$2,250", "US$4,500"], "text": "Giá từ US$2,250 tới 2,250–US$4,500 mỗi tháng."}
+    assert D._with_ranges(row)["amounts"] == ["2,250–US$4,500"]
+    assert D.NOT_SERVICE_PRICE.search("Bảo hiểm chi trả 80% chi phí")
+    assert D.NOT_SERVICE_PRICE.search("Học phí khóa đào tạo bảo mẫu")
+    assert not D.NOT_SERVICE_PRICE.search("Gói hai tuần ở trung tâm giá 2,16 triệu won")
+    assert D._currency("1,5 triệu won") == "won" and D._currency("NT$120.000") == "Đài tệ" and D._currency("12.000 tệ") == "nhân dân tệ"
+
+
+@requires_weekly_reports
+def test_dimension_finding_says_majority_only_above_half():
+    # UX review 08/12/2026: 40% is the largest dimension, not "phần lớn".
+    o = D.overview("latest")
+    text = next(f["text"] for f in o["findings"] if f["text"].startswith("Chiều thông tin"))
+    top = max(o["dimensions"], key=lambda x: x["value"])
+    majority = 2 * top["value"] > sum(x["value"] for x in o["dimensions"])
+    assert ("phần lớn" in text) == majority
+
+
+@requires_weekly_reports
+def test_bell_follows_the_week_on_screen_and_skips_planned_drops():
+    # 08/12/2026: the bell answered for the latest week whatever week the Report page showed, and flagged red the
+    # Newsletter rows dropped on purpose at collection time ("lạc chủ đề lúc thu").
+    weeks = [w["monday"] for w in D.periods()["weeks"]]
+    old = weeks[1] if len(weeks) > 1 else weeks[0]
+    assert D.bottlenecks("report", old)["week"] == old
+    assert D.bottlenecks("report", "1999-01-04")["week"] == D.periods()["latest"]
+    for item in D.bottlenecks("report", old)["items"]:
+        assert D.PLANNED_DROP not in item["why"] and "Chưa rõ nhóm" not in item["where"]
+        if item["link"] and "period" in item["link"]["params"]:
+            assert item["link"]["params"]["period"] == f"week:{old}"
+
+
+def test_bell_pages_without_checks_say_so():
+    for page in D.NO_CHECKS:
+        assert D.bottlenecks(page)["checks"] is False
+    assert D.bottlenecks("accounts")["checks"] is True
+
+
+def test_bell_fix_advice_uses_dashboard_page_names():
+    text = " ".join(fix for _, fix in D.FIXES)
+    for old in ("Task Scheduler", "Manual runs", "Accounts", "Knowledge", "weekly-*.log", "23/11"):
+        assert old not in text
+    assert D._fix_for("Kiểm tra") and D._fix_for("Theo dõi")

@@ -34,9 +34,26 @@ LOCAL_SUPPORT = re.compile(
     r"(tối đa [\d.,]+ (?:triệu |nghìn )?(?:won|đồng|yên|nhân dân tệ|USD))"
     r"(?: từ năm \d{4})?$", re.IGNORECASE,
 )
+# (?<!\w): "ở" phải là một từ, không phải đuôi của "mở" ("kêu gọi mở trung tâm ở cữ công lập tại Gwangju", 03/12/2026).
 NAMED_CENTRE = re.compile(
-    r"(?:tại |ở )trung tâm (?:ở cữ|chăm sóc sau sinh) ([\w .’-]+?) (?:ở|tại) ([\w .’-]+)$",
+    r"(?<!\w)(?:tại |ở )trung tâm (?:ở cữ|chăm sóc sau sinh) ([\w .’-]+?) (?:ở|tại) ([\w .’-]+)$",
 )
+# Lời kêu gọi/đề nghị mở cơ sở công lập là đề xuất chính sách, không phải một cơ sở dịch vụ.
+PUBLIC_CENTRE_CALL = re.compile(
+    r"(?:kêu gọi|đề nghị|đề xuất|yêu cầu)\s+(?:mở|thành lập|lập|xây dựng|xây)\s+(?:thêm\s+)?"
+    r"(trung tâm (?:ở cữ|chăm sóc sau sinh) công(?: lập)?)\s+(?:tại|ở)\s+([\w .’-]+)$",
+    re.IGNORECASE,
+)
+# Tên cơ sở phải là tên riêng: không bắt đầu bằng chữ thường và không phải từ chung.
+GENERIC_NAMES = {"công lập", "công", "tư nhân", "tư", "cao cấp", "mới", "này", "đó", "khác", "địa phương"}
+
+
+def _proper(name):
+    return bool(name) and not name[0].islower() and " ".join(name.casefold().split()) not in GENERIC_NAMES
+
+
+def _sentence_case(text):
+    return text[:1].upper() + text[1:]
 PRODUCT_NAME = re.compile(r"(?:máy hút sữa|đai hậu sản|dầu gội|ứng dụng|nền tảng) ([A-Z][A-Za-z0-9-]{2,30}|[가-힣]{2,20})\b")
 NAMED_QUOTE = re.compile(
     r'(?:chương trình|chính sách|dịch vụ|tập tục|sản phẩm|ứng dụng|công nghệ)\s+[“"「]([^”"」]{2,100})[”"」]',
@@ -107,7 +124,7 @@ def _candidates(story):
         section = PRACTICES
     if not names:
         if proposal := POLICY_PROPOSAL.fullmatch(title.rstrip(".")):
-            names = [(POLICY, proposal[2], "")]
+            names = [(POLICY, _sentence_case(proposal[2]), "")]
             contexts = [f"Địa phương: {proposal[3]}"]
             status = "Đề xuất thí điểm" if proposal[1] and _key(proposal[1]) == "thí điểm" else "Đề xuất"
             facts = {"trạng thái": status}
@@ -115,7 +132,12 @@ def _candidates(story):
             names = [(POLICY, "Hỗ trợ chi phí chăm sóc sau sinh", "")]
             contexts = [f"Địa phương: {support[1]}"]
             facts = {"mức trợ cấp": support[3]}
-        elif centre := NAMED_CENTRE.search(title.rstrip(".")):
+        elif call := PUBLIC_CENTRE_CALL.search(title.rstrip(".")):
+            names = [(POLICY, _sentence_case(call[1]), "")]
+            contexts = [f"Địa phương: {call[2]}"]
+            status = "Đề xuất"
+            facts = {"trạng thái": status}
+        elif (centre := NAMED_CENTRE.search(title.rstrip("."))) and _proper(centre[1]):
             names = [(SERVICES, centre[1], "")]
             contexts = [f"Địa phương: {centre[2]}"]
         elif section and (quoted := NAMED_QUOTE.findall(title)) and len(quoted) == 1:

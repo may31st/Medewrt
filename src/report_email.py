@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import threading
+from difflib import SequenceMatcher
 from email import encoders, policy
 from email.header import Header
 from email.parser import BytesParser
@@ -72,6 +73,10 @@ def _preview(fields):
 
 def preview(folder):
     return _preview({**_fields((folder / "BC53.eml").read_bytes()), **_overrides(folder)})
+
+
+def preview_bytes(payload):
+    return _preview(_fields(payload))
 
 
 def save(folder, subject, body, revision):
@@ -170,6 +175,63 @@ def _edited_report_html(original_html, original_body, body):
     else:
         content = _linked_text(body)
     return shell + _report_start + content + "</td></tr>" + tail
+
+
+def _merge_reviewed_body(original, edited, reviewed):
+    """Keep independent manual revisions and the current values of generated report lines."""
+    base, manual, result = (text.split("\n") for text in (original, edited, reviewed))
+    positions, reviewed_positions = {}, {}
+    for op, start, end, first, last in SequenceMatcher(None, base, result, autojunk=False).get_opcodes():
+        if op == "equal":
+            positions.update((i, first + i - start) for i in range(start, end))
+        elif op == "replace" and end - start == last - first:
+            reviewed_positions.update((i, first + i - start) for i in range(start, end))
+    changes = []
+    for op, start, end, first, last in SequenceMatcher(None, base, manual, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        if start == end:
+            if start == len(base):
+                position = len(result)
+            elif start in positions:
+                position = positions[start]
+            elif start - 1 in positions:
+                position = positions[start - 1] + 1
+            else:
+                position = next((positions[i] for i in range(start + 1, len(base)) if i in positions), len(result))
+            changes.append((position, position, manual[first:last]))
+        elif start in positions and all(positions.get(i) == positions[start] + i - start for i in range(start, end)):
+            position = positions[start]
+            changes.append((position, position + end - start, manual[first:last]))
+        elif op == "replace" and end - start == last - first:
+            # Adjacent manual edits form one diff block. Reapply each independent line,
+            # and keep text added before/after an otherwise intact generated line.
+            for i, line in zip(range(start, end), manual[first:last]):
+                if i in positions:
+                    position = positions[i]
+                    changes.append((position, position + 1, [line]))
+                elif i in reviewed_positions and base[i] and base[i] in line:
+                    position = reviewed_positions[i]
+                    changes.append((position, position + 1, [line.replace(base[i], result[position], 1)]))
+    for start, end, lines in reversed(changes):
+        result[start:end] = lines
+    return "\n".join(result)
+
+
+def apply_reviewed_edits(folder, message):
+    original = _fields((folder / "BC53.eml").read_bytes())
+    edits = _overrides(folder)
+    message.replace_header("Subject", edits.get("subject", original["subject"]))
+    if "body" not in edits:
+        return
+    plain = message.get_body(("plain",))
+    rich = message.get_body(("html",))
+    reviewed = _normalized_body(plain.get_content())
+    merged = _merge_reviewed_body(original["body"], edits["body"], reviewed)
+    if reviewed != merged:
+        plain.set_content(merged)
+        if rich:
+            rich.set_content(_edited_report_html(rich.get_content(), reviewed, merged), subtype="html")
 
 
 def read(folder):

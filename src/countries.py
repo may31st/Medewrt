@@ -115,6 +115,7 @@ _PLACES = {
             "Siheung", "Hongseong", "Wonju", "Chungcheong", "Jeolla", "Gyeongsang", "Gangwon"),
            ("서울시", "부산시", "인천시", "순천시", "남원시", "평택시", "논산시", "영광군", "영주시", "김천시", "태백시", "안동시",
             "首尔", "首爾", "釜山")),
+    "DE": (("Berlin",), ()),
     "US": (("New York", "Los Angeles", "Chicago", "Houston", "St. Louis", "Boston", "Seattle", "San Francisco",
             "California", "Texas", "Florida", "Ohio", "Michigan", "Pennsylvania", "Illinois", "Massachusetts"), ()),
     "VN": (("Hà Nội", "Hanoi", "TP.HCM", "TP HCM", "Hồ Chí Minh", "Đà Nẵng", "Hải Phòng", "Cần Thơ"), ()),
@@ -140,6 +141,7 @@ TLD = {"vn": "VN", "cn": "CN", "hk": "HK", "tw": "TW", "kr": "KR", "jp": "JP", "
        "se": "SE", "no": "NO", "dk": "DK", "fi": "FI", "pl": "PL", "ch": "CH", "il": "IL", "tr": "TR", "br": "BR",
        "mx": "MX", "za": "ZA", "ar": "AR", "cl": "CL", "ae": "AE", "qa": "QA"}
 
+COUNTRIES.setdefault("MC", ("Monaco", ("Monaco",), ()))
 _WORDS = [(code, re.compile(r"(?<![\w.])(?:" + "|".join(re.escape(n) for n in sorted(words, key=len, reverse=True))
                             + r")(?!\w)", re.IGNORECASE))
           for code, (_, words, _) in COUNTRIES.items()]
@@ -153,13 +155,271 @@ ISO_NAMES_VI = {"JO": "Jordan", "MA": "Maroc", "LB": "Liban", "IQ": "Iraq", "TN"
                 "RW": "Rwanda", "ZM": "Zambia", "MW": "Malawi", "ZW": "Zimbabwe", "CM": "Cameroon", "SN": "Sénégal",
                 "HU": "Hungary", "RO": "Romania", "BG": "Bulgaria", "RS": "Serbia", "SK": "Slovakia", "UA": "Ukraina",
                 "KZ": "Kazakhstan", "MN": "Mông Cổ", "JM": "Jamaica", "CY": "Síp", "LU": "Luxembourg", "OM": "Oman",
-                "KW": "Kuwait", "BH": "Bahrain", "SD": "Sudan", "SO": "Somalia", "MZ": "Mozambique", "AO": "Angola"}
+                "KW": "Kuwait", "BH": "Bahrain", "SD": "Sudan", "SO": "Somalia", "MZ": "Mozambique", "AO": "Angola",
+                "MC": "Monaco"}
+# ISO 3166-1 alpha-2 from Debian iso-codes. Display names are separate from text recognition.
+ISO_DISPLAY_NAMES = dict(line.split("|", 1) for line in """AD|Andorra
+AE|Các Tiểu Vương quốc Ả Rập Thống nhất
+AF|Afghanistan
+AG|Antigua và Barbuda
+AI|Anguilla
+AL|Albania
+AM|Armenia
+AO|Angola
+AQ|Nam Cực
+AR|Argentina
+AS|Samoa thuộc Mỹ
+AT|Áo
+AU|Úc
+AW|Aruba
+AX|Quần đảo Åland
+AZ|Azerbaijan
+BA|Bosnia và Herzegovina
+BB|Barbados
+BD|Bangladesh
+BE|Bỉ
+BF|Burkina Faso
+BG|Bulgaria
+BH|Bahrain
+BI|Burundi
+BJ|Benin
+BL|St. Barthélemy
+BM|Bermuda
+BN|Brunei
+BO|Bolivia
+BQ|Ca-ri-bê Hà Lan
+BR|Brazil
+BS|Bahamas
+BT|Bhutan
+BV|Đảo Bouvet
+BW|Botswana
+BY|Belarus
+BZ|Belize
+CA|Canada
+CC|Quần đảo Cocos (Keeling)
+CD|Congo - Kinshasa
+CF|Cộng hòa Trung Phi
+CG|Congo - Brazzaville
+CH|Thụy Sĩ
+CI|Côte d’Ivoire
+CK|Quần đảo Cook
+CL|Chile
+CM|Cameroon
+CN|Trung Quốc
+CO|Colombia
+CR|Costa Rica
+CU|Cuba
+CV|Cape Verde
+CW|Curaçao
+CX|Đảo Giáng Sinh
+CY|Síp
+CZ|Séc
+DE|Đức
+DJ|Djibouti
+DK|Đan Mạch
+DM|Dominica
+DO|Cộng hòa Dominica
+DZ|Algeria
+EC|Ecuador
+EE|Estonia
+EG|Ai Cập
+EH|Tây Sahara
+ER|Eritrea
+ES|Tây Ban Nha
+ET|Ethiopia
+FI|Phần Lan
+FJ|Fiji
+FK|Quần đảo Falkland (Islas Malvinas)
+FM|Micronesia
+FO|Quần đảo Faroe
+FR|Pháp
+GA|Gabon
+GB|Vương quốc Anh
+GD|Grenada
+GE|Georgia
+GF|Guiana thuộc Pháp
+GG|Guernsey
+GH|Ghana
+GI|Gibraltar
+GL|Greenland
+GM|Gambia
+GN|Guinea
+GP|Guadeloupe
+GQ|Guinea Xích Đạo
+GR|Hy Lạp
+GS|Nam Georgia & Quần đảo Nam Sandwich
+GT|Guatemala
+GU|Guam
+GW|Guinea-Bissau
+GY|Guyana
+HK|Hồng Kông
+HM|Quần đảo Heard và McDonald
+HN|Honduras
+HR|Croatia
+HT|Haiti
+HU|Hungary
+ID|Indonesia
+IE|Ireland
+IL|Israel
+IM|Đảo Man
+IN|Ấn Độ
+IO|Lãnh thổ Ấn Độ Dương thuộc Anh
+IQ|Iraq
+IR|Iran
+IS|Iceland
+IT|Italy
+JE|Jersey
+JM|Jamaica
+JO|Jordan
+JP|Nhật Bản
+KE|Kenya
+KG|Kyrgyzstan
+KH|Campuchia
+KI|Kiribati
+KM|Comoros
+KN|St. Kitts và Nevis
+KP|Triều Tiên
+KR|Hàn Quốc
+KW|Kuwait
+KY|Quần đảo Cayman
+KZ|Kazakhstan
+LA|Lào
+LB|Li-băng
+LC|St. Lucia
+LI|Liechtenstein
+LK|Sri Lanka
+LR|Liberia
+LS|Lesotho
+LT|Litva
+LU|Luxembourg
+LV|Latvia
+LY|Libya
+MA|Ma-rốc
+MC|Monaco
+MD|Moldova
+ME|Montenegro
+MF|St. Martin
+MG|Madagascar
+MH|Quần đảo Marshall
+MK|Bắc Macedonia
+ML|Mali
+MM|Myanmar (Miến Điện)
+MN|Mông Cổ
+MO|Macao
+MP|Quần đảo Bắc Mariana
+MQ|Martinique
+MR|Mauritania
+MS|Montserrat
+MT|Malta
+MU|Mauritius
+MV|Maldives
+MW|Malawi
+MX|Mexico
+MY|Malaysia
+MZ|Mozambique
+NA|Namibia
+NC|New Caledonia
+NE|Niger
+NF|Đảo Norfolk
+NG|Nigeria
+NI|Nicaragua
+NL|Hà Lan
+NO|Na Uy
+NP|Nepal
+NR|Nauru
+NU|Niue
+NZ|New Zealand
+OM|Oman
+PA|Panama
+PE|Peru
+PF|Polynesia thuộc Pháp
+PG|Papua New Guinea
+PH|Philippines
+PK|Pakistan
+PL|Ba Lan
+PM|Saint Pierre và Miquelon
+PN|Quần đảo Pitcairn
+PR|Puerto Rico
+PS|Palestine
+PT|Bồ Đào Nha
+PW|Palau
+PY|Paraguay
+QA|Qatar
+RE|Réunion
+RO|Romania
+RS|Serbia
+RU|Nga
+RW|Rwanda
+SA|Ả Rập Xê-út
+SB|Quần đảo Solomon
+SC|Seychelles
+SD|Sudan
+SE|Thụy Điển
+SG|Singapore
+SH|St. Helena
+SI|Slovenia
+SJ|Svalbard và Jan Mayen
+SK|Slovakia
+SL|Sierra Leone
+SM|San Marino
+SN|Senegal
+SO|Somalia
+SR|Suriname
+SS|Nam Sudan
+ST|São Tomé và Príncipe
+SV|El Salvador
+SX|Sint Maarten
+SY|Syria
+SZ|Eswatini
+TC|Quần đảo Turks và Caicos
+TD|Chad
+TF|Lãnh thổ phía Nam Thuộc Pháp
+TG|Togo
+TH|Thái Lan
+TJ|Tajikistan
+TK|Tokelau
+TL|Timor-Leste
+TM|Turkmenistan
+TN|Tunisia
+TO|Tonga
+TR|Thổ Nhĩ Kỳ
+TT|Trinidad và Tobago
+TV|Tuvalu
+TW|Đài Loan
+TZ|Tanzania
+UA|Ukraina
+UG|Uganda
+UM|Các tiểu đảo xa của Hoa Kỳ
+US|Hoa Kỳ
+UY|Uruguay
+UZ|Uzbekistan
+VA|Thành Vatican
+VC|St. Vincent và Grenadines
+VE|Venezuela
+VG|Quần đảo Virgin thuộc Anh
+VI|Quần đảo Virgin thuộc Hoa Kỳ
+VN|Việt Nam
+VU|Vanuatu
+WF|Wallis và Futuna
+WS|Samoa
+YE|Yemen
+YT|Mayotte
+ZA|Nam Phi
+ZM|Zambia
+ZW|Zimbabwe""".splitlines())
+COUNTRY_CODES = ISO_DISPLAY_NAMES.keys()
+COUNTRY_QUOTE_ALIASES = {
+    "ML": ("Mali",),
+    "KG": ("Kyrgyzstan", "Кыргызстан", "Кыргызстана", "Бишкек", "Bishkek"),
+    # Appointment and study-site location verified by Riley Children's Health.
+    "US": ("Riley Maternity Tower",),
+}
 
 
 def label(code):
     if not code:
         return code
-    return COUNTRIES[code][0] if code in COUNTRIES else ISO_NAMES_VI.get(code, code)
+    return COUNTRIES[code][0] if code in COUNTRIES else ISO_NAMES_VI.get(code, ISO_DISPLAY_NAMES.get(code, code))
 
 
 # Outlet names that contain a place but say nothing about where the story happens (01/12/2026, gazetteer).
@@ -234,19 +494,33 @@ def source_regions(source_id, source):
 # Routes that run a query in a market (search engines, social search): their market says where the search ran,
 # not where the item comes from. Fixed outlets (RSS, web pages, newsletters) say where the publisher is.
 QUERY_MODES = {"bing_news", "gdelt_doc", "brave_web", "naver_news", "naver_cafe", "bluesky_search", "mastodon_tag",
-               "youtube_search", "youtube_ytdlp", "youtube_feed", "tikhub_tiktok", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_naver", "apify_naver_place", "omkar_tiktok_comments",
+               "youtube_search", "youtube_ytdlp", "youtube_feed", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_x", "apify_naver", "apify_naver_place", "omkar_tiktok_comments",
                "bilibili_search", "dtk_bilibili", "reddit_arctic", "x_recent", "threads_search", "openalex"}
 BODY_WINDOW = 1500
 # 01/12/2026: on a global platform the route's market is only where the search ran. On weeks 16-29/11, 343 kept
 # YouTube videos took it as their country (English videos as Saudi Arabia, France, Brazil, Germany); golden country:
 # search_market 2/6 right. Their country now comes from the text, the draft (Luna) or a single-country language.
-GLOBAL_PLATFORM_MODES = {"youtube_search", "youtube_ytdlp", "youtube_feed", "tikhub_tiktok", "apify_tiktok",
-                         "omkar_tiktok_comments", "apify_instagram", "apify_facebook", "apify_threads", "threads_search",
+GLOBAL_PLATFORM_MODES = {"youtube_search", "youtube_ytdlp", "youtube_feed", "apify_tiktok",
+                         "omkar_tiktok_comments", "apify_instagram", "apify_facebook", "apify_threads", "apify_x", "threads_search",
                          "x_recent", "bluesky_search", "mastodon_tag", "reddit_arctic"}
 # Chinese domestic platforms on .com hosts (.cn is already the domain rule): simplified-Chinese posts there are about
 # China (golden country: 4 Weibo misses; week 23/11: 106 kept Weibo records without a country).
 CN_PLATFORMS = ("weibo.com", "weibo.cn", "sohu.com", "zhihu.com", "xiaohongshu.com", "douyin.com", "toutiao.com",
                 "163.com", "qq.com", "baidu.com", "bilibili.com", "kuaishou.com", "sina.com", "ifeng.com", "thepaper.cn")
+
+
+# 08/12/2026: a country subreddit says where the poster lives (r/singapore, r/askSingapore, r/malaysia are the live
+# routes in sources.json; the others are the disabled "restricted" Reddit routes). Global ones (beyondthebump,
+# NewParents, BabyBumps) say nothing. The record keeps `subreddit` from Arctic Shift; the URL /comments/<id> does not.
+SUBREDDIT_COUNTRY = {"singapore": "SG", "asksingapore": "SG", "malaysia": "MY", "hongkong": "HK", "taiwan": "TW",
+                     "indonesia": "ID", "philippines": "PH", "vietnam": "VN", "australia": "AU", "newzealand": "NZ",
+                     "unitedkingdom": "GB", "canada": "CA", "india": "IN", "brasil": "BR", "de": "DE", "france": "FR",
+                     "italy": "IT", "mexico": "MX", "korea": "KR", "japanlife": "JP"}
+
+
+def subreddit_country(record):
+    code = SUBREDDIT_COUNTRY.get((record.get("subreddit") or "").lower())
+    return code if code in COUNTRIES else None
 
 
 def platform_home(record):
@@ -268,6 +542,7 @@ def attribute(record, sources):
     Order of evidence, strongest first (v2):
       text_title   country named in the title                       high (medium if several are named)
       platform     region of the poster (TikTok) or outlet (GDELT)  medium
+      community    country subreddit the post was made in            medium
       affiliation  first author's institution (research)            medium
       text_body    country named in the first 1500 characters       medium
       publisher    country of a fixed outlet (RSS, page, newsletter) medium
@@ -293,6 +568,7 @@ def attribute(record, sources):
     for basis, value, confidence in (
             ("text_title", in_title[0] if in_title else None, "high" if len(in_title) == 1 else "medium"),
             ("platform", platform if platform in COUNTRIES else None, "medium"),
+            ("community", subreddit_country(record), "medium"),
             ("affiliation", record.get("affiliation_country"), "medium"),
             ("text_body", in_body[0] if in_body else None, "medium"),
             ("publisher", source_country, "medium"),
@@ -319,7 +595,13 @@ SINGLE_COUNTRY_LANGUAGES = {"ja": "JP", "ko": "KR", "vi": "VN", "th": "TH", "id"
                             # national languages spoken almost only in one country (golden 23/11: two Latvian posts
                             # had no country)
                             "lv": "LV", "lt": "LT", "et": "EE", "sk": "SK", "sl": "SI", "bg": "BG", "is": "IS"}
-BASIS_NOTE = {"author": "theo tác giả", "language": "suy theo ngôn ngữ", "channel": "theo kênh"}
+BASIS_NOTE = {"author": "theo tác giả", "language": "suy theo ngôn ngữ", "channel": "theo kênh",
+              "domain": "ước tính theo tên miền", "search_market": "ước tính theo thị trường tìm kiếm",
+              "text_hint": "địa danh chưa được đối chiếu", "title_hint": "tiêu đề nhắc nhiều nước",
+              "review_model": "đối chiếu nguồn", "admin_review": "admin xác nhận",
+              "community": "theo cộng đồng đăng bài (subreddit)"}
+HINT_NOTE = {"domain": "theo tên miền", "search_market": "theo thị trường tìm kiếm",
+             "language": BASIS_NOTE["language"], "channel": BASIS_NOTE["channel"]}
 DOI = re.compile(r"10\.\d{4,9}/[^\s?#]+")
 
 

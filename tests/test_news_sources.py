@@ -71,23 +71,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TikHubTests(unittest.TestCase):
-    def test_videos_need_term_and_recent_date_and_comments_drop_authors(self):
-        from tikhub_sources import comment_rows, video_rows
-        data = {"search_item_list": [
-            {"aweme_info": {"aweme_id": "7706177596010122497", "create_time": 1794000000, "desc": "Review trung tâm ở cữ",
-                            "region": "VN", "statistics": {"comment_count": 3}}},
-            {"aweme_info": {"aweme_id": "7706177596010122498", "create_time": 1794000000, "desc": "du lịch"}},
-            {"aweme_info": {"aweme_id": "7706177596010122499", "create_time": 1600000000, "desc": "ở cữ"}}]}
-        rows = video_rows(data, ["ở cữ"], CUTOFF, "VN")
-        self.assertEqual([row["native_id"] for row in rows], ["7706177596010122497"])
-        self.assertEqual(rows[0]["evidence_excerpt"], "Review trung tâm ở cữ")
-        comments = comment_rows({"comments": [{"cid": "1", "create_time": 1794000000, "text": "Giá bao nhiêu?",
-                                               "user": {"nickname": "secret"}}]}, rows[0]["native_id"], CUTOFF)
-        self.assertEqual(comments[0]["parent_native_id"], "7706177596010122497")
-        self.assertNotIn("secret", repr(comments))
-
-
 class FreeSocialTests(unittest.TestCase):
     def test_bilibili_strips_markup_and_old_videos(self):
         from social_free import bilibili_rows

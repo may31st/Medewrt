@@ -56,7 +56,7 @@ VARIANTS = {
     "jev": dict(name="Có Jev", rerank="jev", verify="jev"),
 }
 DEFAULT_VARIANT = "jev"  # 26/11 vòng 2: bản jev đạt đủ luật quyết định trên test3 (docs/benchmarks/2026-11-26-kite-jev.md)
-CODE_VERSION = "chat-20"  # đổi khi thay prompt hoặc luật xử lý để bỏ kết quả lưu đệm cũ
+CODE_VERSION = "chat-24"  # đổi khi thay prompt hoặc luật xử lý để bỏ kết quả lưu đệm cũ (24: tin nổi bật theo xếp hạng, ngày kiểu Việt Nam, 08/12)
 SCOPE_VI = taxonomy.scope_names()
 REFUSALS = {
     "medical_advice": "Trợ lý chỉ tra cứu tin thị trường, không tư vấn y khoa. Với câu hỏi sức khỏe, hãy hỏi bác sĩ.",
@@ -143,6 +143,8 @@ def _story_text(s):
 
 
 def index_stamp():
+    from story_review import applied_stamp
+
     weeks = dd.weeks()
     analysis = []
     for week in weeks:
@@ -151,7 +153,9 @@ def index_stamp():
         if folder is not None:
             files = ("manifest.json", "decisions.json", "BC53.xlsx")
             analysis.append([monday, [(folder / name).stat().st_mtime_ns for name in files]])
-    return json.dumps(["platforms-v2", [[w["monday"], w.get("built_at")] for w in weeks], analysis, "rank-evidence-v3"])
+    scope_reviews = [dd.ROOT / "data" / "scope-review" / w["monday"] / "reviewed.json" for w in weeks]
+    return json.dumps(["platforms-v2", [[w["monday"], w.get("built_at")] for w in weeks], analysis, "rank-evidence-v4",
+                       dd.THEMES_VERSION, [applied_stamp(), dd._mtime(*scope_reviews)]])
 
 
 def build_index(embed=None, path=None, log=print):
@@ -167,8 +171,8 @@ def build_index(embed=None, path=None, log=print):
             db.close()
             return dict(changed=False)
         stories = {}
-        for w in sorted(dd.weeks(), key=lambda w: w["monday"]):  # tuần sau ghi đè tuần trước nếu trùng mã tin
-            report = dd.bundle(w["monday"], analysis=True)
+        for w in sorted(dd.weeks(), key=lambda w: w["monday"], reverse=True):
+            report = dd.dashboard_bundle(w["monday"])
             folder = dd.ROOT / report["meta"]["folder"]
             manifest = dd.read_json(folder / "manifest.json")
             decisions = {d["item_id"]: d for d in dd.read_json(folder / "decisions.json")}
@@ -184,8 +188,10 @@ def build_index(embed=None, path=None, log=print):
                     rec = records.get(mid) or {}
                     if text:
                         members.append(dict(id=mid, url=rec.get("url"), excerpt=text, basis=b))
-                stories[s["id"]] = dict(s, week=w["monday"], themes=dd.themes_of(s), excerpt=excerpt, basis=basis,
-                                        members=members[:MEMBER_EXCERPTS])
+                report_id = s["id"]
+                sid = _week_key(report_id, w["monday"]) if report_id in stories else report_id
+                stories[sid] = dict(s, id=sid, report_id=report_id, week=w["monday"], themes=dd.themes_of(s),
+                                    excerpt=excerpt, basis=basis, members=members[:MEMBER_EXCERPTS])
         # Hai tiến trình cùng dựng (dashboard và job khác): SQLite xếp hàng nhờ khóa ghi của file; PostgreSQL thì bên
         # sau xóa theo ảnh chụp cũ rồi chèn trùng khóa (kiểm 03/12: 3/3 lần duplicate key). Giữ khóa ghi theo tên từ đây
         # tới commit, rồi đọc lại stamp: bên kia vừa dựng xong cùng dữ liệu thì thôi.
@@ -198,19 +204,24 @@ def build_index(embed=None, path=None, log=print):
         db.execute("delete from stories")
         db.execute("delete from fts")
         for sid, s in stories.items():
-            data = {k: v for k, v in s.items() if k not in ("excerpt", "basis", "members")}
+            data = {k: v for k, v in s.items() if k not in ("excerpt", "basis", "members", "review_flags")}
             body = store.clean_text(_story_body(s, s["excerpt"]))  # NUL: PostgreSQL text không nhận (X10)
             db.execute(f"insert into stories ({', '.join(STORY_COLUMNS)}) values (?,?,?,?,?,?,?,?)",
                        (sid, s["week"], s["rank"], json.dumps(data, ensure_ascii=False), store.clean_text(s["excerpt"]), s["basis"],
                         json.dumps(s["members"], ensure_ascii=False), body))
             db.execute("insert into fts(id, body) values (?,?)", (sid, body))
-        have = {r["id"]: r["hash"] for r in db.execute("select id, hash from vectors")}
+        previous_vectors = db.execute("select id, hash, vec from vectors").fetchall()
+        have = {r["id"]: r["hash"] for r in previous_vectors}
+        vectors_by_hash = {r["hash"]: r["vec"] for r in previous_vectors}
         todo = []
         for sid, s in stories.items():
             text = _story_text(s)
             h = hashlib.sha256((EMBED_MODEL + text).encode()).hexdigest()[:20]
             if have.get(sid) != h:
-                todo.append((sid, h, text))
+                if h in vectors_by_hash:
+                    db.execute(UPSERT_VECTOR, (sid, h, vectors_by_hash[h]))
+                else:
+                    todo.append((sid, h, text))
         db.execute("delete from vectors where id not in (select id from stories)")
         for i in range(0, len(todo), 100):
             chunk = todo[i:i + 100]
@@ -269,13 +280,14 @@ def ensure_index(path=None, wait=True):
     expected = index_stamp()
     if row and row["v"] == expected:
         return
-    def analysis_versions(stamp):
+    def report_versions(stamp):
         if stamp.startswith('["platforms-v2",'):
-            return json.loads(stamp)[2]
+            fields = json.loads(stamp)
+            return fields[1:4], fields[5:]
         return []
 
     # Switching report versions must not answer from the previous corpus while indexing.
-    if wait or not row or analysis_versions(row["v"]) != analysis_versions(expected):
+    if wait or not row or report_versions(row["v"]) != report_versions(expected):
         build_index(path=path, log=lambda *_: None)
         return
     thread = _background["thread"]
@@ -298,7 +310,43 @@ def _vectors(db):
     return _vector_memo["ids"], _vector_memo["mat"]
 
 
-def load_story(db, sid):
+def _week_key(sid, week):
+    return f"{sid}@{week}"
+
+
+def _index_id(db, sid, week):
+    if not week:
+        return sid
+    key = _week_key(sid, week)
+    row = db.execute("select id from stories where week=? and id in (?,?)", (week, sid, key)).fetchone()
+    return row["id"] if row else key
+
+
+def highlight_count(message, r):
+    """How many top stories a topic-free "highlights" question asks for, or None when it names a topic."""
+    if r.get("intent") != "brief" or r.get("themes") or r.get("dimensions"):
+        return None
+    if [w for w in r.get("keywords") or [] if fold(w) not in GENERIC]:
+        return None
+    text = fold(message)
+    if not HIGHLIGHT_Q.search(text):
+        return None
+    topic = [w for w in fold(r.get("query") or "").split()
+             if w not in STOP and w not in HIGHLIGHT_WORDS and w not in GENERIC_SYLLABLES
+             and w not in {"o", "cu"} and not re.fullmatch(r"[\d/.-]+", w)]
+    if topic:
+        return None
+    asked = re.search(r"\b(\d{1,2})\s*(tin|bai|su kien)\b", text)
+    return max(1, min(int(asked.group(1)), BRIEF_K)) if asked else 5
+
+
+def by_report_rank(pool):
+    """Stories in the report's own order: rank first, the newest week first among equal ranks."""
+    return sorted(pool, key=lambda s: (int(s.get("rank") or 10**6), [-ord(c) for c in s.get("week", "")]))
+
+
+def load_story(db, sid, week=None):
+    sid = _index_id(db, sid, week)
     row = db.execute("select * from stories where id=?", (sid,)).fetchone()
     if not row:
         return None
@@ -413,7 +461,34 @@ def tighten(r, message, codes):
             r["period"] = "previous_week"
         elif LATEST_WORDS.search(text) and r["period"] in ("all", "this_quarter", "last_quarter", "this_month", "last_month"):
             r["period"] = "latest_week"
+        span = message_dates(message, r)
+        if span:
+            r["period"], r["date_from"], r["date_to"] = "custom", *span
     return r
+
+
+VN_DATE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?![\d/])")
+
+
+def message_dates(message, r, today=None):
+    """08/12/2026: dates the user typed are Vietnamese (day/month). The router once read "kỳ 02/11/2026" as 11/02, so
+    the code reads them itself: one date is the report week that contains it, two dates are a range."""
+    today = today or date.today()
+    found = []
+    for d, m, y in VN_DATE.findall(message):
+        year = int(y) if y else int((r.get("date_from") or str(today.year))[:4])
+        try:
+            found.append(date(year, int(m), int(d)))
+        except ValueError:
+            continue
+    if not found:
+        return None
+    if not any(len(y) == 4 for _, _, y in VN_DATE.findall(message)):
+        found = [d if d <= today else d.replace(year=d.year - 1) for d in found]
+    if len(found) == 1:
+        monday = found[0] - timedelta(days=found[0].weekday())
+        return found[0].isoformat(), (monday + timedelta(days=6)).isoformat()
+    return min(found).isoformat(), max(found).isoformat()
 
 
 def apply_filters(stories, route, start, end):
@@ -436,6 +511,11 @@ STOP = set("tin bai cac nhung cua va o cho tuan nay nao gi la duoc voi trong the
 
 SEARCH = dict(fts="and", strip_generic=False)  # đổi qua bench_chat để so cấu hình; mặc định là bản đã chọn
 GENERIC_SYLLABLES = {fold(w) for w in "chăm sóc sau sinh mẹ hậu sản".split()}
+# 08/12/2026: "Tóm tắt 3 tin nổi bật kỳ 02/11" has no topic for Jev to judge, so the relevance gate refused it in every
+# week (max_p 0,22–0,38). Such a question asks for the report's own order: answer from the SJF rank instead.
+HIGHLIGHT_Q = re.compile(r"\b(noi bat|dang chu y|quan trong nhat|hang dau|dung dau|tieu diem|diem tin|top)\b")
+HIGHLIGHT_WORDS = set(("noi bat dang chu y quan trong nhat hang dau dung tieu diem top tom tat liet ke cho biet nhanh "
+                       "ky ki tuan thang nam vua qua gan day moi hom nay tin tuc bai").split())
 GENERIC_PHRASES = ("chăm sóc sau sinh", "chăm sóc mẹ sau sinh", "mẹ sau sinh", "sau sinh", "hậu sản")
 
 
@@ -914,7 +994,7 @@ class Chatbot:
         return self._jev
 
     # -------------------------------------------------- entry point
-    def ask(self, message, item_id=None, state=None, *, history=()):
+    def ask(self, message, item_id=None, state=None, *, history=(), item_week=None):
         started = time.monotonic()
         message = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f  ]", " ", str(message or "")).strip()
         if not message:
@@ -925,6 +1005,8 @@ class Chatbot:
             ensure_index(wait=False)
         db = _connect(self.index_path)
         try:
+            if item_id and item_week:
+                item_id = _index_id(db, item_id, item_week)
             stamp = (db.execute("select v from meta where k='stamp'").fetchone() or {"v": ""})["v"]
             key = hashlib.sha256(json.dumps([CODE_VERSION, self.variant, fold(message), item_id, state or {}, history, stamp],
                                             ensure_ascii=False).encode()).hexdigest()
@@ -1006,13 +1088,19 @@ class Chatbot:
         if item_id and r["refusal"] == "off_topic":
             r.update(refusal="none", intent="item_question")
         why = WHY_RANK.search(current)
-        if (why or r["intent"] == "explain_rank") and (item_id or r.get("item_rank")) \
+        prior = history[-1] if history and history[-1].get("intent") in ("item_question", "explain_rank") else {}
+        rank_target = item_id or r.get("item_rank") or prior.get("item_id")
+        if (why or r["intent"] == "explain_rank") and rank_target \
                 and r["refusal"] in ("none", "off_topic"):
             r.update(refusal="none", intent="explain_rank")
         elif ((item_id or ranked_item) and r["refusal"] == "none"
               and r["intent"] not in ("out_of_scope", "stats", "compare_countries", "compare_periods", "export")):
             r["intent"] = "item_question"
-        elif r["intent"] == "explain_rank" and not (item_id or r.get("item_rank")):
+        elif (r["intent"] in ("explain_rank", "unclear", "search") and not rank_target and not why
+              and r["refusal"] == "none" and highlight_count(message, dict(r, intent="brief"))):
+            # 08/12/2026: "Top 5 tin tuần 26/10" asks for the report's top stories, not why one story ranks where it does.
+            r.update(intent="brief", clarify="")
+        elif r["intent"] == "explain_rank" and not rank_target:
             r["intent"] = "unclear"
             r["clarify"] = r.get("clarify") or "Bạn muốn biết lý do xếp hạng của tin nào? Mở tin rồi bấm “Hỏi về tin này”, hoặc nói “tin số N”."
         resolved = (r.get("resolved_question") or "").strip()
@@ -1055,15 +1143,16 @@ class Chatbot:
             base["follow_filters"]["keywords"] = [
                 w for w in r["keywords"] or [] if 0 < len(w) <= 80 and fold(w) not in GENERIC
             ][:10]
-        if r["intent"] == "item_question":
+        if r["intent"] in ("item_question", "explain_rank"):
             prior_item = (history[-1].get("item_id") if history and (r.get("resolved_question") or history[-1].get("intent")
                           in ("item_question", "explain_rank")) else None)  # 02/12: "nội dung tin đó?" sau lượt giải thích
+            if prior_item and history[-1].get("item_week"):
+                prior_item = _index_id(db, prior_item, history[-1]["item_week"])
             sid = item_id or (self._by_rank(pool, r["item_rank"]) if r["item_rank"] else prior_item)
-            if not sid:
-                return dict(base, notice="Không xác định được tin nào. Hãy mở tin trong trang Report rồi bấm “Hỏi về tin này”.")
-            return dict(base, coverage=None, **self._item(db, sid, question))
-        if r["intent"] == "explain_rank":
-            sid = item_id or (self._by_rank(pool, r["item_rank"]) if r["item_rank"] else None)
+            if r["intent"] == "item_question":
+                if not sid:
+                    return dict(base, notice="Không xác định được tin nào. Hãy mở tin trong trang Báo cáo rồi bấm “Hỏi về tin này”.")
+                return dict(base, coverage=None, **self._item(db, sid, question))
             s = load_story(db, sid) if sid else None
             if not s:
                 return dict(base, notice="Không xác định được tin nào. Mở tin trong trang Báo cáo rồi hỏi, hoặc nói “tin số N”.")
@@ -1224,13 +1313,20 @@ class Chatbot:
         if not pool:
             return dict(answer=_empty(), refs=[], notice=MISSING + " Không có tin nào khớp bộ lọc.")
         uses_jev = VARIANTS[self.variant]["rerank"] is not None
-        telemetry.stage("Tìm tin", candidates=len(pool))
-        hits, info = search(db, r["query"] or message, r["keywords"], [s["id"] for s in pool],
-                            JEV["candidates"] if uses_jev else k, self.embed)
-        telemetry.stage("Xếp lại tin", candidates=len(hits))
-        # The pool already enforces country and period. Judge relevance against the requested content.
-        relevance_query = (r["query"] or message) if r["intent"] == "search" else message
-        hits, gate = rerank(self.variant, relevance_query, hits, db, k, jev=self.jev() if uses_jev else None)
+        top = highlight_count(message, r)
+        if top:
+            # Filters (period, country, scope) already shaped the pool; the report rank picks inside it.
+            telemetry.stage("Tin đứng đầu theo xếp hạng", candidates=len(pool))
+            hits, gate = [(s["id"], None, None) for s in by_report_rank(pool)[:top]], None
+            info = dict(mode="report_rank", top=top)
+        else:
+            telemetry.stage("Tìm tin", candidates=len(pool))
+            hits, info = search(db, r["query"] or message, r["keywords"], [s["id"] for s in pool],
+                                JEV["candidates"] if uses_jev else k, self.embed)
+            telemetry.stage("Xếp lại tin", candidates=len(hits))
+            # The pool already enforces country and period. Judge relevance against the requested content.
+            relevance_query = (r["query"] or message) if r["intent"] == "search" else message
+            hits, gate = rerank(self.variant, relevance_query, hits, db, k, jev=self.jev() if uses_jev else None)
         if gate is not None:
             info = dict(info, gate=dict(passed=gate["passed"], max_p=gate["max_p"]), jev_p=gate["p"])
             if not gate["passed"]:
@@ -1242,7 +1338,12 @@ class Chatbot:
             return dict(answer=_empty(), refs=[], retrieval=info, notice=MISSING + " Không tìm thấy tin liên quan.")
         short = {f"S{i + 1}": s["id"] for i, s in enumerate(chosen)}
         by_id = {s["id"]: s for s in chosen}
-        data = dict(question=message, stories=[dict(id=f"S{i + 1}", **_story_for_model(s, with_excerpt=False))
+        question = message
+        if info.get("mode") == "report_rank":
+            # 08/12/2026: the writer cannot judge "nổi bật" from story text; the report rank already did.
+            question = (f"{message}\n(Các tin dưới đây là {len(chosen)} tin xếp hạng cao nhất của báo cáo trong phạm vi "
+                        "được hỏi, theo đúng thứ tự xếp hạng. Tóm tắt mỗi tin một ý, giữ thứ tự.)")
+        data = dict(question=question, stories=[dict(id=f"S{i + 1}", **_story_for_model(s, with_excerpt=False))
                                                for i, s in enumerate(chosen)])
         telemetry.stage("Soạn câu trả lời", sources=len(short))
         answer = self._write("chat_answer", ANSWER_PROMPT, data, ANSWER_SCHEMA, 1600 if r["intent"] == "brief" else 900)
@@ -1258,7 +1359,8 @@ class Chatbot:
         for p, v in zip(points, verdicts):
             (final if v == "supported" else dropped).append(p if v == "supported" else dict(text=p["text"], reason=v))
         out = self._present(final, answer, chosen, dropped, info,
-                            [dict(id=sid, score=round(sc, 4), **detail) for sid, sc, detail in hits])
+                            [dict(id=sid, score=None if sc is None else round(sc, 4), **(detail or {}))
+                             for sid, sc, detail in hits])
         if PRICE_Q.search(fold(message)):
             self._attach_prices(out, chosen)
         return out
@@ -1269,7 +1371,7 @@ class Chatbot:
         rows = price_rows(chosen)
         if not rows:
             return
-        numbers = {r["id"]: r["n"] for r in out["refs"]}
+        numbers = {r.get("index_id", r["id"]): r["n"] for r in out["refs"]}
         by_id = {s["id"]: s for s in chosen}
         for row in rows:
             if row["id"] not in numbers:
@@ -1277,7 +1379,7 @@ class Chatbot:
                 out["refs"].append(_ref(numbers[row["id"]], by_id[row["id"]]))
             s = by_id[row["id"]]
             row.update(n=numbers[row["id"]], title=s["title"], country=s.get("country"), week=s["week"])
-        out["others"] = [o for o in out.get("others") or [] if o["id"] not in numbers]
+        out["others"] = [o for o in out.get("others") or [] if o.get("index_id", o["id"]) not in numbers]
         out["prices"] = rows
 
     def _present(self, points, answer, chosen, dropped, info, ranking):
@@ -1303,12 +1405,13 @@ class Chatbot:
         if not s:
             return dict(notice="Không tìm thấy tin này trong chỉ mục.")
         original = (s.get("evidence") or {}).get("original_title")
+        report_id = s.get("report_id", s["id"])
         sources = {"S1": dict(excerpt=s.get("excerpt"), evidence={"original_title": original},
-                              url=s.get("url"), id=s["id"])}
+                              url=s.get("url"), id=report_id)}
         for member in s["members"]:
             if member.get("url") and member.get("excerpt"):
                 key = f"S{len(sources) + 1}"
-                sources[key] = dict(excerpt=member["excerpt"][:1500], url=member["url"], id=member.get("id") or sid)
+                sources[key] = dict(excerpt=member["excerpt"][:1500], url=member["url"], id=member.get("id") or report_id)
         source_refs = {key: dict(_ref(index, s), url=source["url"], id=source["id"])
                        for index, (key, source) in enumerate(sources.items(), 1)}
         data = dict(question=message, sources=[dict(id=key, text=source_text(source)) for key, source in sources.items()])
@@ -1412,8 +1515,12 @@ def newest_first(rows):
 
 
 def _ref(n, s):
-    return dict(n=n, id=s["id"], week=s["week"], rank=s["rank"], title=s["title"], country=s.get("country"),
-                dimension=s.get("dimension"), url=s.get("url"), flags=s.get("check") or [], analysis=s.get("analysis", False))
+    report_id = s.get("report_id", s["id"])
+    ref = dict(n=n, id=report_id, week=s["week"], rank=s["rank"], title=s["title"], country=s.get("country"),
+               dimension=s.get("dimension"), url=s.get("url"), flags=s.get("check") or [], analysis=s.get("analysis", False))
+    if report_id != s["id"]:
+        ref["index_id"] = s["id"]
+    return ref
 
 
 def coverage(pool, label):
@@ -1594,7 +1701,10 @@ _SCALE = r"(?:\s*(?:triệu|nghìn|ngàn|tỷ|tỉ|vạn|万|만|억|k))?"
 _CUR = (r"won|₩|원|yên|yen|円|nhân dân tệ|tệ|NDT|CNY|NT\$|Đài tệ|USD|US\$|đô la Mỹ|đô la|đô|euro|EUR|€|baht|bạt|ringgit"
         r"|RM|đồng|VNĐ|VND|SGD|S\$|peso|rupee|rupi|AUD|A\$|bảng Anh|£|HK\$|krone|kroner|SEK|NOK|DKK|złoty|zloty|lira|riyal|dirham|AED")
 _PREFIX = r"US\$|NT\$|HK\$|S\$|A\$|\$|€|£|¥|₩|RM"
-AMOUNT = re.compile(rf"(?:(?:{_PREFIX})\s?(?:{_NUM}){_SCALE})|(?:(?:{_NUM}){_SCALE}\s*(?:{_CUR})(?![a-zà-ỹ]))", re.IGNORECASE)
+# "1万9000円", "1만 5천원": số có đơn vị vạn/man ở giữa phải được lấy trọn, không chỉ phần "9000円" (03/12/2026).
+_MIXED = r"\d+(?:[.,]\d+)?\s*(?:万|만|억)\s*\d{1,4}(?:\s*천)?"
+AMOUNT = re.compile(rf"(?:(?:{_MIXED})\s*(?:{_CUR})(?![a-zà-ỹ]))|(?:(?:{_PREFIX})\s?(?:{_NUM}){_SCALE})"
+                    rf"|(?:(?:{_NUM}){_SCALE}\s*(?:{_CUR})(?![a-zà-ỹ]))", re.IGNORECASE)
 DURATION = re.compile(r"\b(\d+|một|hai|ba|bốn|sáu|bảy|tám|chín|mười|mười bốn|mười lăm|hai mươi tám)\s+(tuần|ngày|đêm|tháng)\b",
                       re.IGNORECASE)
 PRICE_KINDS = (("Hỗ trợ / giảm", ("hỗ trợ", "trợ cấp", "tài trợ", "miễn", "giảm", "hoàn")),
@@ -1608,6 +1718,9 @@ _SCALES = {"triệu": 1e6, "nghìn": 1e3, "ngàn": 1e3, "tỷ": 1e9, "tỉ": 1e9
 
 def _amount_value(text):
     """1,8 triệu won → 1800000; 1.800.000 won → 1800000 (để bỏ dòng trùng giá trị trong một tin)."""
+    if mixed := re.search(r"(\d+(?:[.,]\d+)?)\s*(万|만|억)\s*(\d{1,4})(\s*천)?", text):  # 1万9000円 → 19000
+        head = float(mixed[1].replace(",", "."))
+        return round(head * _SCALES[mixed[2]] + int(mixed[3]) * (1000 if mixed[4] else 1), 2)
     m = re.search(_NUM, text)
     if not m:
         return None

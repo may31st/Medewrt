@@ -9,17 +9,42 @@ run stopped by its own timeout still has its partial dataset, which is kept. Bef
 BC53_APIFY_MONTHLY_CEILING (default 4.50 USD on the 5 USD free plan) every Apify route stops with an error, so the
 weekly run never overdraws the plan. Author names and avatars are not kept.
 """
+import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 API = "https://api.apify.com/v2"
 FACEBOOK_SEARCH = "apify~facebook-search-scraper"
 XHS_SEARCH = "socialdatax~socialdatax-xhs-data-api"
 DEFAULT_CEILING = 4.50
+WATCH_TOKEN_ENV = "BC53_APIFY_TOKEN_3"
+ACCOUNT_LOCKS = Path(__file__).resolve().parents[1] / "data" / "apify-locks"
+
+
+@contextmanager
+def account_slot(token):
+    """Hold through the budget check and the actor run on the shared account."""
+    key = hashlib.sha256(token.encode()).hexdigest()
+    ACCOUNT_LOCKS.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(ACCOUNT_LOCKS / f"{key}.sqlite3", timeout=1800)) as db:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise ApifyBudget("Không lấy được khóa ngân sách của tài khoản Apify dùng chung.") from exc
+        with db:
+            yield
+
+
+def route_slot(token, env):
+    watch_key = env.get("BC53_WATCH_APIFY_TOKEN_ENV") or WATCH_TOKEN_ENV
+    return account_slot(token) if token == env.get(watch_key) else nullcontext()
 
 
 def headers(token):
@@ -42,7 +67,7 @@ class ApifyBudget(ValueError):
 # Typical cost of one run per mode, measured on 25/11 and 30/11/2026 (Apify usageTotalUsd). A route's own "est_usd"
 # wins. Used only to keep money for the remaining Monday runs of the cycle when a mid-week run asks (01/12/2026).
 EST_USD = {"apify_naver": 0.08, "apify_instagram": 0.13, "apify_facebook": 0.16, "apify_tiktok": 0.11,
-           "apify_threads": 0.10, "apify_xhs": 0.0001, "apify_naver_place": 0.01}
+           "apify_threads": 0.10, "apify_xhs": 0.0001, "apify_naver_place": 0.01, "apify_x": 0.06}
 RESERVE_MARGIN = 1.2  # estimates are from two runs; leave a fifth more for Mondays
 VN = timezone(timedelta(hours=7))
 
@@ -260,6 +285,56 @@ def apify_threads(source, terms, token, cutoff, limit, fetch, timestamp, env=Non
                "includeProfile": False}
     items = run_actor(THREADS_SEARCH, payload, token, fetch, float(source.get("max_charge_usd", 0.32)), timeout=1200)
     return threads_rows(items, cutoff, timestamp)[:limit]
+
+
+# ---------- X (Twitter), 08/12/2026: Scweet lost both X accounts (403 from 25/11); Apify actor, pay per tweet ----------
+# kaitoeasyapi tweet scraper: 0.14 USD per 1,000 tweets on the free plan, no start or compute fee (pricing 25/11/2026).
+# Each search term returns at least 20 tweets ("maxItems" is a floor, not a cap).
+X_SEARCH = "kaitoeasyapi~twitter-x-data-tweet-scraper-pay-per-result-cheapest"
+X_FIELDS = "type,id,url,text,createdAt,lang,isReply,isRetweet,isQuote,inReplyToId,retweetCount,replyCount,likeCount,quoteCount,viewCount"
+
+
+def x_date(value):
+    """X API style "Tue Dec 08 07:12:33 +0000 2026" -> ISO 8601; ISO input passes through."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value.strip(), "%a %b %d %H:%M:%S %z %Y").isoformat()
+    except ValueError:
+        return value
+
+
+def x_rows(items, cutoff, timestamp):
+    rows = {}
+    for item in items:
+        post_id = str(item.get("id") or "")
+        if not post_id.isdigit() or item.get("isRetweet") or (item.get("type") not in (None, "tweet")):
+            continue
+        published = timestamp(x_date(item.get("createdAt")), cutoff)
+        text = (item.get("text") or "").strip()
+        if not published or not text:
+            continue
+        # Author handles are not kept: the status URL works without them (same rule as the Scweet route).
+        url = f"https://x.com/i/web/status/{post_id}"
+        parent = str(item.get("inReplyToId") or "") if item.get("isReply") else ""
+        rows[url] = dict(url=url, title="X public post", kind="comment" if item.get("isReply") else "post",
+                         native_id=post_id, parent_native_id=parent if parent.isdigit() else None,
+                         published_at=published, language=item.get("lang") if item.get("lang") not in (None, "", "und", "zxx") else None,
+                         evidence_excerpt=text, like_count=_int(item.get("likeCount")),
+                         comment_count=_int(item.get("replyCount")), share_count=_int(item.get("retweetCount")))
+    return list(rows.values())
+
+
+def apify_x(source, terms, token, cutoff, limit, fetch, timestamp, env=None):
+    check_budget(token, fetch, env, source)
+    window = f" since:{cutoff.date().isoformat()}" + (f" until:{source['date_to']}" if source.get("date_to") else "")
+    # 08/12/2026: "産後ケア" alone fills 20 latest tweets in two hours; a like floor spreads the take over the window.
+    if int(source.get("min_faves") or 0) > 0:
+        window = f" min_faves:{int(source['min_faves'])}" + window
+    payload = {"searchTerms": [f"({term}) -filter:retweets{window}" for term in dict.fromkeys(terms)],
+               "maxItems": max(20, int(source.get("per_term", 50))), "queryType": "Latest"}
+    items = run_actor(X_SEARCH, payload, token, fetch, float(source.get("max_charge_usd", 0.10)), fields=X_FIELDS)
+    return x_rows(items, cutoff, timestamp)[:limit]
 
 
 # ---------- Naver (Korea), 19/11/2026: no Naver API key, so Apify account 2 reads Blog, Cafe and Place reviews ----------

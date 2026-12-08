@@ -420,4 +420,26 @@ class FrozenCaches(unittest.TestCase):
             self.assertTrue(bench.pinned_check(config, dict(pinned_misses={"jev": {"same_event": 3}, "luna": {}})).startswith("hỏng"))
             self.assertTrue(bench.pinned_check(config, dict(allow_calls=True, pinned_misses=None)).startswith("ok"))
             self.assertIsNone(bench.pinned_check({"name": "x"}, {}))
+            (run / "report.json").write_text(json.dumps(dict(split="dev0", pinned_misses=None, allow_calls=True)), encoding="utf-8")
+            with self.assertRaises(ValueError):  # 08/12/2026: freeze only a pinned run
+                bench.freeze({"name": "base"})
             self.assertTrue(bench.pinned_check({"name": "x", "baseline": "nope"}, {}).startswith("hỏng"))
+
+    def test_run_passes_the_patched_floor_to_build(self):
+        """08/12/2026: build(floor_usefulness=screen.FLOOR_USEFULNESS) is bound at import, so the bench passes it."""
+        import screen
+        import weekly_report
+        seen = []
+
+        def fake_build(monday, **kwargs):
+            seen.append(kwargs["floor_usefulness"])
+            return None, {}
+        config = {"name": "cand", "variant": "v4", "patches": {"screen.FLOOR_USEFULNESS": 1.2}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bench, "BENCH", Path(tmp)), \
+                mock.patch.object(bench.golden, "weeks", return_value={"2026-11-16": {"snapshot": "x/s.jsonl"}}), \
+                mock.patch.object(weekly_report, "build", fake_build), \
+                mock.patch.object(bench, "score", return_value={}):
+            (Path(tmp) / "cand").mkdir()
+            bench.run(config)
+        self.assertEqual(seen, [1.2])
+        self.assertNotEqual(screen.FLOOR_USEFULNESS, 1.2)

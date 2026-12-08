@@ -30,7 +30,10 @@ import taxonomy
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
 REPORTS = ROOT / "reports"
 # Official weekly runs win over rebuilt weeks of the same Monday.
-WEEK_SOURCES = (("weekly", "official"), ("backcut-v3", "rebuilt"), ("history-v3", "rebuilt"))
+# v4/SJF rebuilds of 31/08–26/10 from the full-history snapshots (07/12/2026), preferred over the older v3 rebuilds.
+HISTORY_REBUILD = "dashboard-history-2026-09-01"
+WEEK_SOURCES = (("weekly", "official"), (HISTORY_REBUILD, "rebuilt"),
+                ("backcut-v3", "rebuilt"), ("history-v3", "rebuilt"))
 MISSING = "[Chưa có thông tin]"
 GROUPS = {"newsletter_website": "Newsletter & website", "web_crawl": "Web crawl định kỳ",
           "search": "Search engine", "social_community": "Mạng xã hội & cộng đồng"}
@@ -61,6 +64,7 @@ STATE_VI = {"healthy": "Hoạt động tốt", "quiet": "Ít tin", "dormant": "L
             "erroring": "Đang lỗi", "never_run": "Chưa chạy", "disabled": "Đang tắt"}
 _lock = threading.Lock()
 _cache = {}
+_review_workbook_lock = threading.Lock()
 
 
 def _memo(key, stamp, build):
@@ -154,11 +158,16 @@ def week_folder(monday):
 
 
 def analysis_week_folder(monday):
-    """Dashboard-only replay of a released week, when its artifacts are complete."""
-    _, kind = week_folder(monday)
-    folder = REPORTS / "weekly-analysis" / monday
-    if kind == "official" and all((folder / name).is_file() for name in ("manifest.json", "decisions.json", "BC53.xlsx")):
-        return folder
+    """Dashboard-only replay of a known week, when its artifacts are complete. A week served from the
+    full-history rebuild keeps that rebuild: its snapshot covers the whole week, the replay's does not
+    (owner choice 07/12/2026 for 26/10: 195 stories instead of 13). A sent week that also has a full-history
+    rebuild shows that rebuild as its replay (owner choice 07/12/2026 for 02/11); the sent files stay as they are."""
+    released, _ = week_folder(monday)
+    if released.parent.name == HISTORY_REBUILD:
+        return None
+    for folder in (REPORTS / HISTORY_REBUILD / monday, REPORTS / "weekly-analysis" / monday):
+        if all((folder / name).is_file() for name in ("manifest.json", "decisions.json", "BC53.xlsx")):
+            return folder
     return None
 
 
@@ -402,7 +411,54 @@ def bundle(monday, *, analysis=False):
     return _memo(("bundle", monday, folder), _mtime(*files, review_path, folder / "BC53.eml", released / "manifest.json"), build)
 
 
-def email_preview(monday, *, analysis=False):
+def dashboard_bundle(monday, *, analysis=True):
+    from story_review import correction_stamp, with_corrections
+
+    report = bundle(monday, analysis=analysis)
+    folder_name = report["meta"].get("folder")
+    stamp = correction_stamp()
+    if not folder_name or not any(stamp):
+        return report
+    folder = ROOT / folder_name
+    files = [folder / name for name in ("manifest.json", "decisions.json", "BC53.xlsx", "BC53.eml")]
+    scope_review = ROOT / "data" / "scope-review" / monday / "reviewed.json"
+    return _memo(("dashboard_bundle", monday, folder), stamp + _mtime(*files, scope_review),
+                 lambda: with_corrections(monday, folder, report))
+
+
+def reviewed_download(monday, name, *, analysis=False):
+    """Render reviewed downloads in memory, leaving the stored report available for audit."""
+    from subscriptions import report_row
+    from weekly_report import compose_email, workbook_bytes
+
+    report = dashboard_bundle(monday, analysis=analysis)
+    revision = report["meta"].get("review_revision")
+    if not revision:
+        return None
+    folder = ROOT / report["meta"]["folder"]
+    day = date.fromisoformat(monday)
+    manifest = read_json(folder / "manifest.json")
+    rows = [report_row(story) for story in report["stories"]]
+    overview = dict(manifest.get("overview") or {},
+                    countries=Counter(row["country"] for row in rows),
+                    dimensions=Counter(row["dimension"] for row in rows))
+    if manifest.get("score_coverage"):
+        overview["score_coverage"] = manifest["score_coverage"]
+    with _review_workbook_lock:
+        attachment = _memo(("reviewed-workbook", folder), revision, lambda: workbook_bytes(day, rows, overview, manifest))
+    if name == "BC53.xlsx":
+        return attachment
+    mail = compose_email(day, rows, overview, attachment)
+    if (folder / "BC53.eml").is_file():
+        report_email.apply_reviewed_edits(folder, mail)
+    return mail.as_bytes()
+
+
+def email_preview(monday, *, analysis=False, reviewed=False):
+    if reviewed:
+        payload = reviewed_download(monday, "BC53.eml", analysis=analysis)
+        if payload is not None:
+            return report_email.preview_bytes(payload)
     if analysis:
         folder = analysis_week_folder(monday)
         if folder is None:
@@ -424,6 +480,25 @@ def save_email(monday, subject, body, revision):
 OVERVIEW_START = "2026-09-01"
 OVERVIEW_BACKFILL_THROUGH = "2026-11-08"
 OVERVIEW_BACKFILL_DIRS = (ROOT / "data" / "weekly-history-2026", ROOT / "data" / "weekly-paidfill")
+
+
+def _overview_start(monday):
+    """The day a week counts from on the Overview: the week across OVERVIEW_START starts there (31/08 → 01/09),
+    so the chart, the month list and the month filter all put it in September."""
+    sunday = str(date.fromisoformat(monday) + timedelta(days=6))
+    return OVERVIEW_START if monday < OVERVIEW_START <= sunday else monday
+
+
+def _week_report_urls(monday):
+    """URLs in the snapshot of every report version of a week (sent, rebuilt, replay). 08/12/2026: the week
+    02/11 shows its full-history rebuild, but the articles collected live that week still count."""
+    manifests = [folder / "manifest.json" for folder in
+                 [REPORTS / name / monday for name, _ in WEEK_SOURCES] + [REPORTS / "weekly-analysis" / monday]]
+    manifests = [m for m in manifests if m.is_file()]
+
+    def build():
+        return set().union(*({r["url"] for r in snapshot_records(read_json(m)).values()} for m in manifests))
+    return _memo(("week-report-urls", monday), (tuple(map(str, manifests)), _mtime(*manifests)), build)
 
 
 def _overview_backfill():
@@ -484,7 +559,7 @@ def _period(spec):
             raise FileNotFoundError(value)
         return [value], f"Tuần {_vn(w['monday'])} – {_vn(w['sunday'])}", ("week", value)
     if kind == "month":
-        chosen = [w["monday"] for w in all_weeks if w["monday"].startswith(value)]
+        chosen = [w["monday"] for w in all_weeks if _overview_start(w["monday"]).startswith(value)]
         if not chosen:
             raise FileNotFoundError(value)
         y, m = value.split("-")
@@ -515,7 +590,7 @@ def _previous(key):
 def _totals(mondays):
     stories, meta = [], []
     for monday in mondays:
-        b = bundle(monday, analysis=True)
+        b = dashboard_bundle(monday)
         meta.append(b["meta"])
         for s in b["stories"]:
             stories.append(dict(s, week=monday))
@@ -588,7 +663,9 @@ def overview(spec):
                              filter=dict(country=c), note=source_note))
     if dims:
         d, v = dims.most_common(1)[0]
-        findings.append(dict(text=f"Chiều thông tin chiếm phần lớn: {d}, {v} tin ({share(v)}%).",
+        # "Phần lớn" only above half; 40% is the largest share, not a majority (UX review 08/12/2026).
+        lead = "Chiều thông tin chiếm phần lớn" if 2 * v > n else "Chiều thông tin nhiều tin nhất"
+        findings.append(dict(text=f"{lead}: {d}, {v} tin ({share(v)}%).",
                              filter=dict(dimension=d), note=source_note))
     if n:
         findings.append(dict(text=f"Ở cữ xuất hiện trong {confinement} tin ({share(confinement)}%); "
@@ -608,18 +685,18 @@ def overview(spec):
     if unknown:
         findings.append(dict(text=f"{unknown} tin ({share(unknown)}%) chưa xác định được quốc gia.",
                              filter=dict(country=MISSING), note="Cột “Quốc gia” ghi [Chưa có thông tin]"))
+    include_all = key == ("all", None)
     top = []
-    for monday in mondays[:6]:
-        for s in bundle(monday, analysis=True)["stories"][: (5 if len(mondays) == 1 else 1)]:
+    for monday in mondays[:(3 if include_all else 6)]:
+        for s in dashboard_bundle(monday)["stories"][: (5 if len(mondays) == 1 else 1)]:
             top.append(dict(s, week=monday))
     trend, months = [], {}
     reports = {w["monday"]: w for w in weeks()}
     backfill = _overview_backfill()
-    include_all = key == ("all", None)
     report_metrics = ("in_file", "stories", "collected", "confinement", "postpartum")
     for monday in sorted(reports.keys() | backfill.keys()):
         sunday = str(date.fromisoformat(monday) + timedelta(days=6))
-        start = OVERVIEW_START if monday < OVERVIEW_START <= sunday else monday
+        start = _overview_start(monday)
         if start < OVERVIEW_START and not include_all:
             continue
         w = reports.get(monday)
@@ -631,14 +708,12 @@ def overview(spec):
         m = months.setdefault(month, dict.fromkeys(report_metrics, None) |
                               dict(month=month, names=set(), weeks=0, collected_weeks=0, selected=False))
         if w:
-            b = bundle(monday, analysis=True)
+            b = dashboard_bundle(monday)
             meta = b["meta"]
             if urls is None:
                 row["collected"] = b["meta"]["collected"]
             else:
-                manifest = read_json(ROOT / meta["folder"] / "manifest.json")
-                snapshot = snapshot_records(manifest)
-                row["collected"] = len({r["url"] for r in snapshot.values()} | urls)
+                row["collected"] = len(_week_report_urls(monday) | urls)
             names = {x["country"] for x in b["stories"] if x["country"] != MISSING}
             row.update(in_file=meta["in_file"] or 0, stories=meta["stories"] or 0, countries=len(names), kind=w["kind"],
                        confinement=sum("Ở cữ" in x["scopes"] for x in b["stories"]),
@@ -668,7 +743,7 @@ def overview(spec):
 
 def periods():
     all_weeks = weeks()
-    months = sorted({w["monday"][:7] for w in all_weeks}, reverse=True)
+    months = sorted({_overview_start(w["monday"])[:7] for w in all_weeks}, reverse=True)
     return dict(weeks=all_weeks, months=months,
                 latest=next((w["monday"] for w in all_weeks if w["kind"] == "official"), None))
 
@@ -837,7 +912,9 @@ def article_page(args):
 TASK_NOTES = {
     "BC53 weekly cut-off": "Thu thập lần cuối và chốt dữ liệu tuần trước (run_weekly.ps1).",
     "BC53 weekly report": "Dựng báo cáo nếu chưa có, rồi gửi email cho người nhận đang bật (run_report.ps1).",
+    "BC53 watch": "Mục Theo dõi: đọc website, Facebook, TikTok của các đối tượng và ghi thay đổi (run_watch.ps1).",
 }
+TASK_LABELS = {"BC53 watch": "Lịch theo dõi"}
 TASK_DAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
 RESULT_VI = {0: "Thành công", 267011: "Chưa chạy lần nào", 267009: "Đang chạy", 267014: "Đã bị dừng",
              1: "Lỗi (mã 1)", 2147942402: "Không tìm thấy tệp",
@@ -876,7 +953,7 @@ def schedules():
             # Windows keeps the old task names ("BC53 …"); the dashboard shows them under the product name.
             # A disabled task still reports a NextRunTime; it will not run, so show no next run.
             upcoming = t.get("next") if t.get("state") != "Disabled" else None
-            tasks.append(dict(name=t.get("name"), label=(t.get("name") or "").replace("BC53", "MediReport", 1), state=t.get("state"), next=upcoming, last=t.get("last"),
+            tasks.append(dict(name=t.get("name"), label=TASK_LABELS.get(t.get("name")) or (t.get("name") or "").replace("BC53", "MediReport", 1), state=t.get("state"), next=upcoming, last=t.get("last"),
                               result=t.get("result"), result_vi=RESULT_VI.get(t.get("result"), f"Mã {t.get('result')}"),
                               kind=kind, schedule=schedule, script=script_name.group(1) if script_name else None,
                               week=week.group(1) if week else None,
@@ -1072,9 +1149,9 @@ def recipients_view():
 
 PLATFORM = {
     "x_recent": "X (Scweet)", "youtube_ytdlp": "YouTube (yt-dlp)", "youtube_search": "YouTube API", "youtube_feed": "YouTube RSS",
-    "apify_threads": "Threads (Apify)", "apify_tiktok": "TikTok (Apify)", "apify_facebook": "Facebook (Apify)",
+    "apify_threads": "Threads (Apify)", "apify_x": "X (Apify)", "apify_tiktok": "TikTok (Apify)", "apify_facebook": "Facebook (Apify)",
     "apify_instagram": "Instagram (Apify)", "apify_xhs": "Xiaohongshu (Apify)", "apify_naver": "Naver (Apify)",
-    "apify_naver_place": "Naver Place (Apify)", "tikhub_tiktok": "TikTok (TikHub)", "reddit_arctic": "Reddit",
+    "apify_naver_place": "Naver Place (Apify)", "reddit_arctic": "Reddit",
     "bing_news": "Bing News", "rss": "RSS", "web": "Web crawl", "bluesky_search": "Bluesky", "openalex": "OpenAlex",
     "gdelt_doc": "GDELT", "naver_news": "Naver News", "naver_cafe": "Naver Cafe", "bilibili_search": "Bilibili",
 }
@@ -1091,7 +1168,7 @@ def report_platform(source_id, registry):
     mode = (registry.get(source_id) or {}).get("mode", "")
     if mode.startswith("youtube_"):
         return "YouTube"
-    if mode in {"tikhub_tiktok", "apify_tiktok"}:
+    if mode == "apify_tiktok":
         return "TikTok"
     if mode in {"apify_naver", "apify_naver_place", "naver_news", "naver_cafe"}:
         return "Naver"
@@ -1186,28 +1263,27 @@ def _vnf(x):
 
 
 FIXES = (
-    ("Thu thập · X", "Gộp truy vấn X thành 4 tuyến OR nhiều ngôn ngữ (đã làm, việc 85) và đo lại ở lượt 23/11: dự kiến nhóm X còn khoảng 12 phút. "
-                     "Nếu X vẫn hết lượt, thêm tài khoản X hoặc giảm số bài tối đa mỗi tuyến."),
-    ("Thu thập ·", "Giãn nhịp gọi và không chạy nhiều tuyến cùng một máy chủ liền nhau (bị 429); tuyến nào lỗi lặp lại ở mọi lượt thì tắt hoặc đổi nguồn."),
-    ("Thu thập", "Chạy lượt đầy đủ rồi xem lại; log nằm ở data/logs/weekly-*.log."),
-    ("Tuyến lỗi · TikTok (TikHub)", "Tắt các tuyến TikHub (đã có TikTok qua Apify) hoặc nạp lại số dư TikHub nếu muốn dùng tiếp (việc 94)."),
-    ("Tuyến lỗi", "Mở danh sách tuyến lọc “Đang lỗi”, đọc mã lỗi, rồi sửa khóa/nhịp gọi hoặc tắt tuyến; tuyến tắt thì không tốn thời gian chạy."),
-    ("Tuyến lâu không có tin", "Đổi từ khóa truy vấn sang thuật ngữ địa phương (extra_sources.TERMS) hoặc tắt tuyến để bớt thời gian chạy."),
-    ("Năng suất", "Giữ các tuyến có nhiều bài liên quan, tắt tuyến cả tháng không ra bài; thay newsletter không liên quan bằng nguồn chuyên ngành."),
-    ("Lịch thứ Hai", "Kiểm tra thời lượng thu thập và khoảng cách giữa lượt thu thập và lượt gửi trên trang Lịch tự động."),
-    ("Lịch ·", "Mở log của lần chạy (data/logs) để biết bước nào lỗi; chạy lại bằng Manual runs sau khi sửa."),
-    ("Sàng lọc ·", "Lọc chủ đề ngay lúc thu thập cho các tuyến newsletter và OpenAlex (đã có luật “lạc chủ đề lúc thu”), và tắt tuyến có năng suất dưới 1 bài liên quan mỗi tuyến."),
-    ("Viết tóm tắt", "Mở các tin có cột “Cần kiểm tra”, nếu tóm tắt đúng thì nới ngưỡng kiểm chứng; nếu sai thì tăng độ dài đoạn trích đưa vào mô hình."),
-    ("Gán quốc gia", "Bổ sung dấu hiệu nước (thành phố, tiền tệ, cơ quan) vào countries.py cho các tin còn thiếu; tin sai nước xử ở việc 88."),
-    ("Gắn chủ đề", "Bổ sung từ khóa cho các tin chưa khớp (THEMES trong dashboard_data.py), hoặc cho Jev gắn chủ đề thay cho từ khóa."),
-    ("Mốc so sánh", "Chờ các tuần chạy chính thức liên tiếp từ 23/11; khi đủ 4 tuần liền thì so sánh có nghĩa hơn."),
-    ("Hồ sơ quốc gia", "Mở trang Knowledge của nước đó và bấm “Lập hồ sơ” hoặc “Cập nhật hồ sơ” (khoảng 0,001 USD mỗi nước)."),
-    ("Gửi email", "Kiểm tra tài khoản gửi và người nhận ở Accounts; gửi thử một lần tới chính mình trước lượt gửi tự động."),
-    ("Kho tin ·", "Tắt hoặc lọc lúc thu các tuyến trả nhiều tin mức thấp; giữ kho gọn để tìm nhanh hơn."),
-    ("Từ kho tới báo cáo", "Không cần sửa: phần lớn tin bị loại đúng ở khâu sàng lọc. Chỉ xem lại nếu tin đúng bị loại (đọc mẫu ở Report)."),
-    ("Chạy tay", "Đợi tác vụ xong, hoặc xem log ở data/manual_runs rồi chạy lại."),
-    ("Nhãn đánh giá", "Nhờ người đọc gán nhãn 30 tin đầu mỗi tuần trong 3 tuần từ 23/11, rồi so S (SJF), J3b (J3BF), R2F theo nhãn người."),
-    ("Từ khóa lúc thu", "Siết từ khóa ở các tuyến lạc đề; mức high/medium/low chỉ là gợi ý nên khâu 4 vẫn cần Jev."),
+    ("Thu thập ·", "Giãn nhịp gọi và không chạy nhiều tuyến cùng một máy chủ liền nhau (lỗi 429); tuyến lỗi ở mọi lượt thì tắt "
+                   "hoặc đổi nguồn trong Kho nguồn. Nền tảng tốn nhiều thời gian mà ít bài: giảm số bài tối đa mỗi tuyến."),
+    ("Thu thập", "Chạy lượt thu thập đầy đủ ở Chạy thủ công rồi xem lại trang Lịch sử chạy."),
+    ("Tuyến lỗi", "Mở Kho nguồn, lọc “Đang lỗi”, đọc lỗi của lượt gần nhất, rồi sửa khóa, giãn nhịp gọi hoặc tắt tuyến."),
+    ("Tuyến lâu không có tin", "Đổi từ khóa sang thuật ngữ địa phương hoặc tắt tuyến để bớt thời gian chạy."),
+    ("Năng suất", "Giữ các tuyến có nhiều bài liên quan, tắt tuyến cả tháng không ra bài; thay trang không liên quan bằng nguồn chuyên ngành."),
+    ("Lịch thứ Hai", "Xem thời lượng thu thập ở Lịch sử chạy và khoảng cách giữa lịch chốt dữ liệu và lịch gửi ở Lịch tự động."),
+    ("Lịch ·", "Xem nhật ký lần chạy trên Lightsail (journalctl của unit medireport tương ứng), sửa rồi chạy lại ở Chạy thủ công."),
+    ("Sàng lọc ·", "Đọc mẫu tin bị loại ở tab Phễu sàng lọc; nhóm nguồn bị loại gần hết thì siết từ khóa lúc thu hoặc tắt tuyến lạc đề."),
+    ("Viết tóm tắt", "Mở Kiểm tra, nhóm cờ “Kiểm chứng nội dung”: đối chiếu với bài gốc rồi xác nhận hoặc sửa tóm tắt."),
+    ("Gán quốc gia", "Mở Kiểm tra, nhóm cờ “Nguồn và quốc gia”, gán nước cho các tin có căn cứ."),
+    ("Gắn chủ đề", "Bổ sung từ khóa cho các tin chưa khớp chủ đề (THEMES trong dashboard_data.py)."),
+    ("Mốc so sánh", "Chờ đủ 4 tuần chạy chính thức liền nhau; trước đó xu hướng chỉ để tham khảo."),
+    ("Hồ sơ quốc gia", "Mở Hồ sơ quốc gia của nước đó và bấm “Lập hồ sơ” hoặc “Cập nhật hồ sơ” (khoảng 0,001 USD mỗi nước)."),
+    ("Gửi email", "Kiểm tra tài khoản gửi và người nhận ở Kho tài khoản; gửi lại cho địa chỉ lỗi ở Chạy thủ công."),
+    ("Kho tin ·", "Siết từ khóa hoặc lọc lúc thu ở các tuyến trả nhiều tin mức thấp."),
+    ("Từ kho tới báo cáo", "Không cần sửa: phần lớn tin bị loại đúng ở khâu sàng lọc. Chỉ xem lại nếu tin đúng bị loại (tab Phễu sàng lọc)."),
+    ("Chạy tay", "Đợi tác vụ xong, hoặc đọc nhật ký ở Chạy thủ công rồi chạy lại."),
+    ("Kiểm tra", "Mở Kiểm tra, hàng “Cần xử lý”: tin xếp hạng cao ở trên, xử lý từ trên xuống."),
+    ("Theo dõi", "Mở đối tượng ở trang Theo dõi, bấm “Kiểm tra lại” cho link lỗi; link bị chặn lâu dài thì thay link khác."),
+    ("Lịch theo dõi", "Kiểm tra unit medireport-watch trên Lightsail (systemctl list-timers)."),
 )
 
 
@@ -1270,30 +1346,43 @@ def _schedule_items():
     return out
 
 
-def _screen_items(monday, *, analysis=False):
+DROP_REASON = {"screening": "Jev/Luna đánh giá ngoài phạm vi hoặc ít giá trị", "published_before": "đăng trước kỳ",
+               "seeding": "bài seeding", "vượt giới hạn nghiên cứu": "vượt giới hạn tin nghiên cứu"}
+PLANNED_DROP = "lạc chủ đề lúc thu"  # filtered on purpose at collection time: by design, not a bottleneck
+
+
+def _screen_items(monday, *, analysis=True):
     b = bundle(monday, analysis=analysis)
     m = b["meta"]
     out = []
-    groups = sorted(((g, c) for g, c in m["groups"].items() if c["collected"] >= 10),
-                    key=lambda gc: -(gc[1]["dropped"] / gc[1]["collected"]))
-    if groups:
-        g, c = groups[0]
-        rate = round(100 * c["dropped"] / c["collected"])
-        reason = max(c["reasons"].items(), key=lambda kv: kv[1]) if c["reasons"] else None
-        out.append(_item("bad" if rate >= 80 else "warn", f"Sàng lọc · {g}",
-                         f"{rate}% bài của nhóm này bị loại ({c['dropped']}/{c['collected']})"
-                         + (f", chủ yếu vì “{reason[0]}” ({reason[1]} bài)" if reason else "") + ". Nguồn mang về nhiều bài lạc chủ đề.",
+    rows = []
+    for g, c in m["groups"].items():
+        planned = (c.get("reasons") or {}).get(PLANNED_DROP, 0)
+        collected, dropped = c["collected"] - planned, c["dropped"] - planned
+        reasons = {k: v for k, v in (c.get("reasons") or {}).items() if k != PLANNED_DROP}
+        if collected >= 10 and not g.startswith("Chưa rõ"):  # rebuilt weeks lack the group of old rows
+            rows.append((g, collected, dropped, reasons, planned))
+    rows.sort(key=lambda r: -(r[2] / r[1]))
+    if rows and rows[0][2] / rows[0][1] >= 0.6:
+        g, collected, dropped, reasons, planned = rows[0]
+        rate = round(100 * dropped / collected)
+        reason = max(reasons.items(), key=lambda kv: kv[1]) if reasons else None
+        out.append(_item("bad" if rate >= 90 else "warn", f"Sàng lọc · {g}",
+                         f"{rate}% bài của nhóm này bị loại ở khâu sàng lọc ({dropped}/{collected})"
+                         + (f", chủ yếu vì {DROP_REASON.get(reason[0], reason[0])} ({reason[1]} bài)" if reason else "")
+                         + (f". Không tính {planned} bài đã lọc lúc thu theo thiết kế." if planned else "."),
                          f"manifest.json tuần {_vn(monday)} → overview.groups", ("report", {"period": f"week:{monday}", "tab": "funnel"})))
     unverified = sum(1 for s in b["stories"] if any("chưa được xác minh" in c or "Chưa tóm tắt" in c for c in s["check"]))
+    week_link = {"period": f"week:{monday}"}
     if unverified:
         out.append(_item("warn" if unverified / max(1, len(b["stories"])) < 0.1 else "bad", "Viết tóm tắt",
                          f"{unverified} tin bị ẩn tóm tắt vì kiểm chứng không qua; các tin này bị đẩy xuống dưới top.",
-                         f"BC53.xlsx tuần {_vn(monday)} → cột “Cần kiểm tra”", ("report", {"period": f"week:{monday}", "flag": "1"})))
+                         f"BC53.xlsx tuần {_vn(monday)} → cột “Cần kiểm tra”", ("review", {"week": monday})))
     unknown = sum(1 for s in b["stories"] if s["country"] == MISSING)
     if unknown and unknown / max(1, len(b["stories"])) >= 0.08:
         out.append(_item("warn", "Gán quốc gia", f"{unknown} tin ({round(100 * unknown / len(b['stories']))}%) chưa xác định được quốc gia; "
                          "biểu đồ quốc gia thiếu phần này.", f"BC53.xlsx tuần {_vn(monday)} → cột “Quốc gia”",
-                         ("report", {"period": f"week:{monday}", "country": MISSING})))
+                         ("report", dict(week_link, country=MISSING))))
     return out
 
 
@@ -1305,13 +1394,36 @@ def _delivery_items():
     enabled = [r for r in view["recipients"] if r["enabled"]]
     if not enabled:
         out.append(_item("bad", "Gửi email", "Không có người nhận nào đang bật.", "delivery.sqlite3 → recipients", ("accounts", {})))
-    failed = [(r["email"], a["run"]) for r in view["recipients"] for a in r["attempts"] if a["state"] not in ("sent", "pending")]
+    failed = [(r["email"], r["attempts"][0]["run"]) for r in enabled
+              if r["attempts"] and r["attempts"][0]["state"] not in ("sent", "pending")]
     if failed:
-        out.append(_item("bad", "Gửi email", f"{len(failed)} lần gửi không thành công, ví dụ {failed[0][0]} tuần {failed[0][1]}.",
+        out.append(_item("bad", "Gửi email", f"{len(failed)} địa chỉ có lần gửi gần nhất không thành công, ví dụ {failed[0][0]} ({failed[0][1]}).",
                          "delivery.sqlite3 → send_attempts", ("accounts", {})))
     if not view["deliveries"] and enabled and view["sender"]:
         out.append(_item("warn", "Gửi email", "Chưa có lần gửi báo cáo nào được ghi nhận; lần gửi đầu tiên sẽ cho biết đường gửi đã ổn chưa.",
                          "delivery.sqlite3 → deliveries, send_attempts", ("accounts", {})))
+    return out
+
+
+def _watch_items():
+    """Điểm nghẽn của mục Theo dõi: link bị chặn hoặc lỗi, Lịch theo dõi lâu chưa chạy (04/12/2026)."""
+    import watchlist
+    view = watchlist.overview()
+    if not view["targets"]:
+        return []
+    out = []
+    blocked = [(t["name"], l) for t in view["targets"] if t["active"] for l in t["links"] if l["level"] == "blocked"]
+    if blocked:
+        name, link = blocked[0]
+        out.append(_item("warn", "Theo dõi", f"{len(blocked)} link không lấy được dữ liệu, ví dụ {name}: {link['reason']}",
+                         "watch.sqlite3 → watch_links", ("watch", {})))
+    run = view["last_run"]
+    if run is None:
+        out.append(_item("warn", "Lịch theo dõi", "Lịch theo dõi chưa chạy lượt nào; các link chưa được kiểm.",
+                         "watch.sqlite3 → watch_runs", ("watch", {})))
+    elif datetime.fromisoformat(run["started_at"]) < datetime.now(timezone.utc) - timedelta(days=8):
+        out.append(_item("warn", "Lịch theo dõi", f"Lượt gần nhất từ {run['started_at'][:10]}, quá một tuần.",
+                         "watch.sqlite3 → watch_runs", ("watch", {})))
     return out
 
 
@@ -1379,13 +1491,13 @@ def _job_items():
     return []
 
 
-def _trend_items():
-    t = trends()
+def _trend_items(week=None):
+    t = trends(week)
     out = []
     if t["stories"] and t["untagged"] / t["stories"] >= 0.25:
         out.append(_item("warn", "Gắn chủ đề", f"{t['untagged']}/{t['stories']} tin tuần này ({round(100 * t['untagged'] / t['stories'])}%) "
                          "không khớp chủ đề nào trong bộ từ khóa, nên không được tính vào xu hướng.", "dashboard_data.THEMES",
-                         ("report", {"period": f"week:{t['week']}"})))
+                         ("trends", {"week": t["week"]})))
     if len(t["base_weeks"]) < 4 or (t["base_weeks"] and (date.fromisoformat(t["week"]) - date.fromisoformat(t["base_weeks"][0])).days > 35):
         out.append(_item("warn", "Mốc so sánh", f"Tuần này được so với {len(t['base_weeks'])} tuần có dữ liệu trước đó "
                          f"({', '.join(_vn(w) for w in t['base_weeks'])}); các tuần này không liền nhau nên xu hướng chỉ mang tính tham khảo.",
@@ -1403,19 +1515,47 @@ def _country_items():
     return []
 
 
+PROFILE_STALE_NEW = 5  # new stories since the profile before the bell calls it stale (and at least 20% more)
+
+
 def _profile_items():
+    # Recounted at most once a minute, or when a profile is saved: 0,3 s per bell otherwise.
+    stamp = (_mtime(PROFILE_PATH) if PROFILE_PATH.exists() else 0, int(time.time() // 60))
+    return _memo("profile-bell", stamp, _profile_bell)
+
+
+def _profile_bell():
     cache = _profile_cache()
     eligible = [c["name"] for c in country_trends()["countries"] if c["total"] >= 3]
     missing = [c for c in eligible if c not in cache]
-    stale = [c for c in eligible if c in cache and cache[c].get("digest") != _profile_inputs(c)[1]]
+    counts = Counter(s["country"] for s in _all_stories() if s["id"])
+    stale = []
+    for c in eligible:
+        if c in cache:
+            built = int(cache[c].get("inputs") or 0)
+            new = counts[c] - built
+            if new >= max(PROFILE_STALE_NEW, 0.2 * built):
+                stale.append(c)
+    stale.sort(key=lambda c: -(counts[c] - int(cache[c].get("inputs") or 0)))
     out = []
     if missing:
         out.append(_item("warn", "Hồ sơ quốc gia", f"{len(missing)}/{len(eligible)} nước đủ dữ liệu (từ 3 tin) chưa có hồ sơ, ví dụ "
                          f"{', '.join(missing[:3])}.", "data/country_profiles.json", ("profiles", {"country": missing[0]})))
     if stale:
-        out.append(_item("warn", "Hồ sơ quốc gia", f"{len(stale)} hồ sơ đã cũ vì có tin mới: {', '.join(stale[:3])}.",
+        out.append(_item("warn", "Hồ sơ quốc gia", f"{len(stale)} hồ sơ có nhiều tin mới chưa đưa vào (từ {PROFILE_STALE_NEW} tin "
+                         f"và 20% trở lên): {', '.join(stale[:3])}.",
                          "data/country_profiles.json → digest", ("profiles", {"country": stale[0]})))
     return out
+
+
+def _review_items(week):
+    import story_review
+    view = story_review.view({"week": week, "kind": "action", "status": "pending"})
+    pending = view["counts"]["pending"]
+    if not pending:
+        return []
+    return [_item("warn", "Kiểm tra", f"{pending} tin tuần {_vn(week)} có cờ cần người đối chiếu.",
+                  "Trang Kiểm tra → hàng “Cần xử lý”", ("review", {"week": week}))]
 
 
 def _kite_items():
@@ -1439,34 +1579,41 @@ def _kite_items():
     return out
 
 
-def bottlenecks(page):
+NO_CHECKS = {"block", "pipeline", "subscriptions"}  # pages with no bottleneck of their own (08/12/2026)
+
+
+def bottlenecks(page, week=None):
+    known = [w["monday"] for w in periods()["weeks"]]
     latest = periods()["latest"]
+    week = week if week in known else latest
     builders = {
-        "overview": lambda: _collect_items()[:1] + _schedule_items()[:1] + (_screen_items(latest)[:1] if latest else []) + _delivery_items()[:1],
-        "report": lambda: _screen_items(latest) if latest else [],
+        "overview": lambda: _collect_items()[:1] + _schedule_items()[:1] + (_screen_items(week)[:1] if week else []) + _delivery_items()[:1],
+        "report": lambda: _screen_items(week) if week else [],
         "sources": lambda: _source_items() + _collect_items()[1:],
         "articles": _article_items,
         "accounts": _delivery_items,
-        "block": list,
+        "watch": _watch_items,
         "schedules": _schedule_items,
         "runs": lambda: _job_items() + _schedule_items()[:1],
         "history": _collect_items,
-        "trends": _trend_items,
+        "trends": lambda: _trend_items(week),
         "countries": _country_items,
         "profiles": _profile_items,
         "kite": _kite_items,
-        "pipeline": list,
+        "review": lambda: _review_items(week) if week else [],
+        **{name: list for name in NO_CHECKS},
     }
     if page not in builders:
         raise ValueError(page)
     items = builders[page]()
     order = {"bad": 0, "warn": 1, "good": 2}
     items.sort(key=lambda i: order[i["level"]])
-    return dict(page=page, items=items, checked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    return dict(page=page, week=week, checks=page not in NO_CHECKS, items=items,
+                checked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
 
 # ---------------------------------------------------------------- paid vs free sources (20/11/2026)
-# Apify is the active paid provider. TikHub is currently disabled.
+# Apify is the only paid provider (TikHub removed from the system 04/12/2026).
 # Brave Search, YouTube Data API and Naver API use their free allowances.
 # Apify costs are real: each Apify actor run (usageTotalUsd) is matched to the route whose collection run covers it in time.
 
@@ -1475,7 +1622,7 @@ QUOTA_FREE = {"youtube_search": "YouTube Data API", "naver_news": "Naver API", "
 MODE_ACTOR = {
     "apify_tiktok": "clockworks/free-tiktok-scraper", "apify_facebook": "apify/facebook-search-scraper",
     "apify_xhs": "socialdatax/socialdatax-xhs-data-api", "apify_instagram": "apify/instagram-hashtag-scraper",
-    "apify_threads": "automation-lab/threads-scraper", "apify_naver": "huggable_quote/naver-blog-cafe-scraper",
+    "apify_threads": "automation-lab/threads-scraper", "apify_x": "kaitoeasyapi/twitter-x-data-tweet-scraper-pay-per-result-cheapest", "apify_naver": "huggable_quote/naver-blog-cafe-scraper",
     "apify_naver_place": "huggable_quote/naver-place-reviews-scraper",
 }
 # Costs are read from every account; the dashboard shows Apify as one provider, not per account (owner, 01/12/2026).
@@ -1487,8 +1634,6 @@ def billing_of(row):
     mode = row.get("mode") or ""
     if mode.startswith("apify_"):
         return "paid", "Apify"
-    if mode == "tikhub_tiktok":
-        return ("inactive" if row.get("access") == "restricted" else "paid"), "TikHub"
     if mode in QUOTA_FREE:
         return "free", f"{QUOTA_FREE[mode]} (hạn mức miễn phí)"
     return "free", None
@@ -1597,10 +1742,6 @@ def sources_view():
         if r["billing"] == "paid" and r["d30_usd"]:
             by_platform[platform_of(r["id"], registry)] += r["d30_usd"]
     others = []
-    tik = [r for r in routes if (registry.get(r["id"]) or {}).get("mode") == "tikhub_tiktok"]
-    inactive = sum(r["billing"] == "inactive" for r in tik)
-    if inactive:
-        others.append(dict(name="TikHub", note=f"{inactive} tuyến đang tắt."))
     return dict(base, routes=routes, accounts=acct, others=others,
                 paid_by_platform=[dict(name=k, value=round(v, 3)) for k, v in sorted(by_platform.items(), key=lambda kv: -kv[1])],
                 paid_routes=sum(1 for r in routes if r["billing"] == "paid"), free_routes=sum(1 for r in routes if r["billing"] == "free"))
@@ -1614,11 +1755,15 @@ def sources_view():
 THEMES = (
     ("centres", "Trung tâm ở cữ & cơ sở chăm sóc sau sinh", ("trung tâm ở cữ", "trung tâm chăm sóc sau sinh", "cơ sở ở cữ",
                                                            "cơ sở chăm sóc sau sinh", "산후조리원", "月子中心", "月子會所", "kraamhotel")),
-    ("public", "Ở cữ công lập, trợ cấp & miễn phí", ("công lập", "trợ cấp", "hỗ trợ chi phí", "miễn phí", "phiếu hỗ trợ", "voucher", "bảo hiểm chi trả")),
+    ("public", "Ở cữ công lập, trợ cấp & miễn phí", ("công lập", "trợ cấp", "hỗ trợ chi phí", "miễn phí cho", "phiếu hỗ trợ", "voucher",
+                                                    "bảo hiểm chi trả", "trung tâm hậu sản công", "cơ sở ở cữ công",
+                                                    "ngân sách nhà nước", "ngân sách địa phương", "ngân sách thành phố")),
     ("policy", "Chính sách, luật & đề xuất", ("dự luật", "chính sách", "luật ", "quy định", "nghị viên", "quốc hội", "chính phủ", "bộ y tế", "đề xuất")),
     ("price", "Giá & chi phí dịch vụ", ("giá dịch vụ", "mức giá", "giá gói", "giá từ", "giá khoảng", "giá cả", "giá bán", "giá phòng",
                                        "chi phí", "mức phí", "trọn gói", "triệu đồng", "nhân dân tệ", " won", " yên", " usd")),
-    ("pump", "Máy hút sữa & thiết bị", ("máy hút sữa", "thiết bị", "ứng dụng", "công nghệ", "thiết bị đeo")),
+    ("pump", "Máy hút sữa & thiết bị", ("máy hút sữa", "máy tiệt trùng", "máy hâm sữa", "thiết bị đeo", "thiết bị theo dõi",
+                                       "thiết bị y tế", "ứng dụng theo dõi", "ứng dụng di động", "ứng dụng cho con bú",
+                                       "cho ứng dụng", "kết hợp ứng dụng", "nền tảng số", "công nghệ số")),
     ("feeding", "Cho con bú & sữa mẹ", ("cho con bú", "sữa mẹ", "nuôi con bằng sữa", "tiết sữa", "gọi sữa")),
     ("mental", "Sức khỏe tinh thần sau sinh", ("trầm cảm", "sức khỏe tâm thần", "sức khỏe tinh thần", "lo âu", "tâm lý")),
     ("recovery", "Phục hồi cơ thể sau sinh", ("sàn chậu", "phục hồi", "cơ bụng", "vóc dáng", "giảm cân", "sẹo mổ")),
@@ -1627,11 +1772,20 @@ THEMES = (
     ("premium", "Khách sạn & dịch vụ cao cấp", ("khách sạn", "cao cấp", "resort", "hạng sang")),
     ("homecare", "Hộ sinh, doula & chăm sóc tại nhà", ("doula", "nữ hộ sinh", "hộ sinh", "tại nhà", "thăm khám")),
     ("nanny", "Bảo mẫu & người chăm ở cữ", ("bảo mẫu", "nguyệt tẩu", "người chăm sóc sau sinh", "giúp việc")),
-    ("research", "Nghiên cứu khoa học", ("nghiên cứu", "thử nghiệm lâm sàng", "tạp chí", "phân tích tổng hợp")),
+    ("research", "Nghiên cứu khoa học", ("nhà nghiên cứu", "nhóm nghiên cứu", "nghiên cứu cho thấy", "kết quả nghiên cứu",
+                                        "nghiên cứu được công bố", "thử nghiệm lâm sàng", "tạp chí", "phân tích tổng hợp",
+                                        "tổng quan hệ thống")),
     ("complication", "Biến chứng & sức khỏe người mẹ", ("biến chứng", "băng huyết", "tử vong mẹ", "tiền sản giật", "nhiễm trùng")),
     ("leave", "Nghỉ thai sản & việc làm", ("nghỉ phép", "nghỉ thai sản", "nghỉ sinh", "đi làm lại")),
 )
 THEME_NAME = {k: n for k, n, _ in THEMES}
+# 03/12/2026 (v2): “thiết bị”, “ứng dụng”, “công nghệ”, “miễn phí” và “nghiên cứu” đứng riêng gắn nhầm khoảng 3–4/8 tin mẫu.
+# “nghiên cứu” trong tóm tắt thường là trích dẫn hoặc nghĩa “xem xét”, nên chỉ tính khi nằm trong tiêu đề.
+# Đo trên tuần 16/11 (chưa dùng để chỉnh): public 10/10 tin bị bỏ là gắn nhầm, pump 9/10. Đổi bộ từ khóa thì tăng
+# THEMES_VERSION để chỉ mục Kite gắn lại chủ đề.
+THEMES_VERSION = "themes-v2-2026-12-03"
+TITLE_THEMES = {"research": ("nghiên cứu", "báo cáo ca", "tỷ lệ hiện mắc", "yếu tố liên quan", "mối liên hệ giữa",
+                             "hiệu quả của", "thử nghiệm", "tổng quan hệ thống")}
 LANG_OF = {"VN": "vi", "JP": "ja", "KR": "ko", "CN": "zh", "TW": "zh-Hant", "HK": "zh-Hant", "MO": "zh-Hant",
            "US": "en", "GB": "en", "AU": "en", "CA": "en", "IE": "en", "NZ": "en", "SG": "en", "IN": "en", "ZA": "en",
            "NG": "en", "KE": "en", "PK": "en", "MX": "es", "ES": "es", "CO": "es", "AR": "es", "CL": "es", "PE": "es",
@@ -1643,7 +1797,9 @@ LANG_OF = {"VN": "vi", "JP": "ja", "KR": "ko", "CN": "zh", "TW": "zh-Hant", "HK"
 def themes_of(story):
     text = " ".join(str(story.get(k) or "") for k in ("title", "summary", "specifications")).lower()
     text = text.replace("đánh giá", " ")  # "đánh giá" (review) is not a price
-    return [k for k, _, words in THEMES if any(w in text for w in words)]
+    title = str(story.get("title") or "").lower()
+    return [k for k, _, words in THEMES
+            if any(w in text for w in words) or any(w in title for w in TITLE_THEMES.get(k, ()))]
 
 
 def _all_stories(*, analysis=False):
@@ -1652,7 +1808,7 @@ def _all_stories(*, analysis=False):
     def build():
         out = []
         for w in report_weeks:
-            report = bundle(w["monday"], analysis=analysis)
+            report = dashboard_bundle(w["monday"]) if analysis else bundle(w["monday"])
             for s in report["stories"]:
                 out.append(dict(s, week=w["monday"], themes=themes_of(s), analysis=report["meta"]["analysis"]))
         return out
@@ -1660,6 +1816,10 @@ def _all_stories(*, analysis=False):
     folders = [(analysis_week_folder(w["monday"]) if analysis else None) or ROOT / w["folder"] for w in report_weeks]
     stamp = tuple((folder, _mtime(folder / "manifest.json", folder / "BC53.xlsx", folder / "decisions.json"))
                   for folder in folders)
+    if analysis:
+        from story_review import correction_stamp
+        scope_reviews = [ROOT / "data" / "scope-review" / w["monday"] / "reviewed.json" for w in report_weeks]
+        stamp += correction_stamp() + _mtime(*scope_reviews)
     return _memo(("all_stories", analysis), stamp, build)
 
 
@@ -1711,7 +1871,7 @@ def trends(week=None):
                 analysis=any(s["analysis"] for s in now),
                 untagged=sum(1 for s in now if not s["themes"]),
                 dimensions=[dict(name=d, now=dims_now.get(d, 0), base=dims_base.get(d, 0)) for d in DIMENSIONS],
-                rising_countries=[dict(name=c, delta=d, count=v) for d, c, v in rising],
+                rising_countries=[dict(name=c, delta=d, count=v, base_count=countries_base.get(c, 0)) for d, c, v in rising],
                 theme_series=dict(weeks=series_weeks, series=series),
                 weeks=[w for w in reversed(all_weeks)])
 
@@ -1724,13 +1884,21 @@ def country_trends(country=None):
     by_country = defaultdict(list)
     for s in stories:
         by_country[s["country"]].append(s)
+    # Weekly volume swings with collection changes (30 → 973 stories), so change is measured as share of all stories
+    # of the week (unknown country included), in percentage points, the same as trends()["rising_countries"] (03/12/2026).
+    every = _all_stories(analysis=True)
+    n_now = sum(1 for s in every if s["week"] == latest)
+    n_base = sum(1 for s in every if s["week"] in base_weeks)
     rows = []
     for c, items in by_country.items():
         now = sum(1 for s in items if s["week"] == latest)
-        base = sum(1 for s in items if s["week"] in base_weeks) / max(1, len(base_weeks))
+        base = sum(1 for s in items if s["week"] in base_weeks)
+        share = 100 * now / n_now if n_now else 0
+        base_share = 100 * base / n_base if n_base else None
         theme = Counter(t for s in items for t in s["themes"]).most_common(1)
         rows.append(dict(name=c, code=items[0].get("country_code"), total=len(items), weeks=len({s["week"] for s in items}),
-                         latest=now, base_avg=round(base, 1), change=round(now - base, 1),
+                         latest=now, share=round(share, 1), base_share=None if base_share is None else round(base_share, 1),
+                         change=None if base_share is None else round(share - base_share, 1),
                          confinement=sum(1 for s in items if "Ở cữ" in s["scopes"]),
                          top_theme=THEME_NAME[theme[0][0]] if theme else None))
     rows.sort(key=lambda r: (-r["latest"], -r["total"]))
@@ -1745,7 +1913,7 @@ def country_trends(country=None):
             scopes=[dict(name=k, value=n) for k in SCOPE_KINDS + ("Chưa rõ",)
                     for n in [sum(1 for s in items if s["scope_kind"] == k)] if k != "Chưa rõ" or n],
             themes=[dict(name=THEME_NAME[k], key=k, value=v) for k, v in Counter(t for s in items for t in s["themes"]).most_common(8)],
-            recent=[_story_ref(s) for s in sorted(items, key=lambda s: (s["week"], -(s["score"] or 0)), reverse=True)[:8]])
+            recent=[_story_ref(s) for s in sorted(items, key=lambda s: (s["week"], s["score"] or 0), reverse=True)[:8]])
     return dict(latest=latest, base_weeks=base_weeks, countries=rows, detail=detail,
                 analysis=any(s["analysis"] for s in stories))
 
@@ -1766,6 +1934,32 @@ def _profile_cache():
 
 def _policy_points(sections):
     return next((sec["points"] for sec in sections if sec["name"] == POLICY_SECTION), [])
+
+
+SERVICE_THEMES = {"centres", "homecare", "nanny", "premium"}
+NOT_SERVICE_PRICE = re.compile(r"bảo hiểm|chi trả|khấu trừ|học phí|học viên|khóa (?:học|đào tạo)|thuế|lương|doanh thu|"
+                               r"ngân sách|vận hành|quyên góp|tiền mừng|vaccine|tiêm|\blỗ\b|\blãi\b|tỷ giá|quy đổi|"
+                               r"tổng số tiền|đặt cọc", re.IGNORECASE)
+
+
+def _with_ranges(row):
+    """“3.600–15.000 nhân dân tệ”: bộ trích chỉ lấy số sau; giữ cả khoảng để không hiểu nhầm là một mức giá."""
+    shown = []
+    for amount in row["amounts"]:
+        m = re.search(r"(\d[\d.,]*(?:\s*(?:triệu|nghìn|vạn|万|만))?)\s*[–-]\s*" + re.escape(amount), row["text"])
+        shown.append(f"{m[1]}–{amount}" if m else amount)
+    # "US$2,250" và "2,250–US$4,500" là cùng một khoảng: bỏ số đứng riêng đã nằm ở đầu khoảng.
+    bare = lambda a: re.sub(r"^\D+", "", a)
+    shown = [a for a in shown if not any(b != a and "–" in b and b.startswith(bare(a)) for b in shown)]
+    return dict(row, amounts=list(dict.fromkeys(shown)))
+CURRENCIES = (("won", r"won|₩|원"), ("yên", r"yên|yen|円|¥"), ("nhân dân tệ", r"nhân dân tệ|NDT|CNY|元|(?<!Đài )tệ"),
+              ("Đài tệ", r"NT\$|Đài tệ"), ("đồng", r"đồng|VNĐ|VND"), ("euro", r"euro|EUR|€"), ("bảng Anh", r"bảng Anh|£"),
+              ("USD", r"USD|US\$|đô la|đô|\$"))
+
+
+def _currency(amount):
+    """Đơn vị tiền của một số tiền đã trích (để chỉ so khoảng giá trong cùng một đơn vị)."""
+    return next((name for name, pattern in CURRENCIES if re.search(pattern, amount, re.IGNORECASE)), None)
 
 
 def country_profile(country):
@@ -1794,16 +1988,58 @@ def country_profile(country):
         profile = dict(public, stale=cached.get("digest") != digest, highlights=highlights, pending=pending,
                        refs={i: _story_ref(by_id[i]) for i in sorted(cited_ids) if i in by_id},
                        policy_last_week=policy_last_week)
-    countries_list = sorted({s["country"] for s in _all_stories() if s["country"] != MISSING})
+    # Giá và mức hỗ trợ (03/12/2026): cùng bộ trích bằng mã của Kite (chatbot.price_rows, đo trong bench_chat), số giữ
+    # nguyên văn như trong tin, không quy đổi; tin mới nhất trước.
+    from chatbot import AMOUNT, _amount_value, price_rows
+    by_story = {s["id"]: s for s in stories}
+    newest = sorted(stories, key=lambda s: (catalog._date(s), s["week"], -int(s["rank"] or 0)), reverse=True)
+
+    def priced(rows):
+        out = []
+        for row in rows:
+            story = by_story[row["id"]]
+            first = row["amounts"][0]
+            out.append(dict(row, date=catalog._date(story), ref=_story_ref(story), value=_amount_value(first),
+                            currency=_currency(first), survey="%" in row["text"]))
+        return out
+
+    prices = priced(price_rows(newest))
+    # Bảng “Dịch vụ và giá”: câu nêu giá trong tin về cơ sở/dịch vụ chăm sóc, trích từng tin (không bị giới hạn 25 câu
+    # mới nhất). Câu khảo sát (%), bảo hiểm, học phí, thuế, quyên góp, vận hành… không phải giá dịch vụ nên bị bỏ.
+    # Không tính khoảng giá hay trung vị: đo trên 5 nước (03/12/2026) các số này lẫn phí bảo hiểm, quyên góp, chi phí
+    # vận hành nên một con số tổng hợp sẽ gây hiểu nhầm.
+    service_stories = [s for s in newest if SERVICE_THEMES & set(s["themes"]) and "research" not in s["themes"]]
+    service_prices = [_with_ranges(r) for r in priced(row for story in service_stories for row in price_rows([story]))
+                      if r["kind"] == "Giá / phí" and not r["survey"]
+                      and not NOT_SERVICE_PRICE.search(r["text"] + " " + by_story[r["id"]]["title"])][:40]
+    demand = Counter(t for s in stories if s["dimension"] == "Nhu cầu khách hàng" for t in s["themes"])
+    if profile:
+        for sec in profile["sections"]:
+            for point in sec["points"]:
+                point["amounts"] = list(dict.fromkeys(m.group().strip() for m in AMOUNT.finditer(point["text"])))
+        # Ô “Hỗ trợ của nhà nước”: mức cao nhất trong các mục chính sách của danh mục (đã có nguồn), cùng một đơn vị tiền.
+        support = [(_amount_value(a), a, point) for sec in profile["sections"] if sec["name"] == POLICY_SECTION
+                   for point in sec["points"] for a in point["amounts"] if _currency(a)]
+        if support:
+            main = Counter(_currency(a) for _, a, _ in support).most_common(1)[0][0]
+            value, amount, point = max((x for x in support if _currency(x[1]) == main), key=lambda x: x[0] or 0)
+            profile["support"] = dict(amount=amount, source=next(iter(point["sources"]), None), places=len(
+                {p["context"] or p["id"] for _, a, p in support if _currency(a) == main}))
+    counts = Counter(s["country"] for s in _all_stories() if s["country"] != MISSING)
+    # Country picker counts come from the same stories as the profile itself, so "Hàn Quốc (360)" matches the page (03/12/2026).
+    choices = [dict(name=c, total=n) for c, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])) if n >= 3]
     return dict(
-        name=country, code=code, language=lang, terms=terms, countries=countries_list,
+        name=country, code=code, language=lang, terms=terms, countries=sorted(counts), choices=choices,
         stats=dict(total=len(stories), weeks=len({s["week"] for s in stories}),
                    first=min(s["week"] for s in stories), last=max(s["week"] for s in stories),
                    confinement=sum(1 for s in stories if "Ở cữ" in s["scopes"]),
                    postpartum=sum(1 for s in stories if "Chăm sóc sau sinh" in s["scopes"])),
         dimensions=[dict(name=d, value=sum(1 for s in stories if s["dimension"] == d)) for d in DIMENSIONS],
         themes=[dict(name=THEME_NAME[k], key=k, value=v) for k, v in Counter(t for s in stories for t in s["themes"]).most_common(6)],
-        profile=profile, inputs=len(by_id), enough=len(by_id) >= 3)
+        profile=profile, prices=prices, service_prices=service_prices,
+        demand=[dict(key=k, name=THEME_NAME[k], value=v) for k, v in demand.most_common()],
+        demand_total=sum(1 for s in stories if s["dimension"] == "Nhu cầu khách hàng"),
+        inputs=len(by_id), enough=len(by_id) >= 3)
 
 
 def build_country_profile(country, *, review=None):
@@ -1911,10 +2147,10 @@ PIPELINE_RESULT_LABELS = {
 
 
 def pipeline(report_week=None, *, compact=False):
-    official = [w["monday"] for w in weeks() if w["kind"] == "official"]
-    if report_week is not None and report_week not in official:
+    available = [w["monday"] for w in weeks() if w["kind"] == "official" or analysis_week_folder(w["monday"])]
+    if report_week is not None and report_week not in available:
         raise FileNotFoundError(report_week)
-    selected = report_week or (official[0] if official else None)
+    selected = report_week or (available[0] if available else None)
     if not selected:
         return dict(week=None, stages=[])
     b = bundle(selected, analysis=True)
@@ -1932,7 +2168,8 @@ def pipeline(report_week=None, *, compact=False):
     from weekly_report import run_id
 
     sent = sum(state == "sent" for state in delivery_states(run_id(selected)).values())
-    snapshot_dir = "weekly-analysis" if analysis else "weekly"
+    snapshot_dir = ("weekly-history-2026" if m["folder"].startswith(f"reports/{HISTORY_REBUILD}/")
+                    else "weekly-analysis" if analysis else "weekly")
     snap = ROOT / "data" / snapshot_dir / (m.get("snapshot") or "")
     tiers = Counter()
     if snap.is_file():
@@ -2078,7 +2315,7 @@ def pipeline(report_week=None, *, compact=False):
     ]
     analysis_methods = {
         "collect": "Dùng lại dữ liệu của kỳ đã thu. Thời gian và tình trạng tuyến lấy từ nhật ký thu thập gốc.",
-        "snapshot": "Dùng bản chốt của lần phân tích lại, có cửa sổ bài đến muộn 14 ngày và loại URL đã có trong bốn kỳ trước.",
+        "snapshot": "Đọc bản chốt dùng làm đầu vào của lần phân tích lại.",
         "merge": "Jev dùng câu gộp v3 để xác định hai bài nói về cùng một sự kiện.",
         "screen": "Jev và Luna sàng lọc phạm vi. Bản phân tích áp sàn hữu ích 1,7.",
         "write": "Luna viết tiêu đề và tóm tắt theo prompt v2b. Hệ thống kiểm số, nguồn và khẳng định trong tóm tắt.",
@@ -2106,7 +2343,7 @@ def pipeline(report_week=None, *, compact=False):
             st["bottleneck"] = dict(st["bottleneck"], fix=_fix_for(st["bottleneck"]["where"]))
         if st["key"] == "snapshot":
             st["definitions"] = [dict(d, count=tiers.get(d["key"], 0)) for d in TIER_DEFS]
-    return dict(week=selected, weeks=official, analysis=analysis, stages=stages, timing=_pipeline_timing(selected, m, prof, snap),
+    return dict(week=selected, weeks=available, analysis=analysis, stages=stages, timing=_pipeline_timing(selected, m, prof, snap),
                 summary=_pipeline_summary(selected, m, prof, hidden, snapshot_count, cost))
 
 
@@ -2136,8 +2373,8 @@ STAGE_DOCS = {
         wrong=["“Bài tìm thấy” gồm bài lạc đề và bài trùng giữa các tuyến, chưa phải bài hữu ích.",
                "Tuyến lỗi vẫn được đếm là đã chạy nhưng cho 0 bài, nên số bài thấp hơn khả năng thật của nguồn.",
                "X đi qua tài khoản cá nhân nên bị giới hạn lượt; hết lượt thì mọi tuyến X còn lại không ra bài.",
-               "Nguồn đổi giao diện, đổi giới hạn hoặc hết số dư (TikHub) làm tuyến lỗi mà không báo trước."],
-        fix=["Gộp truy vấn X thành 4 tuyến (đã làm), đo lại ở lượt 23/11.", "Tắt tuyến TikHub, giãn nhịp tuyến OpenAlex.", "Theo dõi cột “Lý do lỗi” ở Run history sau mỗi lượt."]),
+               "Nguồn đổi giao diện, đổi giới hạn hoặc hết số dư làm tuyến lỗi mà không báo trước."],
+        fix=["Gộp truy vấn X thành 4 tuyến (đã làm), đo lại ở lượt 23/11.", "Đã gỡ TikHub (04/12/2026), giãn nhịp tuyến OpenAlex.", "Theo dõi cột “Lý do lỗi” ở Run history sau mỗi lượt."]),
     "snapshot": dict(
         basis="Số bài đếm từ tệp data/weekly/items-<tuần>.jsonl, trường relevance_hint do relevance.py (bộ từ khóa lexicon_v5) gắn khi xuất tuần.",
         how="Cắt bài theo ngày đăng (hoặc ngày thấy lần đầu nếu thiếu) trong cửa sổ thứ Hai 00:00 đến Chủ nhật 23:59:59 giờ Việt Nam. "

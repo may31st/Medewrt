@@ -51,7 +51,8 @@ def test_monday_reserves_follow_registry_and_skip_disabled_routes():
     assert registry["S03-naver-place-apify"]["access"] == "restricted"
     midweek = {k for k, s in registry.items() if s.get("midweek")}
     assert midweek == {"S03-naver-apify-conf", "S03-naver-apify-care", "S17-instagram-apify-conf",
-                       "S17-instagram-apify-care", "S07-facebook-apify-conf", "S07-facebook-apify-care"}
+                       "S17-instagram-apify-care", "S07-facebook-apify-conf", "S07-facebook-apify-care",
+                       "S11-x-apify-conf", "S11-x-apify-care"}  # X on Apify, 08/12/2026
     # one Monday plus the Thursday runs of a 4-Monday cycle stay under the 4.50 USD ceiling on each account
     assert set(reserves) == {"BC53_APIFY_TOKEN", "BC53_APIFY_TOKEN_2", "BC53_APIFY_TOKEN_3"}  # Naver on account 3
     for account in reserves:

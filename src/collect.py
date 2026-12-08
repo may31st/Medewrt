@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from contextlib import closing
@@ -270,6 +271,11 @@ def get_playwright_page(url):
         raise OSError(str(exc).splitlines()[0]) from exc
 
 
+def curl_command():
+    """curl.exe on Windows (the system curl, not PowerShell's alias), plain curl on Linux (Lightsail)."""
+    return shutil.which("curl.exe") or shutil.which("curl") or "curl"
+
+
 def get_web(url, source):
     if source.get("transport") == "playwright":
         return get_playwright_page(url)
@@ -280,7 +286,7 @@ def get_web(url, source):
         raise ValueError("HTTPS required")
     try:
         result = subprocess.run(
-            ["curl.exe", "--silent", "--show-error", "--proto", "=https",
+            [curl_command(), "--silent", "--show-error", "--proto", "=https",
              "--max-time", "15", "--max-filesize", "4000000", "--user-agent", AGENT,
              "--write-out", "\n%{http_code}", "--", url],
             capture_output=True, timeout=20, check=False,
@@ -523,7 +529,7 @@ def mastodon_rows(response, source, cutoff):
 # Routes whose upstream can filter or page back to a past window. RSS, Bing News, Mastodon tags, YouTube
 # channel feeds and listing pages only expose recent items, so a past window cannot be rebuilt from them.
 HISTORY_MODES = {"europe_pmc", "crossref", "openalex", "gdelt_doc", "jstage", "govuk_search", "bluesky_search",
-                 "tikhub_tiktok", "bilibili_search", "youtube_ytdlp", "reddit_arctic",
+                 "bilibili_search", "youtube_ytdlp", "reddit_arctic",
                  "brave_web"}  # 25/11/2026: Brave searches an exact date range (freshness=YYYY-MM-DDtoYYYY-MM-DD)
 
 
@@ -742,7 +748,7 @@ HOST_BY_MODE = {
     "bing_news": "bing.com", "gdelt_doc": "gdeltproject.org", "crossref": "crossref.org", "europe_pmc": "ebi.ac.uk",
     "openalex": "openalex.org", "jstage": "jstage.jst.go.jp", "pubmed": "ncbi.nlm.nih.gov", "ndl_search": "ndl.go.jp",
     "youtube_ytdlp": "youtube.com", "youtube_feed": "youtube.com", "youtube_search": "googleapis.com",
-    "bluesky_search": "bsky.app", "tikhub_tiktok": "tikhub.io", "omkar_tiktok_comments": "tiktok.com",
+    "bluesky_search": "bsky.app", "omkar_tiktok_comments": "tiktok.com",
     "apify_tiktok": "apify.com", "apify_facebook": "apify.com", "apify_xhs": "apify.com", "bilibili_search": "bilibili.com", "dtk_bilibili": "bilibili.com",
     "reddit_arctic": "arctic-shift.photon-reddit.com", "newsletter_imap": "imap.gmail.com",
     "clinicaltrials": "clinicaltrials.gov", "openfda_510k": "fda.gov", "federal_register": "federalregister.gov",
@@ -751,8 +757,8 @@ HOST_BY_MODE = {
 SECOND_LEVEL = {"co", "com", "org", "gov", "ac", "or", "ne", "go", "net", "edu"}
 PLATFORM_BY_MODE = {
     "apify_facebook": "facebook.com", "apify_instagram": "instagram.com", "apify_naver": "naver.com",
-    "apify_naver_place": "naver.com", "apify_threads": "threads.net", "apify_tiktok": "tiktok.com",
-    "apify_xhs": "xiaohongshu.com", "reddit_arctic": "reddit.com", "tikhub_tiktok": "tiktok.com",
+    "apify_naver_place": "naver.com", "apify_threads": "threads.net", "apify_x": "x.com", "apify_tiktok": "tiktok.com",
+    "apify_xhs": "xiaohongshu.com", "reddit_arctic": "reddit.com",
     "youtube_search": "youtube.com",
 }
 
@@ -798,8 +804,8 @@ def source_enabled(source):
         return True
     tokens = {"apify_tiktok": ("BC53_APIFY_TOKEN",), "apify_facebook": ("BC53_APIFY_TOKEN",),
               "apify_xhs": ("BC53_APIFY_TOKEN",), "apify_instagram": ("BC53_APIFY_TOKEN",),
-              "apify_threads": ("BC53_APIFY_TOKEN",), "apify_naver": ("BC53_APIFY_TOKEN",),
-              "apify_naver_place": ("BC53_APIFY_TOKEN",), "tikhub_tiktok": ("BC53_TIKHUB_KEY",),
+              "apify_threads": ("BC53_APIFY_TOKEN",), "apify_x": ("BC53_APIFY_TOKEN",), "apify_naver": ("BC53_APIFY_TOKEN",),
+              "apify_naver_place": ("BC53_APIFY_TOKEN",),
               "newsletter_imap": ("BC53_GMAIL_APP_PASSWORD",), "youtube_search": ("BC53_YOUTUBE_KEY",),
               "naver_news": ("BC53_NAVER_ID", "BC53_NAVER_KEY"), "naver_cafe": ("BC53_NAVER_ID", "BC53_NAVER_KEY"),
               "brave_web": ("BC53_BRAVE_KEY",), "x_recent": ("BC53_X_AUTH_TOKEN",)}.get(source["mode"])
@@ -1048,7 +1054,6 @@ def main():
                        f"tắt trong sources.json: {source.get('disabled_reason') or 'restricted'}"
                        if source.get("access") == "restricted"
                        else "missing BC53_APIFY_TOKEN" if source["mode"].startswith("apify_")
-                       else "missing BC53_TIKHUB_KEY" if source["mode"] == "tikhub_tiktok"
                        else "missing BC53_X_AUTH_TOKEN" if source["mode"] == "x_recent"
                        else "manual input or metadata permission pending", None, started)
         # Routes of one host run one after another (politeness, rate limits); different hosts run in parallel.

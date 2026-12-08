@@ -13,7 +13,7 @@ KINDS = {"article", "research", "research_reference", "post", "comment", "baseli
          "policy_candidate", "filing", "community_candidate", "search_candidate"}
 TEXT_SCOPES = {"full", "abstract", "article", "page_snapshot", "search_snippet", "feed_summary", "unspecified", "none"}
 RESEARCH = {"crossref", "europe_pmc", "openalex", "jstage", "pubmed", "ndl_search", "clinicaltrials", "medrxiv"}
-SOCIAL = {"bluesky_search", "mastodon_tag", "tikhub_tiktok", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_naver", "apify_naver_place", "omkar_tiktok_comments", "youtube_ytdlp",
+SOCIAL = {"bluesky_search", "mastodon_tag", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_x", "apify_naver", "apify_naver_place", "omkar_tiktok_comments", "youtube_ytdlp",
           "youtube_search", "youtube_feed", "bilibili_search", "dtk_bilibili", "reddit_arctic", "x_recent",
           "threads_search", "naver_cafe"}
 # What the published_at value of each mode actually is.
