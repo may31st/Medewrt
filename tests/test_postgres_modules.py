@@ -15,6 +15,8 @@ DOMAIN_TABLES = {
     "delivery": ("recipients", "deliveries", "send_attempts", "published_items", "published_weeks"),
     "app": ("subscription_items", "subscription_runs", "subscriptions", "digest_batches", "sessions"),
     "kite": ("messages", "conversations", "stories", "fts", "vectors", "meta", "cache", "jev"),
+    "watch": ("watch_event_publications", "watch_events", "watch_snapshots", "watch_links", "watch_targets", "watch_runs"),
+    "review": ("flag_reviews",),
 }
 
 
@@ -259,10 +261,13 @@ def _module_ddl():
     import collect
     import dashboard_auth
     import delivery
+    import story_review
     import subscriptions
+    import watchlist
     return {"collection": collect.snapshot_schema(), "delivery": delivery.SCHEMA,
             "app": dashboard_auth.SCHEMA + subscriptions.SCHEMA,
-            "kite": chatbot.SCHEMA + chatbot.JEV_SCHEMA + chat_history.SCHEMA}
+            "kite": chatbot.SCHEMA + chatbot.JEV_SCHEMA + chat_history.SCHEMA,
+            "watch": watchlist.SCHEMA, "review": story_review.SCHEMA}
 
 
 # cột chỉ PostgreSQL có (giai đoạn E): tsvector sinh từ body; owner thay cho "mỗi tài khoản một file"
@@ -314,8 +319,28 @@ def _sqlite_fixture(folder, monkeypatch):
     dashboard_auth.create_session({"role": "staff", "email": "s@example.test", "name": "S"}, files["auth"])
     with closing(subscriptions.connect()) as db, db:
         db.execute("INSERT INTO digest_batches VALUES ('b1', 's@example.test', 'sent', '2026-12-01')")
+    _watch_review_fixture(files, monkeypatch)
     _kite_fixture(files, monkeypatch)
     return files
+
+
+def _watch_review_fixture(files, monkeypatch):
+    """Theo dõi (đối thủ, link, sự kiện có seq, bản chụp) và duyệt cờ của Kiểm tra, ghi bằng chính module (08/12)."""
+    import story_review
+    import watchlist
+    monkeypatch.setattr(watchlist, "DATABASE", files["watch"])
+    target = watchlist.save_target({"name": "Bệnh viện A", "country": "VN", "scopes": ["confinement"],
+                                    "links": ["https://a.example.vn/gia"]})
+    link = target["links"][0]
+    with closing(watchlist.connect()) as db, db:
+        db.execute("INSERT INTO watch_runs VALUES ('r1', '2026-12-07T06:00:00+07:00', NULL, 'ok', '{}')")
+        watchlist._save(db, link, {"prices": [], "posts": []}, [("price_new", "Gói 10 ngày", "", "9.000.000đ"),
+                                                                ("content_new", "Giờ mở cửa\x00", "", "")],
+                        "2026-12-07T06:00:00+07:00", "r1")
+    with closing(store.connect(files["story_review"])) as db, db:
+        store.ensure_schema(db, story_review.SCHEMA)
+        db.execute("INSERT INTO flag_reviews VALUES ('2026-11-30', 'v1', 's1', 'country', 1, 'apply', 'Admin', "
+                   "'2026-12-07T01:00:00+00:00', '', 'Việt Nam')")
 
 
 def _kite_fixture(files, monkeypatch):
@@ -517,3 +542,73 @@ def test_sqlite_to_pg_failure_loads_nothing(pg_url, tmp_path, monkeypatch, backe
     monkeypatch.setenv("PG_TEST_URL", pg_url)
     assert sqlite_to_pg.main(["load", "collection", "--replace", "--data-dir", str(tmp_path / "data"),
                               "--url-env", "PG_TEST_URL"]) == 1  # CLI: một dòng STOP, không traceback
+
+
+def test_watch_and_review_on_both_backends(backend, monkeypatch):
+    """Theo dõi và duyệt cờ (08/12) chạy như nhau trên hai backend: sự kiện theo thứ tự ghi (seq thay rowid),
+    bản chụp ghi đè theo (link, giờ), báo cáo lượt đọc đúng thứ tự, lịch sử duyệt cờ và dấu đệm."""
+    import story_review
+    import watch_report
+    import watchlist
+    monkeypatch.setattr(watchlist, "DATABASE", store.DATABASES["watch"])
+    monkeypatch.setattr(story_review, "_database", lambda: store.DATABASES["story_review"])
+    target = watchlist.save_target({"name": "Bệnh viện B", "country": "VN", "scopes": ["confinement"],
+                                    "links": ["https://b.example.vn/bang-gia"]})
+    link = target["links"][0]
+    stamp = "2026-12-07T06:00:00+07:00"
+    with closing(watchlist.connect()) as db, db:
+        db.execute("INSERT INTO watch_runs VALUES ('r1', ?, NULL, 'ok', '{}')", (stamp,))
+        events = [("price_new", f"Gói {i}", "", f"{i}.000.000đ") for i in (3, 1, 2)]
+        watchlist._save(db, link, {"prices": [1]}, events, stamp, "r1")
+        watchlist._save(db, link, {"prices": [2]}, [], stamp, "r1")  # cùng (link, giờ): ghi đè, không lỗi khóa
+    with closing(watchlist.connect()) as db:
+        titles = [r["title"] for r in db.execute("SELECT title FROM watch_events WHERE run_id='r1' ORDER BY seq")]
+        assert titles == ["Gói 3", "Gói 1", "Gói 2"]
+        assert [r["seq"] for r in db.execute("SELECT seq FROM watch_events ORDER BY seq")] == [1, 2, 3]
+        snaps = db.execute("SELECT content FROM watch_snapshots").fetchall()
+        assert len(snaps) == 1 and '"prices": [2]' in snaps[0]["content"]
+        listed = watchlist._events(db, limit=10)
+        assert [e["title"] for e in listed] == ["Gói 2", "Gói 1", "Gói 3"]  # mới nhất trước: seq giảm dần
+    watchlist.set_active(target["id"], False)  # cờ là INTEGER: True/False ghi thành 1/0 trên cả hai backend
+    with closing(watchlist.connect()) as db:
+        assert db.execute("SELECT active FROM watch_targets WHERE id=?", (target["id"],)).fetchone()[0] == 0
+    assert story_review.applied_stamp() == (0, None) or backend == "postgres"
+    with closing(store.connect(story_review._database())) as db, db:
+        store.ensure_schema(db, story_review.SCHEMA)
+        store.write_lock(db, "story-review")
+        db.execute("INSERT INTO flag_reviews VALUES ('2026-11-30', 'v1', 's1', 'country', 1, 'apply', 'Admin', "
+                   "'2026-12-07T01:00:00+00:00', '', 'Việt Nam')")
+    history = story_review._history("2026-11-30", "v1")
+    assert history[("s1", "country")][0]["correction"] == "Việt Nam"
+    assert story_review.applied_stamp() == (1, "2026-12-07T01:00:00+00:00")
+    assert story_review.correction_stamp()
+    assert watch_report  # import trên cả hai backend
+
+
+def test_subscription_dispatch_on_both_backends(backend, monkeypatch):
+    """Lượt gửi Lịch riêng chạy hết trên hai backend (08/12: ORDER BY rowid làm hỏng lượt đầu trên PostgreSQL)."""
+    from datetime import date, datetime
+    import subscriptions
+    import watchlist
+    monkeypatch.setattr(subscriptions, "DATABASE", store.DATABASES["subscriptions"])
+    monkeypatch.setattr(watchlist, "DATABASE", store.DATABASES["watch"])
+    owners = ("a@example.test", "b@example.test")
+    monkeypatch.setattr(subscriptions, "enabled_recipients", lambda: set(owners))
+    monkeypatch.setattr(subscriptions, "report_rows", lambda week: [] if week == date(2026, 11, 23) else None)
+    created = datetime.fromisoformat("2026-11-26T12:00:00+07:00")
+    for owner in owners:
+        subscriptions.change({"role": "admin", "email": "admin"},
+                             {"action": "create", "name": f"Lịch {owner}", "owner_email": owner}, now=created)
+    sent = []
+    subscriptions.dispatch(datetime.fromisoformat("2026-11-30T11:30:00+07:00"),
+                           send=lambda batch, owner, message: sent.append(owner) or "sent")
+    assert sorted(sent) == list(owners)
+    with closing(subscriptions.connect()) as db:
+        assert {r["status"] for r in db.execute("SELECT status FROM digest_batches")} == {"sent"}
+        sid = db.execute("SELECT id FROM subscriptions ORDER BY id").fetchone()["id"]
+    admin = {"role": "admin", "email": "admin"}
+    subscriptions.change(admin, {"action": "toggle", "id": sid, "active": False})
+    subscriptions.change(admin, {"action": "update", "id": sid, "name": "Đổi tên", "send_empty": False})
+    with closing(subscriptions.connect()) as db:
+        row = db.execute("SELECT active, send_empty, name FROM subscriptions WHERE id=?", (sid,)).fetchone()
+        assert (row["active"], row["send_empty"], row["name"]) == (0, 0, "Đổi tên")

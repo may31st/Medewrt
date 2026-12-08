@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS watch_snapshots (
 CREATE TABLE IF NOT EXISTS watch_events (
     id TEXT PRIMARY KEY, target_id TEXT NOT NULL REFERENCES watch_targets(id) ON DELETE CASCADE,
     link_id TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL,
-    url TEXT NOT NULL, detected_at TEXT NOT NULL, run_id TEXT
+    url TEXT NOT NULL, detected_at TEXT NOT NULL, run_id TEXT, seq INTEGER
 );
 CREATE INDEX IF NOT EXISTS watch_events_time ON watch_events(detected_at);
 CREATE TABLE IF NOT EXISTS watch_event_publications (
@@ -209,9 +209,17 @@ def domain_of(url):
 
 
 # ---------------------------------------------------------------- lưu trữ
+# Thứ tự ghi của sự kiện (thay rowid, PostgreSQL không có; 08/12/2026). Ghi trong giao dịch của lượt theo dõi (flock).
+EVENT_COLUMNS = "id, target_id, link_id, kind, title, before, after, url, detected_at, run_id, seq"
+NEXT_SEQ = "(SELECT COALESCE(MAX(seq), 0) + 1 FROM watch_events)"
+
+
 def connect():
     db = store.connect(DATABASE, timeout=15, rows=True, foreign_keys=True, create_dir=True)
-    store.ensure_schema(db, SCHEMA)
+    if store.ensure_schema(db, SCHEMA) and "seq" not in store.columns(db, "watch_events"):
+        with db:  # file tạo trước 08/12: thêm seq, lấy thứ tự cũ từ rowid
+            db.execute("ALTER TABLE watch_events ADD COLUMN seq INTEGER")
+            db.execute("UPDATE watch_events SET seq = rowid")
     return db
 
 
@@ -352,7 +360,7 @@ def _events(db, where="", args=(), limit=200):
         "SELECT e.*, t.name AS target_name, p.published_at "
         "FROM watch_events e JOIN watch_targets t ON t.id=e.target_id "
         "LEFT JOIN watch_event_publications p ON p.event_id=e.id "
-        + where + " ORDER BY e.detected_at DESC, e.rowid DESC LIMIT ?", (*args, limit))]
+        + where + " ORDER BY e.detected_at DESC, e.seq DESC LIMIT ?", (*args, limit))]
     legacy_posts = {}
     for event in rows:
         if event["published_at"] or not (
@@ -1049,7 +1057,8 @@ def _last_snapshot(db, link_id):
 
 def _save(db, link, content, events, stamp, run_id):
     digest = hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-    db.execute("INSERT OR REPLACE INTO watch_snapshots VALUES (?, ?, ?, ?)",
+    db.execute("INSERT INTO watch_snapshots VALUES (?, ?, ?, ?) ON CONFLICT(link_id, fetched_at) DO UPDATE SET "
+               "digest=excluded.digest, content=excluded.content",
                (link["id"], stamp, digest, json.dumps(content, ensure_ascii=False)))
     # giữ 8 bản chụp gần nhất mỗi link
     db.execute("DELETE FROM watch_snapshots WHERE link_id=? AND fetched_at NOT IN (SELECT fetched_at FROM watch_snapshots "
@@ -1058,7 +1067,7 @@ def _save(db, link, content, events, stamp, run_id):
     for kind, title, before, after, *url in events:  # sự kiện bài đăng mang link bài ở phần tử thứ năm
         url = url[0] if url else link["url"]
         event_id = uuid4().hex
-        db.execute("INSERT INTO watch_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        db.execute(f"INSERT INTO watch_events ({EVENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {NEXT_SEQ})",
                    (event_id, link["target_id"], link["id"], kind, title, before, after, url, stamp, run_id))
         if published := post_times.get(url):
             db.execute("INSERT INTO watch_event_publications VALUES (?, ?)", (event_id, published))
@@ -1175,7 +1184,7 @@ def run(target_id=None, social=True, now=None, fetcher=None, robots=None, social
 
 
 def _save_event_only(db, link, kind, title, stamp, run_id):
-    db.execute("INSERT INTO watch_events VALUES (?, ?, ?, ?, ?, '', '', ?, ?, ?)",
+    db.execute(f"INSERT INTO watch_events ({EVENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, '', '', ?, ?, ?, {NEXT_SEQ})",
                (uuid4().hex, link["target_id"], link["id"], kind, title, link["url"], stamp, run_id))
 
 

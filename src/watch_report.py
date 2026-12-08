@@ -54,7 +54,7 @@ def snapshot_records(db, run):
         "SELECT e.*, t.name AS target_name, l.url AS source_url "
         "FROM watch_events e JOIN watch_targets t ON t.id=e.target_id "
         "LEFT JOIN watch_links l ON l.id=e.link_id "
-        "WHERE e.run_id=? ORDER BY e.rowid",
+        "WHERE e.run_id=? ORDER BY e.seq",
         (run["id"],),
     ).fetchall()
     records, facts = {}, {}

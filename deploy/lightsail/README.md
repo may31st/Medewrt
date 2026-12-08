@@ -53,3 +53,21 @@ systemctl status medireport.service --no-pager
 journalctl -u medireport-cutoff.service -n 50 --no-pager
 tail -n 50 ~/medireport/data/logs/weekly-$(date +%F).log
 ```
+
+## PostgreSQL (từ 08/12/2026)
+
+- PostgreSQL 16 của Ubuntu, cụm `16/main`, chỉ nghe `localhost`; cấu hình bộ nhớ nhỏ ở
+  `/etc/postgresql/16/main/conf.d/medireport.conf` (bản trong repo: `deploy/lightsail/postgres/postgresql.conf`).
+- Database `medireport` (chạy thật) và `medireport_shadow` (chạy bóng), vai trò `medireport`, collation `C.UTF-8`
+  (thứ tự chữ như SQLite, X18). Tiện ích `vector`, `unaccent`, `pg_trgm` do `postgres` tạo trước migration.
+- `.env`: `MEDIREPORT_DB=postgres`, `MEDIREPORT_DATABASE_URL`, `MEDIREPORT_SHADOW_URL` (không in, không commit).
+- Schema: `python -X utf8 -B src/migrate.py status|apply`. Miền và schema: `src/store.py` (`FILES`, `SCHEMAS`).
+- Mọi unit `medireport*` có drop-in `postgres.conf` (chạy sau `postgresql@16-main`).
+- Sao lưu: `medireport-pgdump.timer` 03:30 hằng ngày, `pg_dump -Fc` vào `data/backup/pg/`, giữ 7 bản
+  (`deploy/lightsail/postgres/pg_backup.sh`, mật khẩu ở `~/.pgpass`). Khôi phục:
+  `pg_restore --clean --if-exists -h 127.0.0.1 -U medireport -d medireport <file>`.
+- File SQLite cũ trong `data/` để chỉ đọc (mốc 08/12 15:04). Quay lại SQLite giữ dữ liệu mới:
+  `python -X utf8 -B src/sqlite_to_pg.py dump <miền> --data-dir <thư mục trống>` cho từng miền
+  (`app delivery collection kite watch review kite-history`), đổi file vào `data/`, xóa dòng `MEDIREPORT_DB` khỏi `.env`,
+  khởi động lại `medireport.service`.
+- So dashboard hai backend: `PYTHONPATH=src python -X utf8 -B src/pg_parity.py run|diff`.

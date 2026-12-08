@@ -243,3 +243,19 @@ def test_exists(tmp_path, monkeypatch):
     assert store.exists(":memory:") and not store.exists(tmp_path / "none.sqlite3")
     monkeypatch.setenv("MEDIREPORT_DB", "postgres")
     assert store.exists("delivery") and not store.exists(tmp_path / "none.sqlite3")
+
+
+def test_backend_reads_dotenv_when_the_environment_is_silent(tmp_path, monkeypatch):
+    """Giai đoạn G (08/12): MEDIREPORT_DB trong .env áp cho cả lệnh chạy tay; biến môi trường vẫn thắng."""
+    (tmp_path / ".env").write_text("X=1\nMEDIREPORT_DB=postgres\nMEDIREPORT_DATABASE_URL=postgresql://u@h/db\n",
+                                   encoding="utf-8")
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    monkeypatch.delenv("MEDIREPORT_DB", raising=False)
+    monkeypatch.delenv("MEDIREPORT_DATABASE_URL", raising=False)
+    assert store.backend() == "postgres"
+    assert store.database_url() == "postgresql://u@h/db"
+    monkeypatch.setenv("MEDIREPORT_DB", "sqlite")
+    assert store.backend() == "sqlite"
+    (tmp_path / ".env").write_text("X=1\n", encoding="utf-8")
+    monkeypatch.delenv("MEDIREPORT_DB")
+    assert store.backend() == "sqlite"

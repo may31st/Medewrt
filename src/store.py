@@ -35,13 +35,15 @@ FILES = {
     "kite": "chat/index.sqlite3",
     "kite_jev": "chat/jev_cache.sqlite3",
     "kite_history": "chat/history.sqlite3",
+    "watch": "watch.sqlite3",                 # Theo dõi đối thủ (04/12), migration 0007
+    "story_review": "story_review.sqlite3",   # duyệt cờ của Kiểm tra (06/12), migration 0007
 }
 # Tên miền -> file SQLite hiện tại (test có thể trỏ sang chỗ khác). Với PostgreSQL mỗi miền là một schema (SCHEMAS).
 DATABASES = {name: DATA / rel for name, rel in FILES.items()}
 
 # Tên miền -> schema PostgreSQL (migrations/postgres/0001_schemas.sql).
 SCHEMAS = {"collection": "collection", "delivery": "delivery", "subscriptions": "app", "auth": "app",
-           "kite": "kite", "kite_jev": "kite", "kite_history": "kite"}
+           "kite": "kite", "kite_jev": "kite", "kite_history": "kite", "watch": "watch", "story_review": "review"}
 
 # Lỗi chung cho mọi backend (X16): các lớp của sqlite3. Lỗi PostgreSQL được đổi sang lớp con của chúng (_pg_error).
 DatabaseError = sqlite3.Error
@@ -65,9 +67,20 @@ class PgIntegrityError(sqlite3.IntegrityError):
     sqlstate = None
 
 
+def _dotenv(name):
+    """Giá trị của `name` trong .env của repo, hoặc ''."""
+    if (ROOT / ".env").exists():
+        for line in (ROOT / ".env").read_text(encoding="utf-8-sig").split("\n"):
+            key, sep, rest = line.partition("=")
+            if sep and key.strip() == name:
+                return rest.strip()
+    return ""
+
+
 def backend():
-    """`sqlite` (mặc định) hoặc `postgres` (biến môi trường MEDIREPORT_DB)."""
-    value = os.environ.get("MEDIREPORT_DB", "sqlite").strip().lower() or "sqlite"
+    """`sqlite` (mặc định) hoặc `postgres`: biến môi trường MEDIREPORT_DB, nếu không có thì dòng MEDIREPORT_DB của
+    .env (08/12/2026, giai đoạn G: lệnh chạy tay và unit systemd cùng một backend, không ai ghi lén vào SQLite cũ)."""
+    value = (os.environ.get("MEDIREPORT_DB") or _dotenv("MEDIREPORT_DB") or "sqlite").strip().lower() or "sqlite"
     if value not in ("sqlite", "postgres"):
         raise ValueError(f"MEDIREPORT_DB={value}: chỉ nhận sqlite hoặc postgres")
     return value
@@ -75,12 +88,7 @@ def backend():
 
 def database_url(name="MEDIREPORT_DATABASE_URL"):
     """Chuỗi kết nối PostgreSQL từ biến môi trường, nếu không có thì từ .env. Không in giá trị này ra log."""
-    value = os.environ.get(name, "").strip()
-    if not value and (ROOT / ".env").exists():
-        for line in (ROOT / ".env").read_text(encoding="utf-8-sig").split("\n"):
-            key, sep, rest = line.partition("=")
-            if sep and key.strip() == name:
-                value = rest.strip()
+    value = os.environ.get(name, "").strip() or _dotenv(name)
     if not value:
         raise RuntimeError(f"{name} chưa đặt (ghi trong .env)")
     return value
@@ -376,6 +384,11 @@ class PgCursor:
         self._cursor.close()
 
 
+def _values(params):
+    """Tham số như sqlite3: True/False thành 1/0 (các cột cờ là INTEGER, không có BOOLEAN; 08/12/2026)."""
+    return tuple(int(v) if isinstance(v, bool) else v for v in params)
+
+
 class PgConnection:
     """Kết nối PostgreSQL với ngữ nghĩa của sqlite3 (chế độ mặc định, isolation_level=""): câu đọc và DDL chạy ngay
     (autocommit); INSERT/UPDATE/DELETE/REPLACE tự mở giao dịch, đóng bằng commit()/rollback() hoặc `with db:`;
@@ -406,9 +419,9 @@ class PgConnection:
         cursor = self._raw.cursor(row_factory=self._factory)
         try:
             if many:
-                cursor.executemany(translate(sql), [tuple(p) for p in params])
+                cursor.executemany(translate(sql), [_values(p) for p in params])
             else:
-                cursor.execute(translate(sql), tuple(params))  # luôn truyền tuple: psycopg mới đổi %% thành %
+                cursor.execute(translate(sql), _values(params))  # luôn truyền tuple: psycopg mới đổi %% thành %
         except Exception as exc:
             import psycopg
             if isinstance(exc, psycopg.Error):

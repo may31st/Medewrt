@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
 import re
-import sqlite3
+import store
 from urllib.parse import urlsplit
 
 import countries
@@ -178,19 +178,25 @@ def _database():
 
 
 def correction_stamp():
-    return data._mtime(_database())
+    return store.stamp(_database())
+
+
+def _has_table(db):
+    """SQLite: file có thể chưa có bảng (tạo ở lần lưu đầu). PostgreSQL: bảng do migration 0007 tạo."""
+    return isinstance(db, store.PgConnection) or bool(
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flag_reviews'").fetchone())
 
 
 def applied_stamp():
     path = _database()
-    if not path.is_file():
+    if not store.exists(path):
         return 0, None
 
     def read():
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flag_reviews'").fetchone():
+        with closing(store.connect(path, readonly=True)) as db:
+            if not _has_table(db):
                 return 0, None
-            return db.execute("SELECT COUNT(*), MAX(decided_at) FROM flag_reviews WHERE action='apply'").fetchone()
+            return tuple(db.execute("SELECT COUNT(*), MAX(decided_at) FROM flag_reviews WHERE action='apply'").fetchone())
 
     return data._memo(("story-review-applied", path), correction_stamp(), read)
 
@@ -198,19 +204,18 @@ def applied_stamp():
 def _history(week, version, story_id=None):
     path = _database()
     records = defaultdict(list)
-    if not path.is_file():
+    if not store.exists(path):
         return records
     sql = "SELECT story_id, flag_id, revision, action, actor, decided_at, note, correction FROM flag_reviews WHERE week=? AND version=?"
     params = (week, version)
     if story_id is not None:
         sql += " AND story_id=?"
         params += (story_id,)
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flag_reviews'").fetchone():
+    with closing(store.connect(path, readonly=True, rows=True)) as db:
+        if not _has_table(db):
             return records
-        db.row_factory = sqlite3.Row
         for row in db.execute(sql + " ORDER BY revision DESC", params):
-            event = dict(row)
+            event = {key: row[key] for key in row.keys()}
             records[(event.pop("story_id"), event.pop("flag_id"))].append(event)
     return records
 
@@ -411,11 +416,10 @@ def save(body, user):
         _applied_fields(flag, correction)
 
     path = _database()
-    path.parent.mkdir(parents=True, exist_ok=True)
     key = (week, version, sid, flag_id)
-    with closing(sqlite3.connect(path, timeout=10)) as db, db:
-        db.execute(SCHEMA)
-        db.execute("BEGIN IMMEDIATE")
+    with closing(store.connect(path, timeout=10, create_dir=True)) as db, db:
+        store.ensure_schema(db, SCHEMA)
+        store.write_lock(db, "story-review")
         chosen = data.analysis_week_folder(week) or data.week_folder(week)[0]
         if chosen != folder or _version(week, folder) != version:
             raise Conflict("Báo cáo đã đổi phiên bản. Hãy tải lại tin trước khi lưu.")
