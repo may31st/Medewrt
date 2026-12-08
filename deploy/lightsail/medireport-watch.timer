@@ -1,0 +1,9 @@
+[Unit]
+Description=MediReport Lich theo doi (muc Quan tam)
+
+[Timer]
+OnCalendar=Mon,Thu *-*-* 06:00:00 Asia/Ho_Chi_Minh
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -17,7 +17,7 @@ class ContractTest(unittest.TestCase):
         self.assertEqual((row["date_basis"], row["text_scope"], issues), ("feed_item", "feed_summary", []))
         self.assertEqual(conform(row, "rss")[0], row)
         social, _ = conform(dict(url="https://t.co/v", title="TikTok public video", kind="post",
-                                 published_at="2026-11-10T01:00:00+00:00", evidence_excerpt="ở cữ"), "tikhub_tiktok")
+                                 published_at="2026-11-10T01:00:00+00:00", evidence_excerpt="ở cữ"), "apify_tiktok")
         self.assertEqual((social["date_basis"], social["text_scope"]), ("platform_timestamp", "full"))
 
     def test_existing_values_are_kept_and_missing_date_is_unknown(self):

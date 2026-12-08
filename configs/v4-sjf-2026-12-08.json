@@ -1,0 +1,15 @@
+{
+ "name": "v4-sjf-2026-12-08",
+ "description": "Mốc mới 08/12/2026: cấu hình giống hệt v4-sjf-2026-12-01 (sàn 1,2, gộp v2, bốn công tắc 01/12 tắt), mã hiện tại (quốc gia có căn cứ 06/12, biên tập 06/12, câu trích theo mã 08/12, subreddit 08/12); bench truyền đúng sàn đã vá vào build(). Bộ đệm đóng băng ở data/bench/v4-sjf-2026-12-08/caches.",
+ "variant": "v4",
+ "patches": {
+  "weekly_report.TITLE_NAMES": false,
+  "weekly_report.VERIFY_CLAIMS": false,
+  "weekly_report.FALLBACK_TITLES": false,
+  "weekly_report.TIDY_EVIDENCE": false,
+  "screen.FLOOR_USEFULNESS": 1.2
+ },
+ "sjf_only": true,
+ "baseline": "v4-sjf-2026-12-08",
+ "same_event_question": "v2"
+}

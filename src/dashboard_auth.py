@@ -44,9 +44,10 @@ GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 
 # Pages and API paths each role may not use. The page list drives the menu; the API list is what the server enforces.
-STAFF_BLOCKED_PAGES = {"accounts", "block", "runs"}
+STAFF_BLOCKED_PAGES = {"accounts", "block", "runs", "review"}
 STAFF_BLOCKED_API = {"/api/recipients", "/api/recipients/import", "/api/blocklist", "/api/blocklist/import", "/api/jobs",
-                     "/api/schedules/change", "/api/send-preview"}
+                     "/api/schedules/change", "/api/send-preview", "/api/watch/import", "/api/story-review",
+                     "/api/story-review/detail"}
 
 _lock = threading.Lock()
 _pending = {}          # Google state -> (verifier, created)

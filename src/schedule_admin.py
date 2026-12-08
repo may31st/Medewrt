@@ -14,7 +14,7 @@ ROOT = data.ROOT
 PREFIX = "BC53 "
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 SCRIPTS = {"weekly": "scripts/windows/run_weekly.ps1", "report": "scripts/windows/run_report.ps1",
-           "daily": "scripts/windows/run_daily.ps1"}
+           "daily": "scripts/windows/run_daily.ps1", "watch": "scripts/windows/run_watch.ps1"}
 
 PS = r"""
 $ErrorActionPreference = 'Stop'
@@ -93,11 +93,11 @@ def change(body, runner=None, existing=None):
         if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}", label.strip()):
             raise ValueError("Tên lịch 2–40 ký tự: chữ không dấu, số, khoảng trắng, . _ -")
         if script not in SCRIPTS:
-            raise ValueError("Chỉ chọn được một trong ba tác vụ: thu thập tuần, gửi báo cáo, thu thập hằng ngày.")
+            raise ValueError("Chỉ chọn được một trong bốn tác vụ: thu thập tuần, gửi báo cáo, thu thập hằng ngày, Lịch theo dõi.")
         name = PREFIX + label.strip()
         args = f"-NoProfile -ExecutionPolicy Bypass -File {ROOT / SCRIPTS[script]}"
         if week not in (None, ""):
-            if script == "daily" or not isinstance(week, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", week) \
+            if script in ("daily", "watch") or not isinstance(week, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", week) \
                     or date.fromisoformat(week).weekday():
                 raise ValueError("Tuần phải là một ngày thứ Hai (YYYY-MM-DD).")
             args += f" -WeekStart {week}"

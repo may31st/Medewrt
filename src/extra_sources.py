@@ -13,11 +13,11 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 from apify_sources import (apify_facebook, apify_instagram, apify_naver, apify_naver_place, apify_threads, apify_xhs,
-                           check_budget)
+                           check_budget, route_slot)
 from tiktok_sources import apify_search, omkar_comments
 from social_free import FREE_MODES, bilibili_search, reddit_arctic, youtube_ytdlp
-from tikhub_sources import tikhub_tiktok
 from newsletter_imap import collect_newsletter
+from pacing import paced
 import url_blocklist
 
 
@@ -68,7 +68,7 @@ HASHTAGS = {
 # Platform language codes where they differ from the keys above.
 PLATFORM_LANG = {"zh-Hant": "zh"}
 MODES = {"bluesky_search", "ndl_search", "naver_news", "naver_cafe", "brave_web", "x_recent", "youtube_search", "youtube_feed", "threads_search", "dtk_bilibili",
-         "omkar_tiktok_comments", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_naver", "apify_naver_place", "tikhub_tiktok", "newsletter_imap"} | FREE_MODES
+         "omkar_tiktok_comments", "apify_tiktok", "apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_naver", "apify_naver_place", "newsletter_imap"} | FREE_MODES
 
 
 def localized(scope, language):
@@ -241,16 +241,14 @@ def collect_extra(source, days, limit, fetch, env=None):
         return youtube_ytdlp(source, cutoff, limit)
     if mode == "reddit_arctic":
         return reddit_arctic(source, cutoff, limit, fetch)
-    if mode == "tikhub_tiktok":
-        key, = require_keys(env, "BC53_TIKHUB_KEY")
-        return tikhub_tiktok(source, key, cutoff, limit, fetch)
     if mode == "apify_tiktok":
         token, = require_keys(env, source.get("token_env", "BC53_APIFY_TOKEN"))  # one Apify account per route
-        check_budget(token, fetch, env, source)
         queries = [localized(source["scope"], lang) for lang in source["query_languages"]]
-        return apify_search(queries, token, cutoff, limit, fetch, timestamp,
-                            per_query=int(source.get("per_term", 1)), cap_usd=float(source.get("max_charge_usd", 0.15)),
-                            date_filter="PAST_WEEK" if days <= 9 else "PAST_MONTH" if days <= 31 else "LAST_3_MONTHS")
+        with route_slot(token, env):
+            check_budget(token, fetch, env, source)
+            return apify_search(queries, token, cutoff, limit, fetch, timestamp,
+                                per_query=int(source.get("per_term", 1)), cap_usd=float(source.get("max_charge_usd", 0.15)),
+                                date_filter="PAST_WEEK" if days <= 9 else "PAST_MONTH" if days <= 31 else "LAST_3_MONTHS")
     if mode in {"apify_facebook", "apify_xhs", "apify_instagram", "apify_threads", "apify_naver", "apify_naver_place"}:
         token, = require_keys(env, source.get("token_env", "BC53_APIFY_TOKEN"))  # one Apify account per route
         if mode == "apify_instagram":
@@ -260,7 +258,8 @@ def collect_extra(source, days, limit, fetch, env=None):
             terms = source.get("queries") or [localized(source["scope"], lang) for lang in source["query_languages"]]
         run = {"apify_facebook": apify_facebook, "apify_xhs": apify_xhs, "apify_instagram": apify_instagram,
                "apify_threads": apify_threads, "apify_naver": apify_naver, "apify_naver_place": apify_naver_place}[mode]
-        return run(source, terms, token, cutoff, limit, fetch, timestamp, env)
+        with route_slot(token, env):
+            return run(source, terms, token, cutoff, limit, fetch, timestamp, env)
     if mode == "youtube_feed":
         channel_id = source["channel_id"]
         if not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", channel_id):
@@ -276,7 +275,7 @@ def collect_extra(source, days, limit, fetch, env=None):
 
     def request(base, params, headers=None):
         url = base + "?" + urlencode(params)
-        return fetch(url, headers=headers) if headers else fetch(url)
+        return paced(fetch, url, headers=headers) if headers else paced(fetch, url)
 
     if mode == "dtk_bilibili":
         if lang != "zh":

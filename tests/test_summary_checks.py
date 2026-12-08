@@ -59,7 +59,22 @@ def test_chinese_platform_posts_in_simplified_chinese_are_china():
     assert countries.attribute(dict(weibo, language="zh-hant"), {})["country"] is None
 
 
-def test_youtube_channel_country_is_a_fallback_after_text_and_before_language(tmp_path):
+def test_country_subreddit_is_the_poster_country_and_global_ones_say_nothing():
+    # 08/12/2026: Arctic Shift keeps `subreddit`; the reddit.com/comments/<id> URL does not name it.
+    import countries
+    route = {"S-reddit": {"mode": "reddit_arctic"}}
+    post = dict(url="https://www.reddit.com/comments/1ya5jdr", title="Confinement nanny price?", language="en",
+                evidence_excerpt="Looking for a confinement nanny for March.")
+    out = countries.attribute(dict(post, subreddit="askSingapore"), route)
+    assert (out["country"], out["country_basis"]) == ("SG", "community")
+    assert countries.attribute(dict(post, subreddit="beyondthebump"), route)["country"] is None
+    named = countries.attribute(dict(post, subreddit="singapore", title="Confinement food in Malaysia"), route)
+    assert (named["country"], named["country_basis"]) == ("MY", "text_title")  # the title outranks the community
+    assert set(countries.SUBREDDIT_COUNTRY.values()) <= set(countries.COUNTRIES)
+    assert "community" in countries.BASIS_NOTE
+
+
+def test_youtube_channel_country_is_a_hint_and_does_not_apply_to_comments(tmp_path):
     calls = []
 
     def fetch(endpoint, ids):
@@ -76,10 +91,11 @@ def test_youtube_channel_country_is_a_fallback_after_text_and_before_language(tm
     assert [c[0] for c in calls] == ["videos", "channels"]
     story = lambda lead: dict(lead=lead, members=[lead])
     assert W.story_country(story(video), None, channels) == ("AU", "channel")
-    assert W.story_country(story(plain), None, channels) == ("KR", "language")  # channel without a country
+    assert W.country_hints(story(video), channels) == [{"code": "AU", "basis": "channel"}]
+    assert W.country_hints(story(plain), channels) == [{"code": "KR", "basis": "language"}]
     comment = dict(video, url=video["url"] + "&lc=x", kind="comment")
-    assert W.story_country(story(comment), None, channels) == (None, "unknown")
-    assert W.story_country(dict(story(video), text_country=dict(code="US")), None, channels) == ("US", "text_model")
+    assert W.country_hints(story(comment), channels) == []
+    assert W.story_country(dict(story(video), text_country=dict(code="US")), None) == ("US", "text_model")
     assert W.YouTubeChannels(path=tmp_path / "d.json", fetch=fetch, key="").prime([video]) is None  # no key: no call
 
 
@@ -96,6 +112,94 @@ def test_more_single_country_languages():
     import countries
     assert countries.language_country("lv") == "LV" and countries.language_country("nl") == "NL"
     assert countries.language_country("de") is None
+
+
+def test_country_evidence_matches_a_known_place_and_retains_its_url():
+    url = "https://example.org/monaco"
+    assert W.grounded_country({"country": "MC", "country_evidence": "Le centre est à Monaco"},
+                              {url: "Le centre est à Monaco"}) == {
+        "code": "MC", "evidence": "Le centre est à Monaco", "url": url,
+    }
+    assert W.grounded_country({"country": "FR", "country_evidence": "The clinic opened in Berlin"},
+                              {url: "The clinic opened in Berlin"}) is None
+
+
+def test_search_market_does_not_override_the_location_in_a_story():
+    lead = {"country": "MX", "country_basis": "search_market"}
+    story = {"lead": lead, "members": [lead], "text_country": {"code": "JP", "evidence": "Tokyo"}}
+    assert W.story_country(story, None) == ("JP", "text_model")
+    assert W.story_country({"lead": lead, "members": [lead]}, None) == ("MX", "search_market")
+
+
+def test_country_uses_an_extra_source_and_abstains_when_sources_disagree():
+    lead = {"country": "FR", "country_basis": "domain"}
+    member = {"country": "JP", "country_basis": "text_title"}
+    outline = {"lead": lead, "members": [lead, member]}
+    assert W.story_country(outline, None) == ("JP", "text_title")
+    assert W.story_country({**outline, "members": [lead, member, {**member, "country": "KR"}]}, None) == (None, "unknown")
+
+
+def test_iso_catalog_and_geographic_evidence_have_separate_roles():
+    import countries
+
+    assert len(countries.COUNTRY_CODES) == 249
+    assert {"ML", "KG", "AQ"} <= countries.COUNTRY_CODES
+    url = "https://example.org/news"
+    assert W.grounded_country({"country": "ML", "country_evidence": "dans le nord du Mali"},
+                              {url: "dans le nord du Mali"})["code"] == "ML"
+    assert W.grounded_country({"country": "KG", "country_evidence": "#мамабишкек #мамыкыргызстана"},
+                              {url: "#мамабишкек #мамыкыргызстана"})["unconfirmed"] is True
+
+
+def test_summary_rewrite_does_not_erase_a_grounded_country():
+    url = "https://example.org/1"
+    sources = {url: "A service opened in Berlin"}
+    prior = {"country": "DE", "country_evidence": "opened in Berlin"}
+    final = {"country": "", "country_evidence": ""}
+    trace, result = W.draft_country(prior, final, sources)
+    assert result["code"] == "DE"
+    assert trace["draft"]["reason"] == "grounded" and trace["rewrite"]["reason"] == "no_code"
+
+
+def test_country_review_requires_a_direct_role_and_one_source():
+    url = "https://example.org/1"
+    lead = {"kind": "article", "url": url, "title": "Study", "model_input_allowed": True,
+            "evidence_excerpt": "Participants were recruited at Riley Maternity Tower."}
+    story = {"lead": lead, "members": [lead], "country": None}
+
+    class Reviewer:
+        def __init__(self, role):
+            self.role = role
+
+        def ask(self, *args):
+            return {"status": "single", "country": "US", "source_id": "S1", "role": self.role,
+                    "country_evidence": "Participants were recruited at Riley Maternity Tower"}
+
+    assert W.review_country(Reviewer("study"), story)["country"]["code"] == "US"
+    assert W.review_country(Reviewer("publisher"), story)["country"] is None
+
+
+def test_country_review_prioritizes_lost_labels_and_respects_its_budget(monkeypatch):
+    seen = []
+
+    def classify(_reviewer, story):
+        seen.append(story["item_id"])
+        return {"reason": "multiple", "country": None}
+
+    monkeypatch.setattr(W, "review_country", classify)
+    stories = []
+    for i in range(W.COUNTRY_REVIEW_LIMIT + 2):
+        key = str(i)
+        record = {"kind": "article", "title": "News", "model_input_allowed": True, "evidence_excerpt": "Excerpt"}
+        stories.append({"item_id": key, "lead": record, "members": [record], "member_ids": [key],
+                        "country": None, "country_basis": "unknown"})
+    last = stories[-1]["item_id"]
+    previous = {last: {"country": "AU", "country_basis": "text_model", "member_ids": [last]}}
+    assert W.review_country_batch(stories, object(), previous, 1) == (len(stories), W.COUNTRY_REVIEW_LIMIT)
+    assert seen[0] == last
+    assert stories[-1]["country_basis"] == "multiple"
+    assert stories[-1]["country_trace"]["previous"]["code"] == "AU"
+    assert stories[-2]["country_basis"] == "unknown"
 
 
 def test_email_gate_holds_stale_and_repeated_stories():
@@ -253,3 +357,77 @@ def test_verifier_rejection_without_claims_is_not_a_rejection():
 
 def test_names_rule_is_in_the_draft_prompt():
     assert "Daito Kentaku (大東建託)" in W.DRAFT_PROMPT and W.DRAFT_PROMPT.startswith(W.DRAFT_PROMPT_V2B)
+
+
+def test_editorial_normalizes_confirmed_name_without_changing_brand_spelling():
+    text = "Trải nghiệm tại沁美產後護理之家 (Qinmei) và Momcozy鲸灵."
+    source = "沁美產後護理之家 Momcozy鲸灵"
+    assert W.normalize_editorial_names(text, source) == "Trải nghiệm tại Qinmei (沁美產後護理之家) và Momcozy鲸灵."
+    assert W.normalize_editorial_names(text, "") == text
+
+
+def test_editorial_keeps_supported_summary_after_title_repair_still_fails():
+    class Writer:
+        def ask(self, stage, prompt, data, schema):
+            if stage == "verify":
+                return dict(supported=False, reason="Sai ở tiêu đề.", unsupported_claims=["đã mở cửa"])
+            fields = dict(title_vi="Cơ sở đã mở cửa", summary_vi="Cơ sở dự kiến mở vào mùa xuân.",
+                          specifications="", feedback="", country="", country_evidence="")
+            return dict(fields, evidence_id="S2") if "previous_draft" in data else dict(fields, evidence_quote="plans to open in spring")
+
+    lead = dict(url="https://example.org/news", title="Plans for the center", kind="article",
+                evidence_excerpt="The care center plans to open in spring.", model_input_allowed=True)
+    out = W.write_story(Writer(), dict(lead=lead, members=[lead]))
+    assert out["title"] == lead["title"]
+    assert out["summary"] == "Cơ sở dự kiến mở vào mùa xuân."
+    assert out["problems"][0].startswith("Tiêu đề chưa được xác minh")
+
+
+def test_editorial_shadow_changes_only_the_low_risk_order():
+    low = dict(unsupported=.12, contradicts=.04, overclaim=.26)
+    assert W.jev_editorial_route(low, accept_low_first=False) == "unsure"
+    assert W.jev_editorial_route(low, accept_low_first=True) == "accept"
+    assert W.jev_editorial_route(dict(low, overclaim=.84), accept_low_first=True) == "unsure"
+    assert W.jev_editorial_route(dict(low, unsupported=.72), accept_low_first=True) == "reject"
+
+
+def test_draft_prefers_available_permitted_excerpt_over_secondary_titles():
+    class Writer:
+        def ask(self, _stage, _prompt, data, _schema):
+            assert data["other_sources"][0]["text"].endswith("The study had an abstract.")
+            assert all("private text" not in source["text"] for source in data["other_sources"])
+            return dict(title_vi="Nghiên cứu", summary_vi="Đây là một nghiên cứu.", evidence_quote="Main study",
+                        specifications="", feedback="", country="", country_evidence="")
+
+    lead = dict(url="https://example.org/main", title="Main study", kind="research")
+    titles = [dict(lead, url=f"https://example.org/{n}", title=f"Other study {n}",
+                   evidence_excerpt="private text", model_input_allowed=False) for n in range(3)]
+    abstract = dict(lead, url="https://example.org/abstract", title="Same study",
+                    evidence_excerpt="The study had an abstract.", model_input_allowed=True)
+    W.draft_story(Writer(), dict(lead=lead, members=[lead, *titles, abstract]))
+
+
+def test_editorial_doi_lookup_uses_only_allowed_abstract_of_the_same_article():
+    lead = {"kind": "research", "url": "https://doi.org/10.1234/test", "title": "Study"}
+    other = {**lead, "url": "https://example.org/10.1234/other", "text_scope": "abstract",
+             "evidence_excerpt": "Other result", "model_input_allowed": True}
+    blocked = {**other, "url": "https://first.example.org/10.1234/test", "model_input_allowed": False}
+    allowed = {**other, "url": "https://second.example.org/10.1234/test", "evidence_excerpt": "Matching abstract"}
+    story = {"lead": lead, "members": [lead]}
+    W.add_editorial_abstracts([story], [lead, other, blocked, allowed])
+    assert story["editorial_sources"] == [allowed]
+    assert story["members"] == [lead]
+
+
+def test_editorial_keeps_input_order_when_the_main_story_already_has_an_excerpt():
+    class Writer:
+        def ask(self, _stage, _prompt, data, _schema):
+            assert data["other_sources"][0]["text"] == "First supporting title"
+            return dict(title_vi="Nghiên cứu", summary_vi="Đây là một nghiên cứu.", evidence_quote="Main study",
+                        specifications="", feedback="", country="", country_evidence="")
+
+    lead = dict(url="https://example.org/main", kind="research", title="Main study",
+                model_input_allowed=True, evidence_excerpt="A full abstract.")
+    title = dict(url="https://example.org/title", kind="research", title="First supporting title")
+    other = dict(lead, url="https://example.org/other", title="Other abstract")
+    W.draft_story(Writer(), dict(lead=lead, members=[lead, title, other]))

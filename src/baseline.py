@@ -1,6 +1,7 @@
 """Weekly baseline report from the MediNewsReport collector export."""
 import argparse
 import hashlib
+import html
 import json
 import os
 import re
@@ -145,10 +146,19 @@ def redact_personal(text):
     return text
 
 
+# A search snippet cut inside an HTML entity ("Miz Women&ap ...") reached a summary on 23/11/2026.
+BROKEN_ENTITY = re.compile(r"&[a-z]{1,7}\s*(?:\.\.\.|…)")
+
+
+def clean_source_text(text):
+    """Source text as a reader sees it: HTML entities decoded, an entity cut by truncation replaced by an ellipsis."""
+    return html.unescape(BROKEN_ENTITY.sub("…", text))
+
+
 def evidence_for(row):
     # Excerpts reach the models only when the source registry allows it (collect.model_input_allowed).
-    title = str(row.get("title") or "").strip()[:500]
-    excerpt = str(row.get("evidence_excerpt") or "").strip()[:3500] if row.get("model_input_allowed") is True else ""
+    title = clean_source_text(str(row.get("title") or "")).strip()[:500]
+    excerpt = clean_source_text(str(row.get("evidence_excerpt") or "")).strip()[:3500] if row.get("model_input_allowed") is True else ""
     social = row["kind"] in {"comment", "post"} and "social_community" in row.get("group", [])
     if social:
         if not excerpt:

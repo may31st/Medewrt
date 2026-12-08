@@ -14,6 +14,8 @@ from uuid import uuid4
 import dashboard_data as data
 import delivery
 import store
+import watchlist
+import watch_report
 from filters import fold, matches
 from report_email import REPORT_EMAIL_POLICY
 
@@ -23,7 +25,8 @@ LIMIT = 3
 WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ nhật")
 FILTER_LABELS = dict(scopes="Phạm vi", dimensions="Chiều thông tin", source_groups="Nhóm nguồn",
                      platforms="Nền tảng", countries="Quốc gia", themes="Chủ đề", languages="Ngôn ngữ",
-                     keywords="Từ khóa", min_level="Mức hữu ích tối thiểu", exclude_flagged="Bỏ tin bị cờ")
+                     keywords="Từ khóa", min_level="Mức hữu ích tối thiểu", exclude_flagged="Bỏ tin bị cờ",
+                     watch="Mục Theo dõi", watch_only="Chỉ gửi thay đổi của mục Theo dõi")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY, owner_email TEXT NOT NULL, name TEXT NOT NULL, filters TEXT NOT NULL,
@@ -69,6 +72,7 @@ def filter_options():
         "countries": {k: data.country_name(k) for k in sorted(codes, key=data.country_name)},
         "themes": data.THEME_NAME,
         "languages": {data.report_language(k): name for k, name in sorted(LANGUAGES_VI.items(), key=lambda pair: pair[1])},
+        "watch": watchlist.options(),
     }
 
 
@@ -105,7 +109,31 @@ def clean_filters(filters):
         out["min_level"] = level
     if flagged:
         out["exclude_flagged"] = flagged
+    watch_only = filters.get("watch_only", False)
+    if type(watch_only) is not bool or (watch_only and not out.get("watch")):
+        raise ValueError("Chọn ít nhất một đối tượng trong mục Theo dõi để chỉ gửi thay đổi.")
+    if watch_only:
+        out["watch_only"] = True
+    if out.get("watch") and "*" in out["watch"]:
+        out["watch"] = ["*"]
     return out
+
+
+def watch_state(filters, week, *, due=None, now=None):
+    ids = filters.get("watch") or []
+    if not ids:
+        return "ready", []
+    return watch_report.digest_for_week(week, ids, due=due, now=now)
+
+
+def watch_events(filters, week):
+    return watch_state(filters, week)[1]
+
+
+def stored_content(value):
+    """Runs queued before Watch approval stored only a list of weekly items."""
+    payload = json.loads(value)
+    return (payload, None) if isinstance(payload, list) else (payload["items"], payload["watch"])
 
 
 def read_subscription(row):
@@ -140,10 +168,15 @@ def list_view(user, owner=None):
         for row in db.execute(query + " ORDER BY owner_email, name", args):
             item = read_subscription(row)
             last = db.execute(
-                "SELECT period_key, matched, status, finished_at FROM subscription_runs WHERE sub_id=? "
+                "SELECT period_key, matched, items, status, finished_at FROM subscription_runs WHERE sub_id=? "
                 "ORDER BY period_key DESC LIMIT 1", (item["id"],)).fetchone()
-            schedules.append(dict(item, eligible=item["owner_email"] in enabled, last=dict(last) if last else None))
-    weeks = [w["monday"] for w in data.weeks() if w["kind"] == "official"]
+            last_run = dict(last) if last else None
+            if last_run:
+                _, events = stored_content(last_run.pop("items"))
+                last_run["watch_count"] = len(events or [])
+            schedules.append(dict(item, eligible=item["owner_email"] in enabled, last=last_run))
+    weeks = sorted({w["monday"] for w in data.weeks() if w["kind"] == "official"} | set(watch_report.digest_weeks()),
+                   reverse=True)
     return dict(subscriptions=schedules, recipients=sorted(enabled) if user["role"] == "admin" else [],
                 weeks=weeks, options=filter_options(), limit=LIMIT)
 
@@ -205,7 +238,7 @@ def report_rows(week):
         _, kind = data.week_folder(str(week))
     except FileNotFoundError:
         return None
-    return data.bundle(str(week), analysis=True)["stories"] if kind == "official" else None
+    return data.dashboard_bundle(str(week))["stories"] if kind == "official" else None
 
 
 def matching_rows(stories, filters):
@@ -218,24 +251,34 @@ def matching_rows(stories, filters):
 
 def preview(body):
     filters = clean_filters(body.get("filters", {}))
+    watch_only = filters.get("watch_only")
     week = body.get("week")
     if week is None:
-        week = next((w["monday"] for w in data.weeks() if w["kind"] == "official"), None)
+        if watch_only:
+            week = next(iter(watch_report.digest_weeks()), None)
+        else:
+            week = next((w["monday"] for w in data.weeks() if w["kind"] == "official"), None)
     elif not isinstance(week, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", week):
         raise ValueError("Tuần báo cáo không hợp lệ.")
-    rows = report_rows(date.fromisoformat(week)) if week else None
-    if rows is None:
-        return dict(week=week, available=False, matched=0, stories=[])
+    rows = [] if watch_only else report_rows(date.fromisoformat(week)) if week else None
+    state, events = watch_state(filters, week) if week else ("unavailable", [])
+    if rows is None or state != "ready":
+        missing = "watch" if watch_only or rows is not None else "weekly"
+        return dict(week=week, available=False, missing=missing, matched=0, stories=[])
     picked = matching_rows(rows, filters)
-    return dict(week=week, available=True, matched=len(picked), stories=[digest_item(s) for s in picked[:5]])
+    return dict(week=week, available=True, matched=len(picked), stories=[digest_item(s) for s in picked[:5]],
+                watch=len(events), watch_events=events[:5])
 
 
 def history(user, schedule_id):
     with closing(connect()) as db:
         own(db, user, schedule_id)
-        return [dict(r, items=json.loads(r["items"])) for r in db.execute(
-            "SELECT period_key, matched, items, status, finished_at FROM subscription_runs WHERE sub_id=? "
-            "ORDER BY period_key DESC LIMIT 26", (schedule_id,))]
+        history_rows = []
+        for row in db.execute("SELECT period_key, matched, items, status, finished_at FROM subscription_runs "
+                              "WHERE sub_id=? ORDER BY period_key DESC LIMIT 26", (schedule_id,)):
+            items, events = stored_content(row["items"])
+            history_rows.append(dict(row, items=items, watch_count=len(events or [])))
+        return history_rows
 
 
 def filters_label(filters):
@@ -348,9 +391,9 @@ def compose(week, sections, base_url=None, test=False, stories=None):
     period = f"{monday:%d/%m}–{end:%d/%m/%Y}"
     long_period = f"{monday:%d/%m} – {end:%d/%m/%Y}"
     if stories is None:
-        stories = report_rows(monday) or []
+        stories = (report_rows(monday) or []) if any(not s["filters"].get("watch_only") for s in sections) else []
     base = base_url or public_base_url()
-    prefix = "[MediReport] Thử lịch" if test else "[MediReport] Lịch theo dõi"
+    prefix = "[MediReport] Thử lịch" if test else "[MediReport] Lịch riêng"
     names = ", ".join(s["name"] for s in sections)
     label = sections[0]["name"] if len(sections) == 1 else f"{len(sections)} lịch"
     email = EmailMessage(policy=REPORT_EMAIL_POLICY)
@@ -365,8 +408,11 @@ def compose(week, sections, base_url=None, test=False, stories=None):
             f'<p style="{p}">Hệ thống MediReport xin gửi Anh/Chị tin theo lịch <b>{escape(names)}</b> kỳ '
             f'<b>{escape(long_period)}</b>.</p>']
     if test:
-        text.append("Đây là thư thử, dùng báo cáo tuần gần nhất.")
-        html.append(f'<p style="{small}">Đây là thư thử, dùng báo cáo tuần gần nhất.</p>')
+        notice = ("Đây là thư thử, dùng báo cáo Theo dõi đã sàng lọc gần nhất."
+                  if all(s["filters"].get("watch_only") for s in sections)
+                  else "Đây là thư thử, dùng báo cáo tuần gần nhất.")
+        text.append(notice)
+        html.append(f'<p style="{small}">{escape(notice)}</p>')
     attachments, preheader = [], ""
     for section in sections:
         rows = section_rows(section, stories)
@@ -375,7 +421,12 @@ def compose(week, sections, base_url=None, test=False, stories=None):
         text += ["", section["name"], "=" * 60, f"Bộ lọc: {filters}"]
         html.append(f'<h2 style="font-size:16px;color:#1f2a44;margin:22px 0 6px;">{escape(section["name"])}</h2>'
                     f'<p style="{small}">Bộ lọc: {escape(filters)}</p>')
-        if not rows:
+        events = section.get("watch")
+        if events is None:
+            events = watch_events(section["filters"], monday)
+        if section["filters"].get("watch_only"):
+            pass
+        elif not rows:
             note = ("Không có tin mới khớp bộ lọc." if not section["matched"]
                     else "Các tin khớp bộ lọc đã được gửi ở kỳ trước.")
             text.append(note)
@@ -407,19 +458,53 @@ def compose(week, sections, base_url=None, test=False, stories=None):
                 f'<tr class="bc-head" style="background:#f0f3f8;"><th style="{th}text-align:center;">STT</th>'
                 f'<th style="{th}">Nội dung</th><th class="bc-meta-h" style="{th}">Thông tin</th></tr>'
                 f'{"".join(W.story_rows_html(top))}</table>')
+        if section["filters"].get("watch"):
+            text_part, html_part = watch_section(events, base, p, small, link)
+            text += text_part
+            html.append(html_part)
         text += [f"Sửa lịch: {page}", f"Tắt lịch: {page}&action=disable"]
         html.append(f'<p style="{small}margin-top:10px;"><a href="{escape(page, quote=True)}" style="{link}">Sửa lịch</a>'
                     f' · <a href="{escape(page + "&action=disable", quote=True)}" style="{link}">Tắt lịch</a></p>')
     text += ["", W.DISCLAIMER, "", *W.SIGNATURE, "", W.AUTO_NOTE]
     html.append(f'<p style="{p}margin-top:18px;">{escape(W.SIGNATURE[0])}<br><b>{escape(W.SIGNATURE[1])}</b></p>')
-    title = sections[0]["name"] if len(sections) == 1 else f"{len(sections)} lịch theo dõi"
+    title = sections[0]["name"] if len(sections) == 1 else f"{len(sections)} lịch riêng"
     email.set_content("\n".join(text))
-    email.add_alternative(W.email_document(preheader or f"Lịch theo dõi kỳ {long_period}", "MEDIREPORT · LỊCH THEO DÕI",
+    email.add_alternative(W.email_document(preheader or f"Lịch riêng kỳ {long_period}", "MEDIREPORT · LỊCH RIÊNG",
                                            title, f"Kỳ {long_period}", "".join(html)), subtype="html")
     for name, payload in attachments:
         email.add_attachment(payload, maintype="application",
                              subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename=name)
     return email
+
+
+def watch_section(events, base, p, small, link):
+    """Phần “Thay đổi trong mục Theo dõi” của email Lịch riêng: chỉ dữ kiện kèm link nguồn (BRD 3.6)."""
+    from html import escape
+
+    head = f"Thay đổi trong mục Theo dõi ({len(events)})"
+    if not events:
+        note = "Lịch theo dõi không ghi nhận thay đổi nào của các đối tượng đã chọn trong kỳ này."
+        return (["", head, "-" * 60, note],
+                f'<h3 style="font-size:15px;color:#1f2a44;margin:16px 0 8px;">{escape(head)}</h3><p style="{p}">{escape(note)}</p>')
+    text, rows = ["", head, "-" * 60], []
+    for e in events[:30]:
+        change = " → ".join(x for x in (e.get("before"), e.get("after")) if x)
+        text.append(f"- {e['target_name']} · {e['label']}: {e['title']}" + (f" ({change})" if change else ""))
+        summary = e.get("summary") or ""
+        if summary:
+            text.append(f"  {summary}")
+        text.append(f"  Nguồn: {e['url']}")
+        rows.append(f'<li style="margin:0 0 8px;"><b>{escape(e["target_name"])}</b> · {escape(e["label"])}: '
+                    f'{escape(e["title"])}' + (f' <span style="color:#5b6475;">({escape(change)})</span>' if change else "")
+                    + (f'<br>{escape(summary)}' if summary else "")
+                    + f' · <a href="{escape(e["url"], quote=True)}" style="{link}">nguồn</a></li>')
+    more = f"Còn {len(events) - 30} thay đổi khác, xem trên dashboard." if len(events) > 30 else ""
+    if more:
+        text.append(more)
+    html = (f'<h3 style="font-size:15px;color:#1f2a44;margin:16px 0 8px;">{escape(head)}</h3>'
+            f'<ul style="margin:0 0 8px;padding-left:18px;font-size:14px;line-height:1.55;color:#1f2a44;">{"".join(rows)}</ul>'
+            + (f'<p style="{small}">{escape(more)} <a href="{escape(base + "/#/watch", quote=True)}" style="{link}">Mở mục Theo dõi</a></p>' if more else ""))
+    return text, html
 
 
 def due_occurrence(schedule, now):
@@ -441,6 +526,24 @@ def local_now(now):
     return (now or datetime.now(VN)).astimezone(VN)
 
 
+def _unsent_items(db, schedule_id, stories, filters):
+    seen = {row[0] for row in db.execute("SELECT item_id FROM subscription_items WHERE sub_id=?", (schedule_id,))}
+    return [digest_item(story) for story in matching_rows(stories, filters)
+            if not seen.intersection(story.get("member_ids") or [story["id"]])]
+
+
+def _shared_attachment_items(groups):
+    """Apply the per-schedule cap and the 30-item cap shared by one email."""
+    chosen = [[] for _ in groups]
+    budget = 30
+    for i in range(30):
+        for index, (items, limit) in enumerate(groups):
+            if budget and i < min(limit, len(items)):
+                chosen[index].append(items[i])
+                budget -= 1
+    return chosen
+
+
 def queue_due(now):
     """Persist the batch and its stories before any attempt to send."""
     enabled = enabled_recipients()
@@ -454,14 +557,11 @@ def queue_due(now):
         reports = {}
         for (owner, due), schedules in sorted(groups.items()):
             week = previous_week(due)
-            if week not in reports:
-                reports[week] = report_rows(week)
-            if reports[week] is None:
-                continue
             period = str(week)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 sections = []
+                waiting_watch = False
                 for candidate in schedules:
                     current = db.execute("SELECT * FROM subscriptions WHERE id=? AND active=1",
                                          (candidate["id"],)).fetchone()
@@ -473,29 +573,35 @@ def queue_due(now):
                             "SELECT 1 FROM subscription_runs WHERE sub_id=? AND period_key=?",
                             (sid, period)).fetchone():
                         continue
-                    seen = {r[0] for r in db.execute("SELECT item_id FROM subscription_items WHERE sub_id=?", (sid,))}
-                    picked = [digest_item(s) for s in matching_rows(reports[week], schedule["filters"])
-                              if not seen.intersection(s.get("member_ids") or [s["id"]])]
-                    if not picked and not schedule["send_empty"]:
+                    filters = schedule["filters"]
+                    watch_status, events = watch_state(filters, week, due=due, now=now)
+                    if watch_status == "waiting":
+                        waiting_watch = True
+                        continue
+                    if watch_status == "unavailable":
+                        db.execute("INSERT INTO subscription_runs VALUES (?, ?, 0, '[]', 'watch_unavailable', NULL, ?)",
+                                   (sid, period, now.isoformat()))
+                        continue
+                    if not filters.get("watch_only"):
+                        if week not in reports:
+                            reports[week] = report_rows(week)
+                        if reports[week] is None:
+                            continue
+                    picked = [] if filters.get("watch_only") else _unsent_items(db, sid, reports[week], filters)
+                    if not picked and not events and not schedule["send_empty"]:
                         db.execute("INSERT INTO subscription_runs VALUES (?, ?, 0, '[]', 'empty', NULL, ?)",
                                    (sid, period, now.isoformat()))
                         continue
-                    sections.append((schedule, picked))
-                if not sections:
+                    sections.append((schedule, picked, events))
+                if waiting_watch or not sections:
                     continue
                 batch_id = f"digest-{uuid4().hex}"
                 db.execute("INSERT INTO digest_batches VALUES (?, ?, 'pending', NULL)", (batch_id, owner))
-                # Share the per-email limit when several schedules are due together.
-                chosen = [[] for _ in sections]
-                budget = 30
-                for i in range(30):
-                    for j, (schedule, picked) in enumerate(sections):
-                        if budget and i < min(schedule["max_items"], len(picked)):
-                            chosen[j].append(picked[i])
-                            budget -= 1
-                for (schedule, picked), items in zip(sections, chosen):
+                chosen = _shared_attachment_items([(picked, schedule["max_items"]) for schedule, picked, _ in sections])
+                for (schedule, picked, events), items in zip(sections, chosen):
+                    content = dict(items=items, watch=events) if schedule["filters"].get("watch") else items
                     db.execute("INSERT INTO subscription_runs VALUES (?, ?, ?, ?, 'pending', ?, NULL)",
-                               (schedule["id"], period, len(picked), json.dumps(items, ensure_ascii=False), batch_id))
+                               (schedule["id"], period, len(picked), json.dumps(content, ensure_ascii=False), batch_id))
 
 
 def send_mail(batch_id, owner, message):
@@ -516,7 +622,8 @@ def finish_batch(db, batch_id, status, now):
         (batch_id,)).fetchall()
     for run in runs:
         if status == "sent":
-            ids = {mid for item in json.loads(run["items"]) for mid in item["member_ids"]}
+            items, _ = stored_content(run["items"])
+            ids = {mid for item in items for mid in item["member_ids"]}
             db.executemany("INSERT INTO subscription_items VALUES (?, ?) ON CONFLICT DO NOTHING",
                            [(run["sub_id"], mid) for mid in ids])
         db.execute("UPDATE subscription_runs SET status=?, finished_at=? WHERE sub_id=? AND batch_id=?",
@@ -555,22 +662,60 @@ def dispatch(now=None, send=send_mail):
                 if used >= 2:
                     continue
                 rows = db.execute(
-                    "SELECT r.*, s.name, s.filters, s.active, s.weekday, s.time, s.created_at FROM subscription_runs r "
-                    "JOIN subscriptions s ON r.sub_id=s.id WHERE r.batch_id=? AND r.status IN ('pending','retry')",
+                    "SELECT r.*, s.name, s.filters, s.active, s.weekday, s.time, s.created_at, s.send_empty, s.max_items "
+                    "FROM subscription_runs r JOIN subscriptions s ON r.sub_id=s.id "
+                    "WHERE r.batch_id=? AND r.status IN ('pending','retry') ORDER BY r.sub_id",
                     (batch_id,)).fetchall()
-                sections = []
+                sections, empty = [], []
+                waiting_watch = False
+                reports = {}
                 for row in rows:
                     due = due_occurrence(row, now)
                     if not row["active"] or not due or str(previous_week(due)) != row["period_key"]:
                         db.execute("UPDATE subscription_runs SET status='paused', finished_at=? "
                                    "WHERE sub_id=? AND batch_id=?", (now.isoformat(), row["sub_id"], batch_id))
                         continue
-                    sections.append(dict(id=row["sub_id"], name=row["name"], filters=json.loads(row["filters"]),
-                                         items=json.loads(row["items"]), matched=row["matched"]))
+                    filters = json.loads(row["filters"])
+                    items, events = stored_content(row["items"])
+                    if events is None and filters.get("watch"):
+                        status, events = watch_state(filters, row["period_key"], due=due, now=now)
+                        if status == "waiting":
+                            waiting_watch = True
+                            continue
+                        if status == "unavailable":
+                            db.execute("UPDATE subscription_runs SET status='watch_unavailable', finished_at=? "
+                                       "WHERE sub_id=? AND batch_id=?", (now.isoformat(), row["sub_id"], batch_id))
+                            continue
+                    matched = row["matched"]
+                    if not filters.get("watch_only"):
+                        week = previous_week(due)
+                        if week not in reports:
+                            reports[week] = report_rows(week)
+                        if reports[week] is not None:
+                            items = _unsent_items(db, row["sub_id"], reports[week], filters)
+                            matched = len(items)
+                    if not items and not events and not row["send_empty"]:
+                        empty.append(row["sub_id"])
+                        continue
+                    sections.append(dict(id=row["sub_id"], name=row["name"], filters=filters,
+                                         items=items, matched=matched, watch=events, max_items=row["max_items"]))
+                if waiting_watch:
+                    continue
+                db.executemany("UPDATE subscription_runs SET status='empty', items='[]', matched=0, finished_at=? "
+                               "WHERE sub_id=? AND batch_id=?", [(now.isoformat(), sid, batch_id) for sid in empty])
                 if not sections:
                     finish_batch(db, batch_id, "paused", now)
                     continue
-                message = compose(rows[0]["period_key"], sections)
+                period = rows[0]["period_key"]
+                stories = reports.get(date.fromisoformat(period)) or []
+                chosen = _shared_attachment_items([(section["items"], section["max_items"]) for section in sections])
+                for section, items in zip(sections, chosen):
+                    section["items"] = items
+                    events = section["watch"]
+                    content = dict(items=items, watch=events) if events is not None else items
+                    db.execute("UPDATE subscription_runs SET items=?, matched=? WHERE sub_id=? AND batch_id=?",
+                               (json.dumps(content, ensure_ascii=False), section["matched"], section["id"], batch_id))
+                message = compose(period, sections, stories=stories)
                 db.execute("UPDATE digest_batches SET status='sending', attempt_day=? WHERE id=?", (day, batch_id))
                 db.execute("UPDATE subscription_runs SET status='sending' WHERE batch_id=? AND status IN ('pending','retry')",
                            (batch_id,))
@@ -598,8 +743,10 @@ def send_test(user, schedule_id, send=send_mail):
     recipient = (user["email"] if user["role"] == "staff" else sender_address()).casefold()
     result = preview({"filters": schedule["filters"]})
     if not result["available"]:
-        raise ValueError("Chưa có báo cáo tuần để gửi thử.")
-    section = dict(schedule, items=result["stories"][:schedule["max_items"]], matched=result["matched"])
+        missing = "Theo dõi đã sàng lọc" if result["missing"] == "watch" else "tuần"
+        raise ValueError(f"Chưa có báo cáo {missing} để gửi thử.")
+    section = dict(schedule, items=result["stories"][:schedule["max_items"]], matched=result["matched"],
+                   watch=watch_events(schedule["filters"], result["week"]))
     if send(f"digest-test-{uuid4().hex}", recipient, compose(result["week"], [section], test=True)) != "sent":
         raise ValueError("Gmail chưa xác nhận gửi thư thử. Kiểm tra hộp thư Đã gửi trước khi thử lại.")
     return {"ok": True}
@@ -612,7 +759,7 @@ def notifications(user, now=None):
     is_admin = user["role"] == "admin"
     sql = """SELECT r.sub_id, r.period_key, r.items, r.status, s.name
              FROM subscription_runs r JOIN subscriptions s ON r.sub_id=s.id
-             WHERE r.status IN ('sent','unknown','sending','retry')
+             WHERE r.status IN ('sent','unknown','sending','retry','watch_unavailable')
              AND (r.finished_at >= ? OR r.status='sending')"""
     args = [cutoff]
     if not is_admin:
@@ -621,18 +768,23 @@ def notifications(user, now=None):
     alerts = []
     with closing(connect()) as db:
         for row in db.execute(sql + " ORDER BY r.finished_at DESC LIMIT 30", args):
-            count = len(json.loads(row["items"]))
+            items, events = stored_content(row["items"])
+            count = len(items) + len(events or [])
             sent = row["status"] == "sent"
             if sent and not count:
                 continue
             if sent:
                 title = f"{row['name']} có {count} tin mới"
                 reason = f"Email lịch cho tuần {row['period_key']} đã gửi."
+            elif row["status"] == "watch_unavailable":
+                title = f"Chưa gửi lịch: {row['name']}"
+                reason = f"Báo cáo Theo dõi tuần {row['period_key']} chưa hoàn tất khi hết thời gian chờ."
             else:
                 title = f"Kiểm tra lượt gửi: {row['name']}"
                 reason = ("Gmail chưa xác nhận gửi. Hệ thống sẽ thử lại." if row["status"] == "retry"
                           else "Kết quả gửi chưa rõ. Kiểm tra hộp thư Đã gửi.")
-            alerts.append(dict(level="good" if sent else "warn", where=title, why=reason,
+            alerts.append(dict(id=f"{row['sub_id']}:{row['period_key']}:{row['status']}", kind="subscription",
+                               level="good" if sent else "warn", where=title, why=reason,
                                link=dict(page="subscriptions", params=dict(id=row["sub_id"], view="runs"))))
     return alerts
 
@@ -652,7 +804,8 @@ def export_run(user, schedule_id, period):
     book = Workbook(write_only=True)
     sheet = book.create_sheet("Tin theo dõi")
     sheet.append(["Tiêu đề", "Quốc gia", "Nền tảng", "Mức hữu ích", "Tóm tắt", "Link gốc"])
-    for item in json.loads(row["items"]):
+    items, _ = stored_content(row["items"])
+    for item in items:
         values = [item["title"], item["country"], ", ".join(item["platforms"]), item["level"],
                   item["summary"], item["url"]]
         cells = []
@@ -675,7 +828,7 @@ def main():
 
     telemetry.configure()
     with telemetry.run("medireport-watchlist-dispatch"):
-        telemetry.stage("Xử lý lịch theo dõi")
+        telemetry.stage("Xử lý lịch riêng")
         results = dispatch()
         counts = {status: results.count(status) for status in sorted(set(results))}
         telemetry.stage("Kết quả gửi", **counts)

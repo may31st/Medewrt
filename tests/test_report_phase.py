@@ -172,11 +172,12 @@ class Country(unittest.TestCase):
         research = self.story(kind="research", url="https://doi.org/10.1/abc", language="ja")
         self.assertEqual(W.story_country(research, lambda record: "CN"), ("CN", "author"))
         self.assertEqual(W.story_country(self.story(language="ja"), no_author), ("JP", "language"))
+        self.assertEqual(W.country_hints(self.story(language="ja")), [{"code": "JP", "basis": "language"}])
         self.assertEqual(W.story_country(self.story(language="en"), no_author), (None, "unknown"))
         self.assertEqual(W.story_country(self.story(language="es"), no_author), (None, "unknown"))
 
     def test_draft_country_needs_a_real_quote(self):
-        pool = "Tianjin Health and Medical Data Platform (2014–2023) cohort"
+        pool = {"https://example.com/research": "Tianjin Health and Medical Data Platform (2014–2023) cohort"}
         self.assertEqual(W.grounded_country(dict(country="cn", country_evidence="“Tianjin Health”"), pool)["code"], "CN")
         self.assertIsNone(W.grounded_country(dict(country="CN", country_evidence="Beijing"), pool))
         self.assertIsNone(W.grounded_country(dict(country="XX", country_evidence="Tianjin"), pool))
@@ -439,6 +440,36 @@ class ScriptCheck(unittest.TestCase):
         rejected = W.draft_story(writer, dict(lead=lead, members=[lead]))
         self.assertIn("Trích dẫn không khớp nguồn", rejected["problems"])
         self.assertIsNone(rejected["quote_url"])
+        # 08/12/2026: both failed attempts are kept for the review page; an unknown sentence id leaves an empty quote.
+        steps = [(r["step"], r["empty"], r.get("id_known")) for r in rejected["quote_rejects"]]
+        self.assertEqual(steps, [("draft", False, None), ("repair", True, False)])
+        self.assertEqual(rejected["quote_rejects"][0]["quote"], "câu không có trong nguồn")
+        self.assertEqual(rejected["quote_rejects"][1]["evidence_id"], "S9999")
+        self.assertEqual(result["quote_rejects"][0]["step"], "draft")  # repaired drafts keep the first miss too
+
+    def test_rewrite_takes_the_first_known_id_of_a_list(self):
+        # 08/12/2026: "S2; S3; S4" left the quote empty in both misses of the golden week 09/11.
+        class Writer:
+            def ask(self, stage, prompt, data, schema):
+                fields = dict(title_vi="Trung tâm mở cửa", summary_vi="Trung tâm mở cửa vào tháng 3.",
+                              specifications="", feedback="", country="", country_evidence="")
+                if "previous_draft" not in data:
+                    return dict(fields, evidence_quote="câu không có trong nguồn")
+                return dict(fields, evidence_id="S99; S2; S1")
+
+        lead = dict(url="https://a.example/x", kind="article", model_input_allowed=True,
+                    evidence_excerpt="The city said so. The center opens in March.")
+        result = W.draft_story(Writer(), dict(lead=lead, members=[lead]))
+        self.assertEqual(result["quote"], "The center opens in March.")
+        self.assertEqual(result["problems"], [])
+
+    def test_quote_reject_reports_a_loose_match(self):
+        sources = {"https://a.example/x": "The center opens in March, says the city."}
+        near = W.quote_reject("draft", dict(evidence_quote="“The Center opens in March” — says the city"), "x", sources)
+        far = W.quote_reject("draft", dict(evidence_quote="The center closes."), "x", sources)
+        self.assertTrue(near["loose_match"])
+        self.assertFalse(far["loose_match"])
+        self.assertTrue(W.quote_reject("draft", dict(evidence_quote=""), "", sources)["empty"])
 
     """Việc 38: the written fields must be Vietnamese; original names kept apart are fine."""
 
@@ -560,3 +591,19 @@ class ExcelCells(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_source_text_decodes_entities_and_drops_cut_entities():
+    # 23/11/2026: a search snippet cut inside "&amp;" reached a summary as "Miz Women&ap ...".
+    from baseline import clean_source_text
+    assert clean_source_text("bổ sung Miz Women&ap ... và rest &amp; recovery") == "bổ sung Miz Women… và rest & recovery"
+    row = dict(title="Rest &amp; recovery", evidence_excerpt="Miz Women&ap ...", model_input_allowed=True, kind="article")
+    assert evidence_for(row) == ("Rest & recovery\nMiz Women…", "excerpt")
+
+
+def test_drafts_do_not_keep_the_prompt_word_evidence():
+    assert W.plain_source_word("Theo evidence, bé điều trị 82 ngày.") == "Theo bài viết, bé điều trị 82 ngày."
+    assert W.plain_source_word("Tấm lót. Evidence nêu loại 60×90 cm.") == "Tấm lót. Bài viết nêu loại 60×90 cm."
+    assert W.plain_source_word("trong khi evidence nêu một phần tư") == "trong khi bài viết nêu một phần tư"
+    # An English title quoted in the summary is left alone.
+    assert W.plain_source_word("Evidence from Pooled NFHS Data") == "Evidence from Pooled NFHS Data"

@@ -1138,8 +1138,10 @@
     "publisher": "US FDA",
     "terms_url": "https://www.fda.gov/about-fda/about-website/website-policies",
     "reviewed_at": "2026-11-12",
-    "access": "metadata_allowed",
-    "reason": "Đã kiểm tra tuyến đọc. Chỉ bật metadata và giữ nguồn gốc."
+    "access": "restricted",
+    "reason": "Đã kiểm tra tuyến đọc. Chỉ bật metadata và giữ nguồn gốc.",
+    "previous_access": "metadata_allowed",
+    "disabled_reason": "FDA chuyển IP Lightsail sang trang abuse-detection (302) từ 30/11/2026; không lấy được bài từ máy chủ."
   },
   "WEB-tw-kaohsiung": {
     "mode": "web",
@@ -1463,7 +1465,8 @@
     "query_language": "vi",
     "access": "credentials_required",
     "reviewed_at": "2026-11-25",
-    "reason": "Bật 25/11/2026: chủ dự án cấp khóa Brave Search API (BC53_BRAVE_KEY)."
+    "reason": "Bật 25/11/2026: chủ dự án cấp khóa Brave Search API (BC53_BRAVE_KEY).",
+    "min_relevance": "medium"
   },
   "S09-bsky-vi-care": {
     "mode": "bluesky_search",
@@ -2890,13 +2893,15 @@
     "kind": "baseline",
     "scope": "confinement",
     "source_group": "web_crawl",
-    "access": "public_unreviewed",
+    "access": "restricted",
     "url": "https://www.songpa.go.kr/www/contents.do?key=2903",
     "market": "KR",
     "snapshot_label": "Songpa công lập 산후조리원",
     "follow_redirects": true,
     "reviewed_at": "2026-11-17",
-    "reason": "Robots.txt cho phép khi kiểm 17/11/2026; điều khoản sử dụng chưa rà soát cho BC53."
+    "reason": "Robots.txt cho phép khi kiểm 17/11/2026; điều khoản sử dụng chưa rà soát cho BC53.",
+    "previous_access": "public_unreviewed",
+    "disabled_reason": "robots.txt đặt crawl-delay 3600 giây, không hợp với lịch chạy tuần (lượt 25/11–06/12/2026)."
   },
   "WEB-us-motherhood-center": {
     "mode": "web",
@@ -3103,246 +3108,6 @@
     "reviewed_at": "2026-11-17",
     "url": "https://www.bing.com/news/search?format=rss",
     "reason": "Bing News RSS; robots.txt cho phép /news/search. Điều khoản Microsoft chưa rà soát cho BC53."
-  },
-  "S13-tikhub-vi-vn-conf": {
-    "mode": "tikhub_tiktok",
-    "scope": "confinement",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "VN",
-    "query_language": "vi",
-    "market": "VN",
-    "queries": [
-      "ở cữ"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-vi-vn-care": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "VN",
-    "query_language": "vi",
-    "market": "VN",
-    "queries": [
-      "chăm sóc sau sinh"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-ja-jp-conf": {
-    "mode": "tikhub_tiktok",
-    "scope": "confinement",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "JP",
-    "query_language": "ja",
-    "market": "JP",
-    "queries": [
-      "産後ケア 宿泊"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-ja-jp-care": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "JP",
-    "query_language": "ja",
-    "market": "JP",
-    "queries": [
-      "産後ケア"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-ko-kr-conf": {
-    "mode": "tikhub_tiktok",
-    "scope": "confinement",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "KR",
-    "query_language": "ko",
-    "market": "KR",
-    "queries": [
-      "산후조리원"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-ko-kr-care": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "KR",
-    "query_language": "ko",
-    "market": "KR",
-    "queries": [
-      "산후관리"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-en-us-conf": {
-    "mode": "tikhub_tiktok",
-    "scope": "confinement",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "US",
-    "query_language": "en",
-    "market": "US",
-    "queries": [
-      "postpartum confinement"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-en-us-care": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "US",
-    "query_language": "en",
-    "market": "US",
-    "queries": [
-      "postpartum care"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-es-mx-conf": {
-    "mode": "tikhub_tiktok",
-    "scope": "confinement",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "MX",
-    "query_language": "es",
-    "market": "MX",
-    "queries": [
-      "cuarentena posparto"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-es-mx-care": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "MX",
-    "query_language": "es",
-    "market": "MX",
-    "queries": [
-      "cuidados posparto"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-zh-tw-conf": {
-    "mode": "tikhub_tiktok",
-    "scope": "confinement",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "TW",
-    "query_language": "zh",
-    "market": "TW",
-    "queries": [
-      "坐月子",
-      "月子中心"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-zh-tw-care": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "TW",
-    "query_language": "zh",
-    "market": "TW",
-    "queries": [
-      "產後護理"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-en-sg-conf": {
-    "mode": "tikhub_tiktok",
-    "scope": "confinement",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "SG",
-    "query_language": "en",
-    "market": "SG",
-    "queries": [
-      "confinement nanny",
-      "confinement centre"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
-  },
-  "S13-tikhub-en-sg-care": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "SG",
-    "query_language": "en",
-    "market": "SG",
-    "queries": [
-      "postnatal massage"
-    ],
-    "comment_videos": 2,
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11.",
-    "comment_provider": "omkar"
   },
   "S14-bilibili-conf": {
     "mode": "bilibili_search",
@@ -3585,6 +3350,60 @@
     "query_language": "en",
     "searches": [
       [
+        "beyondthebump",
+        "doula"
+      ],
+      [
+        "beyondthebump",
+        "night nurse"
+      ],
+      [
+        "beyondthebump",
+        "lactation"
+      ],
+      [
+        "beyondthebump",
+        "pelvic floor"
+      ],
+      [
+        "beyondthebump",
+        "postpartum care"
+      ],
+      [
+        "NewParents",
+        "doula"
+      ],
+      [
+        "NewParents",
+        "night nurse"
+      ],
+      [
+        "NewParents",
+        "lactation"
+      ],
+      [
+        "NewParents",
+        "pelvic floor"
+      ],
+      [
+        "NewParents",
+        "postpartum care"
+      ],
+      [
+        "BabyBumps",
+        "doula"
+      ],
+      [
+        "BabyBumps",
+        "postpartum care"
+      ]
+    ],
+    "reviewed_at": "2026-12-08",
+    "url": "https://github.com/ArthurHeitmann/arctic_shift",
+    "reason": "Mở gửi cho mô hình theo quyết định người phụ trách 18/11/2026 (dự án cá nhân), sau khi đo nội dung có ích. Arctic Shift: 7 bài, Jev U trung bình 1,72, ngang mạng xã hội khác (1,60).",
+    "model_input": true,
+    "previous_searches": [
+      [
         "NewParents",
         "postpartum"
       ],
@@ -3597,10 +3416,7 @@
         "postpartum"
       ]
     ],
-    "reviewed_at": "2026-11-17",
-    "url": "https://github.com/ArthurHeitmann/arctic_shift",
-    "reason": "Mở gửi cho mô hình theo quyết định người phụ trách 18/11/2026 (dự án cá nhân), sau khi đo nội dung có ích. Arctic Shift: 7 bài, Jev U trung bình 1,72, ngang mạng xã hội khác (1,60).",
-    "model_input": true
+    "search_note": "08/12/2026 (chủ dự án chốt): từ khóa 'postpartum' lấy mọi bài tâm sự; kỳ 30/11 có 33 tin, khoảng 5 tin nói về dịch vụ/sản phẩm. Đổi sang từ khóa dịch vụ. Đo 30 ngày trước khi đổi (Arctic Shift quá tải, đa số lượt 422): doula 1 bài ở beyondthebump, pelvic floor 2/0/3. Đo lại sau 2 lượt chạy; quay lại previous_searches nếu sản lượng gần 0."
   },
   "D13-bing-es-conf": {
     "mode": "bing_news",
@@ -5170,7 +4986,7 @@
     "kind": "post",
     "scope": "confinement",
     "source_group": "social_community",
-    "access": "public_unreviewed",
+    "access": "restricted",
     "url": "https://www.ptt.cc/bbs/BabyMother/index.html",
     "prefix": "/bbs/BabyMother/M.",
     "market": "TW",
@@ -5190,7 +5006,9 @@
     "follow_redirects": true,
     "numbeo_rank": 1,
     "reviewed_at": "2026-11-17",
-    "reason": "Diễn đàn PTT bảng BabyMother (Đài Loan), trang công khai, robots cho phép. Nội dung người dùng: chủ dự án bỏ bước DPO (19/11/2026); vẫn theo điều khoản nền tảng. Mở rộng theo 60 nước Numbeo Health Care Index 2026; chạy thử đạt ngày 17/11/2026."
+    "reason": "Diễn đàn PTT bảng BabyMother (Đài Loan), trang công khai, robots cho phép. Nội dung người dùng: chủ dự án bỏ bước DPO (19/11/2026); vẫn theo điều khoản nền tảng. Mở rộng theo 60 nước Numbeo Health Care Index 2026; chạy thử đạt ngày 17/11/2026.",
+    "previous_access": "public_unreviewed",
+    "disabled_reason": "Trang đổi bố cục: 'no matching links' mọi lượt từ 25/11/2026. Bật lại sau khi sửa bộ chọn link."
   },
   "S09-bsky-pt-conf-1": {
     "mode": "bluesky_search",
@@ -7768,312 +7586,6 @@
     "url": "https://github.com/yt-dlp/yt-dlp",
     "reason": "Công cụ không chính thức (yt-dlp); chủ dự án bỏ bước DPO (19/11/2026); vẫn theo điều khoản nền tảng."
   },
-  "S13-tikhub-fr-fr-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "FR",
-    "query_language": "fr",
-    "market": "FR",
-    "queries": [
-      "post-partum",
-      "allaitement"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-ru-ru-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "RU",
-    "query_language": "ru",
-    "market": "RU",
-    "queries": [
-      "после родов",
-      "послеродовой период"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-en-au-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "AU",
-    "query_language": "en",
-    "market": "AU",
-    "queries": [
-      "postpartum",
-      "postnatal"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-he-il-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "IL",
-    "query_language": "he",
-    "market": "IL",
-    "queries": [
-      "לאחר לידה",
-      "הנקה"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-en-in-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "IN",
-    "query_language": "en",
-    "market": "IN",
-    "queries": [
-      "postpartum care",
-      "after delivery"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-sv-se-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "SE",
-    "query_language": "sv",
-    "market": "SE",
-    "queries": [
-      "efter förlossningen",
-      "amning"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-de-ch-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "CH",
-    "query_language": "de",
-    "market": "CH",
-    "queries": [
-      "Wochenbett",
-      "Stillen"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-nl-nl-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "NL",
-    "query_language": "nl",
-    "market": "NL",
-    "queries": [
-      "kraamtijd",
-      "borstvoeding"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-hr-hr-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "HR",
-    "query_language": "hr",
-    "market": "HR",
-    "queries": [
-      "babinje",
-      "dojenje"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-it-it-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "IT",
-    "query_language": "it",
-    "market": "IT",
-    "queries": [
-      "post parto",
-      "allattamento"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-en-ie-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "IE",
-    "query_language": "en",
-    "market": "IE",
-    "queries": [
-      "postpartum",
-      "maternity"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-en-nz-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "NZ",
-    "query_language": "en",
-    "market": "NZ",
-    "queries": [
-      "postpartum",
-      "postnatal"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-th-th-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "TH",
-    "query_language": "th",
-    "market": "TH",
-    "queries": [
-      "อยู่ไฟหลังคลอด",
-      "ดูแลหลังคลอด"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-ms-my-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "MY",
-    "query_language": "ms",
-    "market": "MY",
-    "queries": [
-      "berpantang",
-      "pantang"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-id-id-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "ID",
-    "query_language": "id",
-    "market": "ID",
-    "queries": [
-      "nifas",
-      "pasca melahirkan"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-tl-ph-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "PH",
-    "query_language": "tl",
-    "market": "PH",
-    "queries": [
-      "postpartum",
-      "bagong panganak"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
-  "S13-tikhub-es-cu-mix": {
-    "mode": "tikhub_tiktok",
-    "scope": "postpartum_care",
-    "source_group": "social_community",
-    "access": "restricted",
-    "region": "CU",
-    "query_language": "es",
-    "market": "CU",
-    "queries": [
-      "posparto",
-      "cuarentena posparto"
-    ],
-    "comment_videos": 2,
-    "comment_provider": "omkar",
-    "reviewed_at": "2026-11-25",
-    "url": "https://docs.tikhub.io/",
-    "reason": "Tắt 25/11/2026: chủ dự án dùng Apify cho TikTok; TikHub lỗi liên tục từ 17/11."
-  },
   "NL-vnexpress": {
     "mode": "newsletter_imap",
     "scope": "postpartum_care",
@@ -9938,12 +9450,14 @@
       "da",
       "no"
     ],
-    "access": "credentials_required",
+    "access": "restricted",
     "tool": "scweet",
     "enabled_at": "2026-11-20",
     "max_items": 60,
     "reviewed_at": "2026-11-20",
-    "note": "One OR query over many languages (replaces 54 per-language routes, X rate limits)"
+    "note": "One OR query over many languages (replaces 54 per-language routes, X rate limits)",
+    "previous_access": "credentials_required",
+    "disabled_reason": "Scweet 403 với cả hai tài khoản X (lượt 25/11–06/12/2026). Bật lại khi có tài khoản hoặc token X mới."
   },
   "S11-x-or-conf-2": {
     "mode": "x_recent",
@@ -9957,12 +9471,14 @@
       "lv",
       "zh-Hant"
     ],
-    "access": "credentials_required",
+    "access": "restricted",
     "tool": "scweet",
     "enabled_at": "2026-11-20",
     "max_items": 60,
     "reviewed_at": "2026-11-20",
-    "note": "One OR query over many languages (replaces 54 per-language routes, X rate limits)"
+    "note": "One OR query over many languages (replaces 54 per-language routes, X rate limits)",
+    "previous_access": "credentials_required",
+    "disabled_reason": "Scweet 403 với cả hai tài khoản X (lượt 25/11–06/12/2026). Bật lại khi có tài khoản hoặc token X mới."
   },
   "S11-x-or-care-1": {
     "mode": "x_recent",
@@ -9993,12 +9509,14 @@
       "sv",
       "hr"
     ],
-    "access": "credentials_required",
+    "access": "restricted",
     "tool": "scweet",
     "enabled_at": "2026-11-20",
     "max_items": 60,
     "reviewed_at": "2026-11-20",
-    "note": "One OR query over many languages (replaces 54 per-language routes, X rate limits)"
+    "note": "One OR query over many languages (replaces 54 per-language routes, X rate limits)",
+    "previous_access": "credentials_required",
+    "disabled_reason": "Scweet 403 với cả hai tài khoản X (lượt 25/11–06/12/2026). Bật lại khi có tài khoản hoặc token X mới."
   },
   "S11-x-or-care-2": {
     "mode": "x_recent",
@@ -10016,11 +9534,13 @@
       "lv",
       "zh-Hant"
     ],
-    "access": "credentials_required",
+    "access": "restricted",
     "tool": "scweet",
     "enabled_at": "2026-11-20",
     "max_items": 60,
     "reviewed_at": "2026-11-20",
-    "note": "One OR query over many languages (replaces 54 per-language routes, X rate limits)"
+    "note": "One OR query over many languages (replaces 54 per-language routes, X rate limits)",
+    "previous_access": "credentials_required",
+    "disabled_reason": "Scweet 403 với cả hai tài khoản X (lượt 25/11–06/12/2026). Bật lại khi có tài khoản hoặc token X mới."
   }
 }

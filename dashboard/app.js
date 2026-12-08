@@ -75,13 +75,15 @@
   /* GET responses are cached for a short while so moving between pages and filters is instant;
      any write (POST) clears the cache. Jobs are never cached. */
   const cache = new Map();
-  const TTL = { "/api/jobs": 0, "/api/email": 0, "/api/schedules": 30000, "/api/chat-history": 0, "/api/subscriptions": 0, "/api/blocklist": 0,
-    "/api/subscriptions/runs": 0, "/api/subscriptions/notifications": 15000, "/api/pipeline": 0, "/api/runs": 0 };
+  const TTL = { "/api/jobs": 0, "/api/email": 0, "/api/schedules": 30000, "/api/chat-history": 0, "/api/subscriptions": 0, "/api/blocklist": 0, "/api/watch": 0, "/api/watch/target": 0,
+    "/api/subscriptions/runs": 0, "/api/subscriptions/notifications": 15000, "/api/pipeline": 0, "/api/runs": 0,
+    "/api/story-review": 0, "/api/story-review/detail": 0 };
   async function fetchJson(path, options) {
+    const sessionUser = me;
     const res = await fetch(path, options);
     let body = null;
     try { body = await res.json(); } catch { /* not json */ }
-    if (res.status === 401 && body && body.login && !path.startsWith("/api/login")) showLogin();
+    if (res.status === 401 && body?.login && sessionUser && sessionUser === me && !path.startsWith("/api/login")) showLogin();
     if (!res.ok) throw new Error((body && body.error) || `Máy chủ trả lỗi ${res.status}`);
     return body;
   }
@@ -140,6 +142,8 @@
     closeNav();
     // Keep the current page on screen while the next one loads; only a slow load (> 200 ms) shows a hint.
     const samePage = page === lastPage;
+    // A story drawer belongs to the page that opened it: Back or a link to another page must not leave it on top.
+    if (!samePage && lastPage !== null && !drawer.hidden) closeDrawer();
     const keepScroll = samePage ? scrollY : 0;
     const slow = setTimeout(() => {
       if (token !== renderToken) return;
@@ -227,7 +231,7 @@
   }
   function openNotifyDetail(item) {
     notify.panel.hidden = true;
-    const [cls, word] = LEVEL[item.level];
+    const [cls, word] = item.notice ? [item.level === "good" ? "accent" : "warn", "Lịch riêng"] : LEVEL[item.level];
     document.getElementById("notify-detail-level").replaceChildren(h("span", { class: `chip ${cls}` }, h("span", { class: "dot" }), word));
     document.getElementById("notify-detail-title").textContent = item.where;
     document.getElementById("notify-detail-body").replaceChildren(
@@ -243,6 +247,7 @@
     closeNotify();
     if (open) {
       notify.panel.hidden = false; notify.btn.setAttribute("aria-expanded", "true");
+      markNoticesSeen();
       if (lastPage) showBottleneck(lastPage, renderToken);
     }
   });
@@ -250,26 +255,57 @@
   document.addEventListener("click", (e) => { if (!e.target.closest(".notify")) closeNotify(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeNotify(); });
 
+  /* The bell follows the week on screen (08/12/2026): Report/Overview "period=week:…", Trends and Review "week=…". */
+  function bellWeek() {
+    const { params } = parseHash();
+    const period = params.period || "";
+    return period.startsWith("week:") ? period.slice(5) : params.week || "";
+  }
   async function showBottleneck(page, token) {
     let b, digests;
+    const week = bellWeek();
     try {
-      [b, digests] = await Promise.all([api("/api/bottlenecks?page=" + page), api("/api/subscriptions/notifications").catch(() => [])]);
+      [b, digests] = await Promise.all([api("/api/bottlenecks?page=" + page + (week ? "&week=" + week : "")),
+        api("/api/subscriptions/notifications").catch(() => [])]);
     } catch { return; }
     if (token !== renderToken) return;
-    const items = [...b.items.filter((i) => i.level !== "good"), ...digests];
-    notify.items = items;
+    const issues = b.items.filter((i) => i.level !== "good");
+    const notices = digests.map((d) => Object.assign({ notice: true }, d));
+    notify.items = [...issues, ...notices];
+    notify.notices = notices;
     document.getElementById("notify-page").textContent = PAGES[page][1];
-    const worst = items[0] ? items[0].level : "good";
-    notify.badge.hidden = !items.length;
-    notify.badge.textContent = String(items.length);
-    notify.badge.className = `notify-badge ${worst}`;
-    notify.btn.setAttribute("aria-label", items.length ? items.length + " thông báo và điểm nghẽn" : "Không có thông báo");
-    notify.list.replaceChildren(...(items.length ? items.map((it) => h("li", null,
-      h("button", { type: "button", class: "notify-item", onclick: (e) => { e.stopPropagation(); openNotifyDetail(it); } },
-        h("span", { class: `notify-dot ${it.level}`, "aria-hidden": "true" }),
-        h("span", null, h("span", { class: "notify-title", text: it.where }), h("span", { class: "notify-sub", text: LEVEL[it.level][1] })))))
-      : page === "pipeline" ? [h("li", { class: "notify-empty", text: "Chưa có thông báo." })]
-      : [h("li", { class: "notify-empty" }, h("span", { class: "chip good" }, h("span", { class: "dot" }), "Ổn"), " Không thấy điểm nghẽn ở trang này.")]));
+    paintBadge(issues);
+    const row = (it) => h("li", null,
+      h("button", { type: "button", class: `notify-item${it.notice && !seenNotice(it) ? " unread" : ""}`,
+        onclick: (e) => { e.stopPropagation(); openNotifyDetail(it); } },
+        h("span", { class: `notify-dot ${it.notice ? (it.level === "good" ? "info" : "warn") : it.level}`, "aria-hidden": "true" }),
+        h("span", null, h("span", { class: "notify-title", text: it.where }),
+          h("span", { class: "notify-sub", text: it.notice ? noticeLabel(it) : LEVEL[it.level][1] }))));
+    const pageGroup = issues.length ? issues.map(row)
+      : b.checks === false ? [h("li", { class: "notify-empty", text: "Trang này không có kiểm tra điểm nghẽn riêng." })]
+      : [h("li", { class: "notify-empty" }, h("span", { class: "chip good" }, h("span", { class: "dot" }), "Ổn"), " Không thấy điểm nghẽn ở trang này.")];
+    notify.list.replaceChildren(
+      h("li", { class: "notify-section", text: "Điểm nghẽn của trang" }), ...pageGroup,
+      ...(notices.length ? [h("li", { class: "notify-section", text: "Lịch riêng" }), ...notices.map(row)] : []));
+  }
+  const SEEN_KEY = "medireport-seen-notices";
+  const seenIds = () => { try { return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || "[]")); } catch { return new Set(); } };
+  const seenNotice = (it) => !it.id || seenIds().has(it.id);
+  const noticeLabel = (it) => it.level === "good" ? (seenNotice(it) ? "Lịch riêng · đã gửi" : "Lịch riêng · mới") : "Lịch riêng · cần kiểm tra";
+  function paintBadge(issues) {
+    const fresh = (notify.notices || []).filter((n) => n.level !== "good" || !seenNotice(n));
+    const count = issues.length + fresh.length;
+    const cls = issues.length ? issues[0].level : fresh.some((n) => n.level !== "good") ? "warn" : "info";
+    notify.badge.hidden = !count;
+    notify.badge.textContent = String(count);
+    notify.badge.className = `notify-badge ${cls}`;
+    notify.btn.setAttribute("aria-label", count ? `${count} thông báo và điểm nghẽn` : "Không có thông báo mới");
+  }
+  function markNoticesSeen() {
+    const ids = seenIds();
+    (notify.notices || []).forEach((n) => { if (n.id && n.level === "good") ids.add(n.id); });
+    localStorage.setItem(SEEN_KEY, JSON.stringify([...ids].slice(-200)));
+    paintBadge(notify.items.filter((i) => !i.notice));
   }
 
   /* ---------- period control (shared by Overview and Report) ---------- */
@@ -341,17 +377,64 @@
   const drawer = document.getElementById("drawer");
   const scrim = document.getElementById("scrim");
   let lastFocus = null;
+  // Mở khung mới từ bên trong khung đang mở (vd. bấm nguồn trong danh sách) thì giữ khung cũ để quay lại;
+  // giữ nguyên các nút cũ nên danh sách quay về đúng chỗ cuộn, bộ lọc và nút vẫn chạy.
+  const drawerStack = [];
+  const drawerBody = document.getElementById("drawer-body");
+  const drawerBack = h("button", { type: "button", class: "ghost icon-only drawer-back", "aria-label": "Quay lại", hidden: true,
+    onclick: () => {
+      const prev = drawerStack.pop();
+      if (!prev) return;
+      document.getElementById("drawer-title").textContent = prev.title;
+      drawerBody.replaceChildren(...prev.nodes);
+      drawerBody.scrollTop = prev.scroll;
+      drawer.classList.toggle("drawer-wide", prev.wide);
+      drawerBack.hidden = !drawerStack.length;
+      drawerBack.setAttribute("aria-label", drawerStack.length ? "Quay lại: " + drawerStack.at(-1).title : "Quay lại");
+      (prev.focus?.isConnected ? prev.focus : drawerBack.hidden ? document.getElementById("drawer-close") : drawerBack).focus();
+    } }, "←");
+  document.getElementById("drawer-title").before(drawerBack);
   function openDrawer(title, ...body) {
-    lastFocus = document.activeElement;
+    if (!drawer.hidden && drawer.contains(document.activeElement)) {
+      drawerStack.push({ title: document.getElementById("drawer-title").textContent, nodes: [...drawerBody.childNodes],
+        scroll: drawerBody.scrollTop, focus: document.activeElement, wide: drawer.classList.contains("drawer-wide") });
+    } else {
+      lastFocus = document.activeElement;
+      drawerStack.length = 0;
+    }
+    drawer.classList.remove("drawer-wide");
+    drawerBack.hidden = !drawerStack.length;
+    if (drawerStack.length) drawerBack.setAttribute("aria-label", "Quay lại: " + drawerStack.at(-1).title);
     document.getElementById("drawer-title").textContent = title;
-    document.getElementById("drawer-body").replaceChildren(...body.flat().filter(Boolean));
+    drawerBody.replaceChildren(...body.flat().filter(Boolean));
+    drawerBody.scrollTop = 0;
     drawer.hidden = false; scrim.hidden = false;
-    document.getElementById("drawer-close").focus();
+    (drawerStack.length ? drawerBack : document.getElementById("drawer-close")).focus();
   }
-  function closeDrawer() { drawer.hidden = true; scrim.hidden = true; if (lastFocus) lastFocus.focus(); }
+  function closeDrawer() {
+    const wasOpen = !drawer.hidden;
+    drawer.hidden = true; scrim.hidden = true; drawerStack.length = 0; drawerBack.hidden = true;
+    drawer.classList.remove("drawer-wide");
+    drawerBody.replaceChildren();
+    document.getElementById("drawer-title").textContent = "Chi tiết";
+    if (me && wasOpen) (lastFocus?.isConnected ? lastFocus : main).focus();
+    lastFocus = null;
+  }
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   scrim.addEventListener("click", () => { closeDrawer(); closeNav(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closePop(); if (!drawer.hidden) closeDrawer(); closeNav(); } });
+  document.addEventListener("keydown", (e) => {
+    if (document.getElementById("confirm").open) return;
+    if (e.key === "Escape") { closePop(); if (!drawer.hidden) closeDrawer(); closeNav(); }
+    if (e.key !== "Tab" || drawer.hidden) return;
+    const focusable = [...drawer.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]")]
+      .filter((node) => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
+    const first = focusable[0], last = focusable.at(-1);
+    const active = document.activeElement;
+    if (!focusable.includes(active) || active === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first)?.focus();
+    }
+  });
 
   function meter(value) {
     if (value == null) return h("span", { class: "muted", text: "—" });
@@ -382,7 +465,7 @@
           ["Điểm xếp hạng", s.score != null ? String(s.score) : "—"],
           ...(s.released_rank && s.released_rank !== s.rank ? [["Hạng đã phát hành", num(s.released_rank)]] : []),
           ["Nguồn độc lập", `${s.independent ?? "—"} (gộp ${e.members ?? 1} bài)`],
-          ["Quốc gia", `${countryLabel(s.country)}${e.country_basis ? ` · căn cứ: ${e.country_basis}` : ""}`],
+          ["Quốc gia", `${countryLabel(s.country)}${e.country_basis ? ` · căn cứ: ${e.country_basis === "admin_review" ? "admin xác nhận" : e.country_basis}` : ""}`],
           ["Ngày đăng · thu thập", `${vnDate(s.published)} · ${vnDate(s.observed)}`],
           ["Luồng thu thập", s.groups.join(", ") || "—"],
           e.duplicate_of ? ["Trùng sự kiện với", e.duplicate_of.slice(0, 12)] : null,
@@ -424,11 +507,8 @@
     const [info, o] = await Promise.all([periods(), api(`/api/overview?period=${encodeURIComponent(period)}`)]);
     const prevLabel = o.key && o.key[0] === "month" ? "tháng trước" : "tuần trước";
     const change = (p) => go("overview", { period: p === "latest" ? null : p });
-    const aggregate = period === "all" || period.startsWith("month:");
     const head = sheet(h("div", { class: "page-head" },
-      h("div", null, pageHeading("overview"), aggregate ? h("p", { class: "lede" }, h("strong", { text: o.label }),
-        o.analysis ? analysisChip(o.mondays.length === 1) : null,
-        o.released_collected != null ? h("span", { class: "muted", text: `${num(o.released_collected)} bài theo bản phát hành` }) : null) : null),
+      h("div", null, pageHeading("overview")),
       periodControl(period, info, change, false)));
     head.classList.add("page-bar");
     const kpis = h("div", { class: "kpis kpi-row overview-kpis" }, o.kpis.map((k) => h("div", { class: "kpi glass" },
@@ -496,7 +576,6 @@
     const opts = {
       grain: o.key && (o.key[0] === "month" || o.key[0] === "all") ? "month" : "week",
       type: saved.type === "column" ? "column" : "line",
-      agg: saved.agg === "avg" ? "avg" : "sum",
       series: savedSeries.length ? savedSeries : ["in_file", "confinement", "postpartum", "collected"],
     };
     const title = h("h2");
@@ -519,8 +598,7 @@
       } }, sw, t.name);
     }));
     function draw(motion) {
-      storage(() => localStorage.setItem("bc53-trend4", JSON.stringify({ type: opts.type, series: opts.series, agg: opts.agg })));
-      aggTools.hidden = opts.grain !== "month";
+      storage(() => localStorage.setItem("bc53-trend4", JSON.stringify({ type: opts.type, series: opts.series })));
       const monthly = opts.grain === "month";
       const rows = monthly ? o.trend_months : o.trend;
       const keys = rows.map((r) => (monthly ? r.month : r.monday));
@@ -528,13 +606,8 @@
         if (monthly) return `${r.month.slice(5)}/${r.month.slice(2, 4)}`;
         return r.start !== r.monday ? `${r.start.slice(8)}–${shortWeek(r.sunday)}` : shortWeek(r.start);
       });
-      const avg = monthly && opts.agg === "avg";
       const series = TREND_SERIES.filter((t) => opts.series.includes(t.key)).map((t) => ({ name: t.name, slot: t.slot,
-        values: rows.map((r) => {
-          const value = r[t.key];
-          if (!avg || value == null) return value;
-          return Math.round(value / (t.key === "collected" ? r.collected_weeks : r.weeks));
-        }) }));
+        values: rows.map((r) => r[t.key]) }));
       const breaks = [];
       for (let i = 0; i < keys.length - 1; i++) {
         const gap = monthly ? (Number(keys[i + 1].slice(0, 4)) * 12 + Number(keys[i + 1].slice(5))) - (Number(keys[i].slice(0, 4)) * 12 + Number(keys[i].slice(5)))
@@ -542,7 +615,7 @@
         if (gap > 1) breaks.push(i);
       }
       const highlight = rows.map((r, i) => (r.selected ? i : -1)).filter((i) => i >= 0);
-      title.textContent = monthly ? (avg ? "Số tin theo tháng · trung bình mỗi tuần" : "Số tin theo tháng") : "Số tin theo tuần";
+      title.textContent = monthly ? "Số tin theo tháng" : "Số tin theo tuần";
       if (!rows.length) {
         box.replaceChildren(h("p", { class: "hint", text: "Chưa có dữ liệu trong biểu đồ." }));
         return;
@@ -560,11 +633,10 @@
       if (opts.type === "column") Charts.columns(box, { ...common, height });
       else Charts.line(box, { ...common, tickLabels: ticks, breaks, height, endLabels: true, labels: keys });
     }
-    const aggTools = seg("Giá trị theo tháng", "agg", [["sum", "Tổng"], ["avg", "TB/tuần"]]);
     requestAnimationFrame(() => draw());
     return sheet(h("div", { class: "chart-card trend-card" },
       h("div", { class: "chart-head" }, title,
-        h("div", { class: "chart-tools" }, seg("Gom theo", "grain", [["week", "Tuần"], ["month", "Tháng"]]), aggTools, seg("Kiểu biểu đồ", "type", [["line", "Đường"], ["column", "Cột"]]))),
+        h("div", { class: "chart-tools" }, seg("Gom theo", "grain", [["week", "Tuần"], ["month", "Tháng"]]), seg("Kiểu biểu đồ", "type", [["line", "Đường"], ["column", "Cột"]]))),
       chips, box));
   }
 
@@ -606,12 +678,13 @@
     const label = single ? null : `${result.weeks.length} tuần · ${period === "all" ? "toàn bộ" : "tháng " + period.slice(6)}`;
     const kind = kindChip([...new Set(result.weeks.map((week) => week.kind))]);
     const analyzing = !!single?.meta.analysis;
-    const downloadQuery = single ? `week=${single.meta.monday}${analyzing ? "&analysis=1" : ""}` : "";
+    const downloadQuery = single ? `week=${single.meta.monday}&reviewed=1${analyzing ? "&analysis=1" : ""}` : "";
     const head = sheet(h("div", { class: "page-head report-head" },
       h("div", null, pageHeading("report"), label || kind ? h("p", { class: "lede" },
         label ? h("strong", { text: label }) : null, kind,
         !single && result.weeks.some((week) => week.analysis) ? analysisChip(false) : null) : null),
       h("div", { class: "head-tools" }, periodControl(period, info, (p) => go("report", { period: p === "latest" ? null : p })), watch,
+        single && !blocked("review") ? link("review", { week: single.meta.monday }, h("span", { class: "button" }, "Kiểm tra tin")) : null,
         single ? h("div", { class: "head-tools" },
           h("a", { class: "button", href: `/download?${downloadQuery}&file=BC53.xlsx` }, icon("download"), "Excel"),
           single?.meta.has_eml ? h("a", { class: "button", href: `/download?${downloadQuery}&file=BC53.eml` }, icon("download"), "Email") : null) : null)),
@@ -704,10 +777,10 @@
   }
 
   async function emailView(b) {
-    const heading = h("h2", { text: b.meta.analysis ? "Nội dung email phân tích" : "Nội dung email" });
+    const heading = h("h2", { text: b.meta.review_revision ? "Nội dung email đã duyệt" : b.meta.analysis ? "Nội dung email phân tích" : "Nội dung email" });
     if (!b.meta.has_eml) return sheet(heading, h("p", { class: "hint", text: "Tuần này chưa có email báo cáo." }));
     const email = await api("/api/email?" + new URLSearchParams({
-      week: b.meta.monday, ...(b.meta.analysis ? { analysis: "1" } : {}),
+      week: b.meta.monday, reviewed: "1", ...(b.meta.analysis ? { analysis: "1" } : {}),
     }));
     let body = email.body;
     const groupLine = /^Số tin theo nhóm:/m;
@@ -726,6 +799,201 @@
       h("dl", { class: "kv" }, h("dt", { text: "Tiêu đề" }), h("dd", { text: email.subject })),
       addScope ? h("p", { class: "hint", text: "Dòng số tin theo phạm vi được bổ sung từ danh sách tin của kỳ để đối chiếu với thư đã lưu." }) : null,
       h("pre", { class: "quote report-email-body", text: body })));
+  }
+
+  /* ================= Story review ================= */
+  const REVIEW_ACTIONS = { apply: "Đã cập nhật", keep: "Giữ nguyên", edit: "Đã lưu kết quả", exclude: "Đề xuất loại", pending: "Để sau" };
+
+  async function reviewPage(params) {
+    const info = await periods();
+    const week = params.week || info.latest || info.weeks[0]?.monday;
+    if (!week) return sheet(pageHeading("review"), h("div", { class: "empty", text: "Chưa có kỳ báo cáo." }));
+    const update = (patch) => go("review", { week, status: params.status, group: params.group, kind: params.kind, ...patch });
+    const kind = params.kind || "action";
+    // 08/12/2026: the auto queue is already decided by the system, so it has no pending/done split; show it whole.
+    const status = kind === "auto" ? "all" : params.status || "pending";
+    const query = new URLSearchParams({ week, status, kind, ...(params.group ? { group: params.group } : {}), page: params.page || 1 });
+    const result = await api(`/api/story-review?${query}`);
+    const choice = h("select", { "aria-label": "Kỳ cần kiểm tra", onchange: (event) => update({ week: event.target.value, group: null }) },
+      info.weeks.map((item) => h("option", { value: item.monday, selected: week === item.monday },
+        `${vnDate(item.monday)} – ${vnDate(item.sunday)}`)));
+    const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("review"),
+      h("p", { class: "lede", text: result.analysis ? "Xét duyệt tin gắn cờ trong bản phân tích của kỳ." : "Xét duyệt tin gắn cờ trong báo cáo của kỳ." })),
+      h("div", { class: "head-tools" }, choice,
+        link("report", { period: `week:${week}`, flag: "1" }, h("span", { class: "button" }, "Xem trong Báo cáo")))));
+    const labels = { pending: "Chờ duyệt", done: "Đã xử lý", all: "Tất cả" };
+    // 08/12/2026: three queues. Penalties already applied and countries no text names on global platforms leave
+    // the default queue, so it holds only what a reviewer can act on, highest rank first.
+    const kindHints = {
+      action: "Cờ cần người đối chiếu, tin xếp hạng cao ở trên.",
+      auto: "Hệ thống đã trừ điểm hoặc hạ hạng; chỉ cần xem khi muốn đổi quyết định.",
+      unknown: "Bài trên nền tảng toàn cầu (Reddit, YouTube, Instagram…) chưa có quốc gia; thường bài không nêu nơi đăng. Mở tin để gán nếu tìm được căn cứ.",
+    };
+    const queues = h("div", { class: "segmented", role: "group", "aria-label": "Hàng chờ" }, [...result.kinds]
+      .sort((x, y) => ["action", "unknown", "auto"].indexOf(x.value) - ["action", "unknown", "auto"].indexOf(y.value)).map((item) =>
+      h("button", { type: "button", "aria-pressed": String(kind === item.value), onclick: () => update({ kind: item.value, page: null }) },
+        `${item.label} · ${num(item.stories)}`)));
+    const filters = h("div", { class: "filters review-filters" }, queues,
+      kind === "auto" ? null : h("div", { class: "segmented", role: "group", "aria-label": "Trạng thái xét duyệt" }, Object.entries(labels).map(([value, label]) =>
+        h("button", { type: "button", "aria-pressed": String(status === value), onclick: () => update({ status: value }) },
+          `${label} · ${num(result.counts[value])}`))),
+      h("select", { class: "review-group", "aria-label": "Nhóm cờ", onchange: (event) => update({ group: event.target.value }) },
+        h("option", { value: "", text: "Tất cả nhóm cờ" }),
+        result.groups.map(([value, text]) => h("option", { value, text, selected: params.group === value }))),
+      h("p", { class: "hint review-hint", text: kindHints[kind] || "" }));
+    const rows = result.rows.length ? h("div", { class: "table-scroll" }, h("table", { class: "data review-table" },
+      h("thead", null, h("tr", null,
+        h("th", { scope: "col", text: "Tin" }),
+        ["Nhóm cờ · khâu", "Tiến độ"].map((text) => h("th", { scope: "col", class: "review-wide-cell", text })))),
+      h("tbody", null, result.rows.map((row) => {
+        const groups = row.reasons.join(" · ");
+        const stages = (row.stages || []).join(" · ");
+        const badge = () => h("span", { class: `chip ${row.remaining ? "warn" : "good"}` },
+          row.remaining ? `${num(row.remaining)} / ${num(row.flag_count)} cờ chờ` : "Đã xử lý");
+        return h("tr", null,
+          h("td", null, h("button", { type: "button", class: "linkish review-title", onclick: () => openReviewStory(week, row.id) }, row.title),
+            h("span", { class: "cell-sub" }, row.rank ? `${row.rank <= 5 ? "Top 5 · " : ""}Hạng ${row.rank} · ` : "", countryLabel(row.country)),
+            h("div", { class: "review-mobile-meta" }, h("span", { text: groups }), badge())),
+          h("td", { class: "review-wide-cell" }, groups, stages ? h("span", { class: "cell-sub", text: stages }) : null),
+          h("td", { class: "review-wide-cell" }, badge()));
+      })))) :
+      h("div", { class: "empty", text: result.counts.all ? "Không có tin khớp bộ lọc." : "Kỳ này chưa có tin gắn cờ." });
+    const pager = result.pages > 1 ? h("div", { class: "pager" },
+      h("button", { type: "button", class: "button", disabled: result.page <= 1, onclick: () => update({ page: result.page - 1 }) }, "Trước"),
+      h("span", { text: `Trang ${result.page}/${result.pages}` }),
+      h("button", { type: "button", class: "button", disabled: result.page >= result.pages, onclick: () => update({ page: result.page + 1 }) }, "Sau")) : null;
+    return [head, sheet(filters, rows, pager)];
+  }
+
+  async function openReviewStory(week, id) {
+    const token = renderToken;
+    try {
+      const story = await api(`/api/story-review/detail?${new URLSearchParams({ week, id })}`);
+      if (token !== renderToken) return;
+      const quote = (source, label) => h("div", null,
+        h("a", { href: source.url, target: "_blank", rel: "noopener noreferrer", text: label }),
+        h("p", { class: "quote", text: source.quote }));
+      const hasConflict = story.flags.some((flag) => /mâu thuẫn|các nguồn nêu giá trị khác nhau/i.test(flag.reason));
+      const comparison = story.source_conflict?.length ? story.source_conflict : story.comparison_sources;
+      const country = story.country_diagnosis;
+      const countryState = { verified: "Có căn cứ trực tiếp", estimated: "Ước tính", multiple: "Nhiều thị trường", unknown: "Chưa đủ căn cứ" };
+      const countryReason = { no_code: "Mô hình để trống quốc gia", invalid_code: "Mã quốc gia không hợp lệ",
+        no_quote: "Thiếu trích dẫn", quote_not_found: "Trích dẫn không khớp nguồn", place_mismatch: "Địa danh không khớp mã nước",
+        multiple_places: "Trích đoạn nhắc tới nhiều nước", indirect_role: "Nguồn chỉ nêu tín hiệu gián tiếp",
+        model_unavailable: "Chưa chạy xong lượt đối chiếu", weak_place: "Địa danh chưa được xác minh" };
+      const hasCountryFlag = story.flags.some((flag) => /quốc gia/i.test(flag.reason));
+      openDrawer(story.title, h("div", { class: "review-detail" },
+        h("section", null, h("h3", { text: "Tóm tắt trong báo cáo" }), h("p", { text: story.summary })),
+        h("section", null, h("h3", { text: "Căn cứ từ nguồn" }),
+          story.excerpt ? h("p", { class: "quote", text: story.excerpt }) : h("p", { class: "hint", text: "Chưa có trích đoạn lưu cho tin này." }),
+          story.url ? h("a", { href: story.url, target: "_blank", rel: "noopener noreferrer" }, "Mở nguồn gốc") : null),
+        story.country_hints?.length || story.country_source || (hasCountryFlag && country?.status) ? h("section", null,
+          h("h3", { text: "Căn cứ quốc gia" }),
+          country?.status ? h("p", { class: "hint", text: [countryState[country.status], countryReason[country.reason],
+            country.previous ? `Bản trước ghi ${country.previous}` : null,
+            country.suggested && country.status !== "verified" ? `Mô hình đề xuất ${country.suggested}` : null].filter(Boolean).join(" · ") }) : null,
+          story.country_source ? quote(story.country_source, "Nguồn xác định quốc gia") : null,
+          !story.country_source && country?.source ? quote(country.source, "Nguồn cần đối chiếu") : null,
+          story.country_hints?.length ? h("p", { class: "hint", text: "Gợi ý để đối chiếu" },
+            ...story.country_hints.map((hint) => h("span", { class: "chip", text: `${hint.country} · ${hint.basis}` }))) : null) : null,
+        story.quote_rejects?.length ? h("section", null, h("h3", { text: "Câu trích bị loại" }),
+          story.quote_rejects.map((item) => h("div", null,
+            h("p", { class: "hint", text: [item.step === "repair" ? "Lần sửa nháp" : "Bản nháp đầu",
+              item.step === "repair" && item.id_known === false ? `mã câu ${item.evidence_id || "trống"} không có trong nguồn` : null,
+              item.loose_match ? "khớp nguồn nếu bỏ qua dấu câu và chữ hoa" : "không tìm thấy trong nguồn"].filter(Boolean).join(" · ") }),
+            item.quote ? h("p", { class: "quote", text: item.quote }) : null))) : null,
+        story.draft_source && !hasConflict ? h("section", null, h("h3", { text: "Trích dẫn của bản nháp" }),
+          quote(story.draft_source, "Mở bài được trích dẫn")) : null,
+        hasConflict && comparison?.length ? h("section", null,
+          h("h3", { text: story.source_conflict?.length ? "Giá trị theo từng nguồn" : "Nguồn để đối chiếu" }),
+          h("div", { class: "review-source-pair" }, comparison.map((source, i) => quote(source, `Mở nguồn ${i + 1}`)))) : null,
+        story.country_choices?.length ? h("datalist", { id: "review-country-choices" },
+          story.country_choices.map((name) => h("option", { value: name }))) : null,
+        h("section", null, h("h3", { text: "Cờ cần kiểm tra" }),
+          story.flags.map((flag, index) => reviewFlagForm(story, flag, index === 0)))));
+    } catch (error) {
+      if (token === renderToken) openDrawer("Không tải được tin", h("p", { class: "error", text: error.message }));
+    }
+  }
+
+  function reviewAnswerInput(field, value) {
+    if (field.kind === "country") {
+      return h("input", { type: "text", list: "review-country-choices", maxlength: 1500, value,
+        placeholder: "Gõ tên hoặc chọn quốc gia" });
+    }
+    if (field.kind === "select") {
+      const choices = field.choices.slice();
+      if (value && !choices.includes(value)) choices.push(value);
+      return h("select", null, h("option", { value: "", text: "Chọn kết quả" }),
+        choices.map((choice) => h("option", { value: choice, text: choice, selected: choice === value })));
+    }
+    return h("textarea", { rows: 3, maxlength: 1500 }, value);
+  }
+
+  function reviewFlagForm(story, flag, open) {
+    let revision = flag.revision;
+    let saving = false;
+    const history = [...flag.history];
+    const latest = history[0];
+    const badge = h("span", { class: "chip" });
+    const timeline = h("div", { class: "review-log" });
+    const answerField = flag.answer_field || { kind: "text", label: "Kết quả kiểm tra" };
+    const correction = reviewAnswerInput(answerField, latest?.correction || "");
+    const correctionRow = h("label", { class: "field" }, answerField.label, correction);
+    const message = h("p", { class: "hint", role: "status" });
+    const save = h("button", { class: "button primary", type: "submit" });
+    const exclude = h("button", { type: "button", class: "button", onclick: () => submit("exclude") }, "Đề xuất loại");
+    const outsideScope = () => answerField.apply === "scopes" && correction.value === "Ngoài phạm vi";
+    correction.required = true;
+    correction.addEventListener("input", sync);
+    function sync() {
+      save.textContent = outsideScope() ? "Đề xuất loại" : answerField.button || "Lưu kết quả";
+      exclude.hidden = outsideScope();
+    }
+    function drawHistory() {
+      const state = history[0]?.action;
+      badge.textContent = REVIEW_ACTIONS[state] || "Chờ duyệt";
+      badge.className = `chip ${["apply", "keep"].includes(state) ? "good" : state === "pending" || !state ? "warn" : ""}`;
+      timeline.replaceChildren(...history.map((event) => h("div", null,
+        h("b", { text: REVIEW_ACTIONS[event.action] }),
+        h("p", { class: "hint", text: `${event.actor} · ${vnTime(event.decided_at)}` }),
+        event.note ? h("p", { text: event.note }) : null,
+        event.correction ? h("p", { class: "quote", text: event.correction }) : null)));
+    }
+    sync();
+    drawHistory();
+    async function submit(action, reviewNote = "") {
+      if (saving) return;
+      saving = true;
+      save.disabled = true;
+      message.className = "hint";
+      message.textContent = "Đang lưu…";
+      try {
+        const result = await post("/api/story-review", { week: story.week, story_id: story.id, version: story.version,
+          flag_id: flag.id, revision, action, note: reviewNote, correction: correction.value });
+        revision = result.revision;
+        history.unshift(result);
+        drawHistory();
+        message.textContent = action === "apply" ? "Đã cập nhật trên dashboard." : "Đã lưu quyết định.";
+        if (parseHash().page === "review") render();
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "error";
+      } finally {
+        saving = false;
+        save.disabled = false;
+      }
+    }
+    const form = h("form", { class: "review-form", onsubmit: (event) => {
+      event.preventDefault();
+      if (outsideScope()) submit("exclude", "Ngoài phạm vi");
+      else submit(answerField.apply ? "apply" : "edit");
+    } }, correctionRow,
+    h("div", { class: "inline-form" }, save, h("button", { type: "button", class: "button", onclick: () => submit("keep") }, "Giữ nguyên"),
+      h("button", { type: "button", class: "button", onclick: () => submit("pending") }, "Để sau"), exclude), message);
+    return h("details", { class: "review-flag", open }, h("summary", null, h("span", { text: flag.reason }), badge,
+        flag.stage_label ? h("span", { class: "cell-sub", text: [flag.stage_label, flag.kind !== "action" ? flag.kind_label : null].filter(Boolean).join(" · ") }) : null), form,
+      h("details", { class: "review-history" }, h("summary", { text: "Lịch sử quyết định" }), timeline));
   }
 
   /* ================= Trending ================= */
@@ -835,8 +1103,9 @@
   }
 
   let profileNotice = null;
-  let profileReviewCountry = null;
   const profileReviewFilters = new Map();
+  let profileFooterOpen = null;
+  let profileFooterReopen = null;
 
   /* Hồ sơ quốc gia (bố cục 03/12/2026): đầu trang → ô dữ kiện → thay đổi 4 tuần → danh mục theo nhóm → nguồn;
      phần biên tập (cập nhật, tin chờ xác nhận) nằm riêng ở cuối và chỉ admin thấy. Mọi số do mã tính, không nhận định. */
@@ -885,9 +1154,13 @@
         const unchanged = p.profile?.digest === result.profile?.digest;
         profileNotice = { country, text: review ? "Đã xử lý tin chờ xác nhận." :
           unchanged ? "Không có tin mới để cập nhật." : "Đã cập nhật danh mục." };
+        profileFooterOpen = "editor";
         await render();
-        if (review && parseHash().page === "profiles") {
-          const nextFocus = main.querySelector(".profile-review > summary") || main.querySelector(".profile-update");
+        if (parseHash().page === "profiles" && profileFooterReopen) {
+          drawer.hidden = true;
+          profileFooterReopen();
+          profileFooterReopen = null;
+          const nextFocus = drawer.querySelector(".profile-review select") || drawer.querySelector(".profile-update");
           nextFocus?.focus({ preventScroll: true });
         }
       } catch (e) {
@@ -897,18 +1170,16 @@
       }
     };
 
-    // ---- đầu trang
+    // ---- đầu trang: một dòng tên nước, thuật ngữ, phạm vi dữ liệu; bên phải nhãn hồ sơ cũ và đổi nước
     const choices = (p.choices || []).some((c) => c.name === p.name) ? p.choices : [...(p.choices || []), { name: p.name, total: p.stats.total }];
-    const meta = [p.terms.length ? p.terms.join(" · ") : null, `${num(p.stats.total)} tin`, `${num(p.stats.weeks)} tuần`,
-      `${vnDate(p.stats.first)} – ${vnDate(p.stats.last)}`].filter(Boolean).join(" · ");
-    const head = sheet(h("div", { class: "page-head" },
-      h("div", null, h("p", { class: "eyebrow", text: "Hồ sơ quốc gia" }), h("h1", { text: p.name }),
-        h("p", { class: "lede" }, h("span", { class: "muted", text: meta }),
-          pr?.stale ? h("span", { class: "chip warn", text: "Có tin mới chưa vào hồ sơ" }) : null)),
-      h("div", { class: "head-tools" },
-        h("select", { "aria-label": "Chọn quốc gia", onchange: (e) => go("profiles", { country: e.target.value }) },
-          choices.map((c) => h("option", { value: c.name, selected: c.name === p.name }, `${c.name} (${num(c.total)})`))),
-        link("countries", { country: p.name }, h("span", { class: "button" }, "Xu hướng →")))));
+    // Đầu trang: khung như trang Quốc gia; nội dung một dòng tên nước, thuật ngữ, số tin, khoảng tuần; bên phải đổi nước
+    const meta = [...p.terms.slice(0, 1), `${num(p.stats.total)} tin`, `${vnDate(p.stats.first).slice(0, 5)}–${vnDate(p.stats.last)}`].join(" · ");
+    const head = sheet(h("div", { class: "page-head profile-head" },
+      h("div", null, h("p", { class: "eyebrow", text: "Hồ sơ quốc gia" }),
+        h("h1", null, p.name, h("span", { class: "profile-head-meta", text: " · " + meta }))),
+      h("div", { class: "head-tools" }, pr?.stale ? h("span", { class: "chip warn", text: "Có tin mới chưa vào hồ sơ" }) : null,
+        h("select", { "aria-label": "Đổi nước", onchange: (e) => go("profiles", { country: e.target.value }) },
+          choices.map((c) => h("option", { value: c.name, selected: c.name === p.name }, `${c.name} (${num(c.total)})`))))));
 
     if (!p.enough) return [head, sheet(h("div", { class: "empty" }, h("b", { text: "Chưa đủ dữ liệu để lập hồ sơ" }), "Cần ít nhất 3 tin về nước này."))];
     if (!pr) {
@@ -918,9 +1189,9 @@
           : h("p", { text: "Quản trị viên chưa lập danh mục cho nước này." })))];
     }
 
-    // ---- số nguồn: đánh số theo thứ tự xuất hiện trên trang
+    // ---- nguồn: đánh số theo thứ tự xuất hiện trên trang
     const refNo = new Map();
-    const refOf = { ...Object.fromEntries((p.prices || []).map((row) => [row.id, row.ref])), ...pr.refs };
+    const refOf = { ...Object.fromEntries([...(p.prices || []), ...(p.service_prices || [])].map((row) => [row.id, row.ref])), ...pr.refs };
     const registerRef = (id) => { if (refOf[id] && !refNo.has(id)) refNo.set(id, refNo.size + 1); };
     const cite = (id) => {
       const r = refOf[id];
@@ -930,72 +1201,137 @@
       return h("button", { type: "button", class: "cite", title: r.title, "aria-label": "Mở nguồn " + n + ": " + r.title, onclick: () => openStory(r.week, id) }, "[" + n + "]");
     };
     const pointText = (pt) => [pt.text, " ", pt.sources.map(cite),
-      pt.sources.some((id) => pr.refs[id]) ? null : h("span", { class: "hint", text: "Nguồn chưa khả dụng." })];
+      pt.sources.some((id) => refOf[id]) ? null : h("span", { class: "hint", text: "Nguồn chưa khả dụng." })];
     const rowName = (pt) => pt.name || pr.refs[pt.sources.find((id) => pr.refs[id])]?.title || "Chưa rõ tên";
-    // Mục cũ lấy tiêu đề tin làm tên (“Bài viết về …”): vẫn hiện nhưng đánh dấu là tiêu đề, không phải tên riêng.
     const nameCell = (pt, label = rowName(pt)) => GENERIC_NAME.test(rowName(pt))
       ? h("span", { class: "profile-generic", title: "Chưa có tên riêng; đang hiện tiêu đề tin" }, label) : label;
     const seenOf = (pt) => pt.last_seen || pt.sources.map((id) => pr.refs[id]?.week).filter(Boolean).sort().at(-1);
+    const placeOf = (pt) => (pt.context || "").replace(/^[^:]+:\s*/, "");
+    const clip = (text, n) => (text.length > n ? text.slice(0, n - 1).replace(/\s+\S*$/, "") + "…" : text);
+    const SEC = { services: "Dịch vụ ở cữ & giá", policy: "Chính sách & hỗ trợ của nhà nước", practices: "Tập tục & nhu cầu của người mẹ", products: "Sản phẩm & công nghệ" };
+    const pointsOf = (name) => pr.sections.find((sec) => sec.name === name)?.points || [];
     const catalogRows = pr.sections.flatMap((sec) => sec.points.map((pt) => ({ ...pt, section: sec.name })));
-    const policyRows = pr.sections.find((sec) => sec.name === "Chính sách & hỗ trợ của nhà nước")?.points || [];
+    const policyRows = mergeProfileRows(pointsOf(SEC.policy)).sort((a, b) => (seenOf(b) || "").localeCompare(seenOf(a) || ""));
+    const serviceRows = mergeProfileRows(pointsOf(SEC.services));
+    const productRows = mergeProfileRows(pointsOf(SEC.products)).sort((a, b) => (seenOf(b) || "").localeCompare(seenOf(a) || ""));
+    const scrollTo = (id) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
-    // ---- ô dữ kiện
-    const kpi = (label, value, note, target) => h("div", { class: "kpi" }, h("div", { class: "kpi-label", text: label }),
-      h("div", { class: "kpi-value tabular", text: value }), note ? h("div", { class: "hint" }, target ? link(...target, note) : note) : null);
-    const latestPolicy = policyRows.map(profileDate).filter(Boolean).sort().at(-1);
-    const prices = p.prices || [];
-    const priceKinds = prices.reduce((acc, row) => ({ ...acc, [row.kind]: (acc[row.kind] || 0) + 1 }), {});
-    const tiles = sheet(h("div", { class: "kpis profile-kpis" },
-      kpi("Tin trong kho", num(p.stats.total), `${num(p.stats.confinement)} tin ở cữ · ${num(p.stats.postpartum)} tin chăm sóc sau sinh`),
-      trend ? kpi(`Báo cáo tuần ${shortWeek(list.latest)}`, `${num(trend.latest)} tin · ${(trend.share ?? 0).toLocaleString("vi-VN")}%`,
-        trend.change == null ? "Chưa có tuần trước để so" : `${trend.change > 0 ? "+" : ""}${trend.change.toLocaleString("vi-VN")} điểm so với ${list.base_weeks.length} tuần trước`,
-        ["countries", { country: p.name }]) : kpi(`Báo cáo tuần ${shortWeek(list.latest)}`, "0 tin", "Không có tin trong báo cáo tuần này"),
-      kpi("Chính sách trong danh mục", num(policyRows.length), latestPolicy ? `Ghi nhận gần nhất ${vnDate(latestPolicy)}` : "Chưa ghi nhận chính sách nào"),
-      kpi("Câu nêu giá, mức hỗ trợ", num(prices.length), prices.length
-        ? `${num(priceKinds["Giá / phí"] || 0)} giá/phí · ${num(priceKinds["Hỗ trợ / giảm"] || 0)} hỗ trợ/giảm · từ ${num(new Set(prices.map((r) => r.id)).size)} tin`
-        : "Chưa có tin nào nêu số tiền")));
+    // Bảng giá dịch vụ: các tin cùng một mức giá và gói (một sự kiện được nhiều bài nhắc lại) gộp thành một dòng.
+    const servicePrices = [];
+    for (const row of p.service_prices || []) {
+      const key = row.amounts.join("|") + "|" + row.duration;
+      const same = servicePrices.find((x) => x.key === key);
+      if (same) same.more.push(row);
+      else servicePrices.push({ ...row, key, more: [] });
+    }
+    const facilityOf = (row) => serviceRows.find((pt) => pt.sources.includes(row.id) && pt.name && !GENERIC_NAME.test(pt.name));
+    const named = new Set([...serviceRows, ...productRows].filter((pt) => pt.name && !GENERIC_NAME.test(pt.name)).map((pt) => pt.name.toLowerCase()));
 
-    // ---- thay đổi trong 4 tuần (thay cho “Điểm nổi bật”): chính sách luôn được giữ, mục dịch vụ không nêu giá bị bỏ qua
+    // ---- 4 ô dữ kiện
+    const kpi = (label, value, note) => h("div", { class: "kpi" }, h("div", { class: "kpi-label", text: label }),
+      h("div", { class: "kpi-value tabular", text: value }), note ? h("div", { class: "kpi-note" }, note) : null);
+    const latestPrice = servicePrices.find((row) => row.duration) || servicePrices[0];
+    const support = pr.support;
+    const tiles = h("div", { class: "kpis profile-kpis" },
+      latestPrice ? kpi("Giá gần nhất được nêu", latestPrice.amounts.join(" · "),
+        [[latestPrice.duration, vnDate(latestPrice.date)].filter(Boolean).join(" · "), " ", cite(latestPrice.id),
+          h("span", { class: "muted", text: ` · ${num(p.service_prices.length)} câu nêu giá` })])
+        : kpi("Giá dịch vụ được nêu", "—", "Chưa có tin nêu giá dịch vụ"),
+      support ? kpi("Hỗ trợ của nhà nước", "Tối đa " + support.amount, [`${num(support.places)} nơi có mức hỗ trợ `, cite(support.source)])
+        : kpi("Hỗ trợ của nhà nước", policyRows.length ? `${num(policyRows.length)} chính sách` : "—",
+          policyRows.length ? "Chưa nêu mức hỗ trợ" : "Chưa ghi nhận chính sách nào"),
+      trend ? kpi(`Tin tuần ${shortWeek(list.latest)}`, `${num(trend.latest)} · ${(trend.share ?? 0).toLocaleString("vi-VN")}%`,
+        link("countries", { country: p.name }, trend.change == null ? "Xem xu hướng"
+          : `${trend.change > 0 ? "+" : ""}${trend.change.toLocaleString("vi-VN")} điểm so với ${list.base_weeks.length} tuần trước`))
+        : kpi(`Tin tuần ${shortWeek(list.latest)}`, "0", "Không có tin trong báo cáo tuần này"),
+      kpi("Cơ sở, thương hiệu được nhắc", num(named.size),
+        named.size ? h("button", { type: "button", class: "linkish", onclick: () => scrollTo("profile-services") }, "xem danh sách") : "Chưa có tên riêng trong danh mục"));
+
+    // ---- thay đổi trong 4 tuần: mỗi mục một dòng
     const since = daysBefore(p.stats.last, PROFILE_RECENT_DAYS - 7);
-    const isPolicy = (pt) => pt.section === "Chính sách & hỗ trợ của nhà nước";
+    const isPolicy = (pt) => pt.section === SEC.policy;
     const recent = mergeProfileRows(catalogRows.filter((pt) => profileDate(pt) >= since && !NO_PRICE.test(pt.text)))
-      .sort((a, b) => (isPolicy(b) - isPolicy(a)) || profileDate(b).localeCompare(profileDate(a))).slice(0, 8)
+      .sort((a, b) => (isPolicy(b) - isPolicy(a)) || profileDate(b).localeCompare(profileDate(a))).slice(0, 6)
       .sort((a, b) => profileDate(b).localeCompare(profileDate(a)));
-    const changes = sheet(h("div", { class: "section-head" }, h("h2", { text: "Thay đổi trong 4 tuần" }),
-      h("p", { text: `Mục mới hoặc có cập nhật từ ${vnDate(since)}` })),
-      recent.length ? h("ol", { class: "profile-timeline" }, recent.map((pt) => h("li", null,
-        h("span", { class: "profile-timeline-date tabular", text: shortWeek(profileDate(pt)) }),
-        h("div", null, h("div", { class: "profile-timeline-head" }, h("span", { class: "chip", text: pt.section }),
-          pt.status ? h("span", { class: "chip accent", text: pt.status }) : null, h("strong", null, nameCell(pt)),
-          pt.context ? h("span", { class: "hint", text: pt.context }) : null),
-          h("p", null, pointText(pt))))))
-        : h("p", { class: "muted", text: "Không có mục mới trong 4 tuần gần nhất." }));
-
-    // ---- giá và mức hỗ trợ trong tin
-    const priceKindsOrder = Object.keys(priceKinds);
-    const priceBody = h("tbody");
-    const priceMore = h("button", { type: "button", class: "button" }, "Xem thêm");
-    let priceShown = 10;
-    let priceKind = "all";
-    const drawPrices = () => {
-      const rows = prices.filter((row) => priceKind === "all" || row.kind === priceKind);
-      priceBody.replaceChildren(...rows.slice(0, priceShown).map((row) => h("tr", null,
-        h("td", { class: "tabular" }, vnDate(row.date)),
-        h("td", null, h("span", { class: "chip", text: row.kind })),
-        h("th", { scope: "row", class: "tabular" }, row.amounts.join(" · "), row.duration ? h("div", { class: "hint", text: row.duration }) : null),
-        h("td", null, row.text, " ", cite(row.id), h("div", { class: "hint", text: row.ref.title })))));
-      priceMore.hidden = priceShown >= rows.length;
+    const chipOf = (pt) => pt.section === SEC.policy ? (/^(đề xuất|dự thảo|dự kiến)/i.test(pt.status || "") ? ["", "Đề xuất"] : ["good", "Chính sách"])
+      : pt.section === SEC.services ? (pt.amounts?.length ? ["accent", "Giá"] : ["", "Dịch vụ"])
+      : pt.section === SEC.products ? ["", "Sản phẩm"] : ["", "Nhu cầu"];
+    const lineOf = (pt) => {
+      const place = placeOf(pt);
+      const name = GENERIC_NAME.test(rowName(pt)) ? null : rowName(pt);
+      const head = name ? name + (place ? ` (${place})` : "") : null;
+      const tail = pt.amounts?.length ? pt.amounts.join(" · ") : clip(pt.text, head ? 90 : 130);
+      return head ? `${head}: ${tail}` : tail;
     };
-    priceMore.addEventListener("click", () => { priceShown += 10; drawPrices(); });
-    drawPrices();
-    const priceSheet = sheet(h("div", { class: "section-head" }, h("h2", { text: "Giá và mức hỗ trợ trong tin" }),
-      priceKindsOrder.length > 1 ? h("select", { "aria-label": "Lọc theo loại số tiền", onchange: (e) => { priceKind = e.target.value; priceShown = 10; drawPrices(); } },
-        h("option", { value: "all", text: "Mọi loại" }), priceKindsOrder.map((k) => h("option", { value: k, text: `${k} (${num(priceKinds[k])})` }))) : null),
-      h("p", { class: "hint", text: "Câu có số tiền trong tóm tắt và thông số đã kiểm chứng, tin mới nhất trước. Số giữ nguyên như trong tin, không quy đổi." }),
-      prices.length ? [h("div", { class: "table-scroll" }, h("table", { class: "data profile-table profile-prices", "aria-label": "Giá và mức hỗ trợ" },
-        h("thead", null, h("tr", null, ["Ngày", "Loại", "Số tiền", "Câu trong tin"].map((text) => h("th", { scope: "col", text })))), priceBody)), priceMore]
-        : h("p", { class: "muted", text: `Chưa có tin nào về ${p.name} nêu số tiền.` }));
-    // ---- danh mục theo nhóm
+    const changes = sheet(h("h2", { class: "card-title", text: "Thay đổi trong 4 tuần" }),
+      recent.length ? h("ol", { class: "profile-changes" }, recent.map((pt) => {
+        const [tone, label] = chipOf(pt);
+        return h("li", null, h("span", { class: "profile-changes-date tabular", text: shortWeek(profileDate(pt)) }),
+          h("span", { class: `chip ${tone}`, text: label }),
+          h("span", { class: "profile-changes-text", title: pt.text }, lineOf(pt), " ", pt.sources.slice(0, 2).map(cite)));
+      })) : h("p", { class: "muted", text: `Không có mục mới từ ${vnDate(since)}.` }));
+
+    // ---- 4 khung cùng cỡ: 5 dòng tiêu biểu; "Xem tất cả" ở góc trên phải mở danh sách đầy đủ trong khung bên phải
+    const CARD_ROWS = 5;
+    const card = (title, total, rows, drawerTitle, drawerBody, empty) => {
+      const more = total > CARD_ROWS ? h("button", { type: "button", class: "linkish profile-card-more",
+        "aria-label": `Xem tất cả ${num(total)} mục: ${title}`, onclick: () => openDrawer(drawerTitle, drawerBody()) }, `Xem tất cả (${num(total)})`) : null;
+      return sheet(h("div", { class: "profile-card-head" }, h("h2", { class: "card-title", text: title }), more),
+        rows.length ? h("ul", { class: "profile-card-rows" }, rows.slice(0, CARD_ROWS)) : h("p", { class: "muted", text: empty }));
+    };
+    const cardRow = (main, side, title) => h("li", { title }, h("span", { class: "profile-card-main" }, main), h("span", { class: "profile-card-side tabular" }, side));
+    const drawerItem = (head, meta, body) => h("li", null, h("div", { class: "drawer-item-head" }, head),
+      meta ? h("p", { class: "hint", text: meta }) : null, body ? h("p", null, body) : null);
+    const drawerList = (items) => h("ul", { class: "drawer-list" }, items);
+    const goClosing = (page, params, label) => h("a", { href: "#", onclick: (e) => { e.preventDefault(); closeDrawer(); go(page, params); } }, label);
+
+    // Dịch vụ và giá
+    const serviceLabel = (row) => {
+      const facility = facilityOf(row);
+      return facility ? [facility.name, placeOf(facility) ? h("span", { class: "muted", text: " · " + placeOf(facility) }) : null]
+        : h("span", { class: "profile-generic", text: row.ref.title });
+    };
+    const noPriceServices = serviceRows.filter((pt) => !pt.amounts?.length);
+    const servicesCard = card("Dịch vụ và giá", servicePrices.length,
+      servicePrices.map((row) => cardRow(serviceLabel(row), [row.duration ? h("span", { class: "muted", text: row.duration + " · " }) : null, row.amounts.join(" · "), " ", cite(row.id)],
+        row.ref.title)),
+      `Dịch vụ và giá · ${p.name}`, () => [
+        h("p", { class: "hint", text: "Số giữ nguyên như trong tin, không quy đổi; bỏ các câu về bảo hiểm, thuế, khảo sát. Các tin nêu cùng mức giá và gói gộp một dòng." }),
+        drawerList(servicePrices.map((row) => drawerItem([serviceLabel(row), " ", cite(row.id), row.more.map((m) => cite(m.id))],
+          [row.amounts.join(" · "), row.duration, vnDate(row.date), row.more.length ? `${num(row.more.length + 1)} tin` : null].filter(Boolean).join(" · "), row.text))),
+        noPriceServices.length ? h("section", null, h("h3", { text: `Dịch vụ không nêu giá (${num(noPriceServices.length)})` }),
+          drawerList(noPriceServices.map((pt) => drawerItem([nameCell(pt), " ", pt.sources.map(cite)], [placeOf(pt), vnDate(seenOf(pt))].filter(Boolean).join(" · "), pt.text)))) : null,
+      ], "Chưa có tin nào nêu giá dịch vụ.");
+    servicesCard.querySelector("h2").id = "profile-services";
+
+    // Chính sách và hỗ trợ
+    const policyStatus = (pt) => pt.status ? h("span", { class: `chip ${chipOf({ ...pt, section: SEC.policy })[0]}`, text: pt.status }) : null;
+    const policyCard = card("Chính sách và hỗ trợ", policyRows.length,
+      policyRows.map((pt) => cardRow([h("strong", { text: (placeOf(pt) || "Chưa rõ nơi") + " · " }), rowName(pt), pt.amounts?.length ? ": " + pt.amounts.join(" · ") : null, " ", cite(pt.sources[0])],
+        policyStatus(pt) || h("span", { class: "muted", text: "—" }), pt.text)),
+      `Chính sách và hỗ trợ · ${p.name}`, () => drawerList(policyRows.map((pt) => drawerItem(
+        [h("strong", { text: rowName(pt) }), " ", policyStatus(pt), " ", pt.sources.map(cite)],
+        [placeOf(pt), pt.amounts?.join(" · "), vnDate(seenOf(pt))].filter(Boolean).join(" · "), pt.text))),
+      `Chưa có chính sách nào trong danh mục, đã rà ${num(pr.inputs)} tin.`);
+
+    // Người mẹ quan tâm
+    const demand = p.demand || [];
+    const demandParams = (d) => ({ period: "all", country: p.name, dimension: "Nhu cầu khách hàng", theme: d.key });
+    const demandCard = card("Người mẹ quan tâm", demand.length,
+      demand.map((d) => cardRow(link("report", demandParams(d), d.name), num(d.value), `${num(d.value)} trong ${num(p.demand_total || 0)} tin “Nhu cầu khách hàng”`)),
+      `Người mẹ quan tâm · ${p.name}`, () => [
+        h("p", { class: "hint", text: `Chủ đề của ${num(p.demand_total || 0)} tin “Nhu cầu khách hàng”; một tin có thể thuộc nhiều chủ đề. Mỗi dòng mở danh sách tin.` }),
+        h("ul", { class: "profile-counts" }, demand.map((d) => h("li", null, goClosing("report", demandParams(d), d.name), h("span", { class: "tabular", text: num(d.value) })))),
+      ], "Chưa có tin nhu cầu khách hàng khớp chủ đề.");
+
+    // Sản phẩm
+    const productsCard = card("Sản phẩm", productRows.length,
+      productRows.map((pt) => cardRow([nameCell(pt), " ", cite(pt.sources[0])], pt.amounts?.length ? pt.amounts[0] : h("span", { class: "muted", text: "—" }), pt.text)),
+      `Sản phẩm · ${p.name}`, () => drawerList(productRows.map((pt) => drawerItem([h("strong", null, nameCell(pt)), " ", pt.sources.map(cite)],
+        [placeOf(pt), pt.amounts?.join(" · "), vnDate(seenOf(pt))].filter(Boolean).join(" · "), pt.text))),
+      "Chưa có sản phẩm nào trong danh mục.");
+
+    // ---- chân trang: các phần mở thêm (danh mục đầy đủ, câu nêu số tiền, nguồn, thông tin kho, biên tập)
     const rowsTable = (name, points) => h("table", { class: "data profile-table", "aria-label": name },
       h("thead", null, h("tr", null, ["Tên", "Nội dung", "Ghi nhận gần nhất"].map((text) => h("th", { scope: "col", text })))),
       h("tbody", null, points.map((pt) => {
@@ -1015,47 +1351,37 @@
           h("td", null, version(pt), merged, revisions),
           h("td", null, h("span", { class: "profile-date-label" }, "Ghi nhận gần nhất · "), vnDate(seenOf(pt))));
       })));
-    const policyTable = (points) => h("table", { class: "data profile-table profile-policy", "aria-label": "Chính sách và hỗ trợ" },
-      h("thead", null, h("tr", null, ["Nơi", "Nội dung", "Mức hỗ trợ", "Trạng thái", "Ghi nhận"].map((text) => h("th", { scope: "col", text })))),
-      h("tbody", null, points.map((pt) => h("tr", null,
-        h("th", { scope: "row" }, (pt.context || "").replace(/^[^:]+:\s*/, "") || "Toàn quốc / chưa rõ",
-          h("div", { class: "hint" }, nameCell(pt))),
-        h("td", null, pointText(pt)),
-        h("td", { class: "tabular" }, pt.amounts?.length ? pt.amounts.join(" · ") : "—"),
-        h("td", null, pt.status ? h("span", { class: `chip ${/^(đề xuất|dự thảo|dự kiến)/i.test(pt.status) ? "" : "good"}`, text: pt.status }) : "—"),
-        h("td", null, h("span", { class: "profile-date-label" }, "Ghi nhận · "), vnDate(seenOf(pt)))))));
-    const sections = pr.sections.map((sec) => {
-      const services = sec.name === "Dịch vụ ở cữ & giá";
-      const rows = mergeProfileRows(sec.points).sort((a, b) => (seenOf(b) || "").localeCompare(seenOf(a) || ""));
-      const priced = services ? rows.filter((pt) => !NO_PRICE.test(pt.text)) : rows;
-      const noPrice = services ? rows.filter((pt) => NO_PRICE.test(pt.text)) : [];
-      return h("section", { class: "profile-sec", id: "sec-" + sec.name },
-        h("h3", { text: `${sec.name} (${num(rows.length)})` }),
-        rows.length ? null : h("p", { class: "muted", text: sec.name === "Chính sách & hỗ trợ của nhà nước"
-          ? `Chưa có chính sách nào trong danh mục, đã rà ${num(pr.inputs)} tin.` : "Chưa có mục nào trong danh mục." }),
-        priced.length ? (sec.name === "Chính sách & hỗ trợ của nhà nước" ? policyTable(priced) : rowsTable(sec.name, priced)) : null,
-        noPrice.length ? h("details", { class: "profile-disclosure profile-noprice" },
-          h("summary", null, `${num(noPrice.length)} mục nhắc dịch vụ nhưng không nêu giá`), rowsTable(sec.name + " · không nêu giá", noPrice)) : null);
-    });
-    const catalogue = sheet(h("div", { class: "section-head" }, h("h2", { text: "Danh mục" }),
-      h("p", { text: `${num(pr.sections.reduce((n, sec) => n + mergeProfileRows(sec.points).length, 0))} mục từ ${num(pr.inputs)} tin đã rà. Mỗi mục có nguồn bấm được; bấm tên để xem lịch sử thay đổi (nếu có)` })),
-      h("nav", { class: "profile-jump", "aria-label": "Các nhóm trong danh mục" }, pr.sections.map((sec) =>
-        h("button", { type: "button", class: "chip", onclick: () => document.getElementById("sec-" + sec.name)?.scrollIntoView({ behavior: "smooth", block: "start" }) },
-          `${sec.name} · ${num(mergeProfileRows(sec.points).length)}`))),
-      ...sections, pr.gaps ? h("section", { class: "profile-sec" }, h("h3", { text: "Dữ liệu còn thiếu" }), h("p", { class: "hint", text: pr.gaps })) : null);
-
-    // ---- cột phải
-    const themes = p.themes.length ? chartCard("Chủ đề nhiều nhất", null, (box) => Charts.bars(box, { items: p.themes, colorIndex: 1, source: "Nguồn: từ khóa trên tiêu đề và tóm tắt", summary: "Chủ đề" })) : null;
-    const dims = chartCard("Cơ cấu tin trong kho", null, (box) => Charts.donut(box, { items: p.dimensions, source: "Nguồn: cột “Chiều thông tin”", summary: "Chiều thông tin" }));
+    const catalogueCount = pr.sections.reduce((n, sec) => n + mergeProfileRows(sec.points).length, 0);
+    const cataloguePanel = h("div", null,
+      h("p", { class: "hint", text: `${num(catalogueCount)} mục từ ${num(pr.inputs)} tin đã rà. Bấm tên để xem lịch sử thay đổi (nếu có).` }),
+      pr.sections.map((sec) => {
+        const rows = mergeProfileRows(sec.points).sort((a, b) => (seenOf(b) || "").localeCompare(seenOf(a) || ""));
+        return h("section", { class: "profile-sec", id: "sec-" + sec.name }, h("h3", { text: `${sec.name} (${num(rows.length)})` }),
+          rows.length ? rowsTable(sec.name, rows) : h("p", { class: "muted", text: "Chưa có mục nào." }));
+      }),
+      pr.gaps ? h("section", { class: "profile-sec" }, h("h3", { text: "Dữ liệu còn thiếu" }), h("p", { class: "hint", text: pr.gaps })) : null);
+    const prices = p.prices || [];
+    const pricesPanel = h("div", null,
+      h("p", { class: "hint", text: "Mọi câu có số tiền trong tóm tắt và thông số đã kiểm chứng (25 câu mới nhất), gồm cả hỗ trợ và ngân sách. Số giữ nguyên như trong tin." }),
+      prices.length ? h("div", { class: "table-scroll" }, h("table", { class: "data profile-table profile-prices", "aria-label": "Câu nêu số tiền" },
+        h("thead", null, h("tr", null, ["Ngày", "Loại", "Số tiền", "Câu trong tin"].map((text) => h("th", { scope: "col", text })))),
+        h("tbody", null, prices.map((row) => h("tr", null, h("td", { class: "tabular" }, vnDate(row.date)), h("td", null, h("span", { class: "chip", text: row.kind })),
+          h("th", { scope: "row", class: "tabular" }, row.amounts.join(" · "), row.duration ? h("div", { class: "hint", text: row.duration }) : null),
+          h("td", null, row.text, " ", cite(row.id), h("div", { class: "hint", text: row.ref.title })))))))
+        : h("p", { class: "muted", text: "Chưa có câu nào nêu số tiền." }));
+    const factsPanel = h("div", null,
+      h("p", { class: "hint", text: "Từ tuần " + vnDate(p.stats.first) + " đến tuần " + vnDate(p.stats.last) + ". Một tin có thể thuộc cả hai phạm vi." }),
+      h("dl", { class: "facts" }, [
+        ["Tin ở cữ", num(p.stats.confinement)], ["Tin chăm sóc sau sinh", num(p.stats.postpartum)],
+        ["Thuật ngữ địa phương", p.terms.join(" · ") || "—"], ["Ngôn ngữ tìm kiếm", p.language || "—"],
+      ].map(([k, v]) => h("div", null, h("dt", { text: k }), h("dd", { text: v })))),
+      h("div", { class: "profile-dims" }, chartCard("Cơ cấu tin trong kho", null, (box) => Charts.donut(box, { items: p.dimensions, source: "Nguồn: cột “Chiều thông tin”", summary: "Chiều thông tin" }))));
 
     const readerRefs = [...refNo.keys()];  // nguồn của phần người đọc; tin chờ biên tập không vào danh sách nguồn
-    // ---- phần biên tập: chỉ admin
-    let editor = null;
+    let editorPanel = null;
     if (admin) {
-      const pendingCount = pr.pending.length;
       let reviewPanel = null;
-      if (pendingCount) {
-        pr.pending.forEach((item) => item.sources.forEach(registerRef));
+      if (pr.pending.length) {
         const filter = h("select", { "aria-label": "Lọc tin chờ theo nhóm" },
           h("option", { value: "all", text: "Mọi nhóm" }),
           pr.sections.map(({ name }) => h("option", { value: name, text: name })),
@@ -1067,7 +1393,7 @@
         let shown = 0;
         const showMore = () => {
           for (const item of visible.slice(shown, shown + 12)) {
-            const title = pr.refs[item.sources[0]]?.title || item.name || "Tin chưa xác định";
+            const title = refOf[item.sources[0]]?.title || item.name || "Tin chưa xác định";
             const handle = h("button", { type: "button", class: "linkish", onclick: () => {
               const form = profileReviewForm(item, pr, catalogRows, build);
               handle.after(form);
@@ -1091,35 +1417,45 @@
         };
         filter.addEventListener("change", filterPending);
         filterPending();
-        reviewPanel = h("details", { class: "profile-sec profile-disclosure profile-review", open: profileReviewCountry === country,
-          ontoggle: (e) => { if (e.currentTarget.open) profileReviewCountry = country;
-            else if (profileReviewCountry === country) profileReviewCountry = null; } },
-        h("summary", null, "Chờ xác nhận (" + num(pendingCount) + ")"),
-        h("p", { class: "hint", text: "Các tin chưa đủ căn cứ để tự thêm hoặc gộp vào danh mục." }), filter, results, more);
+        reviewPanel = h("div", { class: "profile-sec profile-review" },
+          h("p", { class: "hint", text: `${num(pr.pending.length)} tin chưa đủ căn cứ để tự thêm hoặc gộp vào danh mục.` }), filter, results, more);
       }
       const btn = h("button", { type: "button", class: "button primary profile-update", onclick: (e) => build(e.currentTarget) }, "Cập nhật hồ sơ");
-      editor = sheet(h("div", { class: "section-head" }, h("h2", { text: "Biên tập hồ sơ" }), btn),
-        h("p", { class: "hint", text: `Chỉ quản trị viên thấy phần này. Đã rà ${num(pr.inputs)} tin` + (pr.stale ? " · có tin mới chưa rà." : ".") }),
+      editorPanel = h("div", null, h("div", { class: "section-head" }, h("p", { class: "hint", text: `Đã rà ${num(pr.inputs)} tin` + (pr.stale ? " · có tin mới chưa rà." : ".") }), btn),
         h("p", { class: "hint", role: "status", text: profileNotice?.country === country ? profileNotice.text : "" }), err,
         reviewPanel || h("p", { class: "muted", text: "Không có tin chờ xác nhận." }));
     }
+    const refsPanel = h("ol", { class: "profile-refs" }, readerRefs.map((id) => {
+      const r = refOf[id];
+      return h("li", null, h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, id) }, r.title + " · tuần " + shortWeek(r.week)));
+    }));
 
-    // ---- nguồn và thông tin kho (đánh số sau khi mọi trích dẫn trên trang đã được đăng ký)
-    const refs = readerRefs.length ? h("details", { class: "profile-disclosure" }, h("summary", null, "Nguồn (" + num(readerRefs.length) + ")"),
-      h("ol", { class: "profile-refs" }, readerRefs.map((id) => {
-        const r = pr.refs[id];
-        return h("li", null, h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, id) }, r.title + " · tuần " + shortWeek(r.week)));
-      }))) : null;
-    const facts = h("details", { class: "profile-disclosure" }, h("summary", null, "Thông tin kho và từ khóa"),
-      h("p", { class: "hint", text: "Từ tuần " + vnDate(p.stats.first) + " đến tuần " + vnDate(p.stats.last) + ". Một tin có thể thuộc cả hai phạm vi." }),
-      h("dl", { class: "facts" }, [
-        ["Tin ở cữ", num(p.stats.confinement)], ["Tin chăm sóc sau sinh", num(p.stats.postpartum)],
-        ["Thuật ngữ địa phương", p.terms.join(" · ") || "—"], ["Ngôn ngữ tìm kiếm", p.language || "—"],
-      ].map(([k, v]) => h("div", null, h("dt", { text: k }), h("dd", { text: v })))));
-    const footer = sheet(h("div", { class: "profile-footer" }, refs, facts));
+    const panels = [
+      ["refs", `Nguồn (${num(readerRefs.length)})`, "ti-list", refsPanel],
+      ["catalogue", `Danh mục đầy đủ (${num(catalogueCount)})`, "ti-table", cataloguePanel],
+      ["prices", `Câu nêu số tiền (${num(prices.length)})`, "ti-coin", pricesPanel],
+      ["facts", "Thông tin kho", "ti-database", factsPanel],
+      ...(editorPanel ? [["editor", `Biên tập hồ sơ · ${num(pr.pending.length)} tin chờ`, "ti-edit", editorPanel]] : []),
+    ];
+    // Chân trang: một hàng nút trong khung kính; mỗi nút mở phần tương ứng ở khung bên phải
+    const WIDE = new Set(["catalogue", "prices", "editor"]);
+    const openPanel = (key) => {
+      const [, label, , body] = panels.find(([k]) => k === key);
+      openDrawer(`${label} · ${p.name}`, body);
+      drawer.classList.toggle("drawer-wide", WIDE.has(key));
+    };
+    const footerLinks = (list) => list.map(([key, label]) => h("button", { type: "button", class: "linkish", "aria-haspopup": "dialog", onclick: () => openPanel(key) }, label));
+    const reader = panels.filter(([key]) => key !== "editor");
+    const footer = h("footer", { class: "sheet glass profile-foot" },
+      h("div", { class: "profile-foot-links" }, footerLinks(reader).flatMap((b, i) => (i ? [h("span", { class: "muted", "aria-hidden": "true", text: " · " }), b] : [b]))),
+      editorPanel ? h("div", null, footerLinks(panels.filter(([key]) => key === "editor"))) : null);
+    profileFooterReopen = profileFooterOpen && panels.some(([k]) => k === profileFooterOpen) ? ((key) => () => openPanel(key))(profileFooterOpen) : null;
+    profileFooterOpen = null;
 
-    return [head, tiles, bento(span(8, changes), stack(4, dims, themes)), evidence(priceSheet), evidence(catalogue),
-      footer, editor].filter(Boolean);
+    return [h("div", { class: "profile-page" },
+      head, tiles, changes,
+      h("div", { class: "profile-grid" }, evidence(servicesCard), evidence(policyCard), evidence(demandCard), evidence(productsCard)),
+      footer)];
   }
 
   function profileReviewForm(item, pr, catalogRows, build) {
@@ -1360,6 +1696,7 @@
       log.push(pending); paint(); input.value = "";
       try {
         const o = await post("/api/chat", { message: text, item: item ? item.id : null, item_title: item ? item.title : null,
+          item_week: item ? params.week : null,
           variant: kite.variant, conversation: kite.conv });
         if (o.intent === "item_question" || o.intent === "explain_rank") turn.item = item?.title;
         pending.pending = false; pending.data = o;
@@ -1389,8 +1726,8 @@
       item ? h("div", { class: "kite-context" }, h("span", { class: "chip accent" }, "Đang hỏi về tin"),
         h("button", { type: "button", class: "linkish", onclick: () => openStory(params.week, item.id, item.analysis) }, item.title),
         h("button", { type: "button", class: "linkish", onclick: () => go("kite") }, "Bỏ chọn tin")) : null);
-    const historyCard = sheet(h("div", { class: "section-head kite-hist-head" }, h("h2", { text: "History" }), clearBtn),
-      h("button", { type: "button", class: "button primary kite-new", onclick: startNewChat }, h("span", { "aria-hidden": "true", text: "+" }), "New chat"),
+    const historyCard = sheet(h("div", { class: "section-head kite-hist-head" }, h("h2", { text: "Lịch sử" }), clearBtn),
+      h("button", { type: "button", class: "button primary kite-new", onclick: startNewChat }, h("span", { "aria-hidden": "true", text: "+" }), "Cuộc trò chuyện mới"),
       histList, histErr);
     historyCard.classList.add("kite-history");
     paint(); paintHistory();
@@ -1398,16 +1735,20 @@
       h("p", { class: "hint", text: "Câu trả lời do AI viết từ các tin đã thu, có thể sai. Bấm số nguồn để đối chiếu với bài gốc trước khi dùng." })))];
   }
 
-  /* ================= Lịch cá nhân ================= */
+  /* ================= Lịch riêng (trước gọi Lịch cá nhân; đổi tên 04/12/2026) ================= */
   const DIGEST_FIELDS = {
     scopes: "Phạm vi", dimensions: "Chiều thông tin", source_groups: "Nhóm nguồn", platforms: "Nền tảng",
-    countries: "Quốc gia", themes: "Chủ đề", languages: "Ngôn ngữ",
+    countries: "Quốc gia", themes: "Chủ đề", languages: "Ngôn ngữ", watch: "Mục Theo dõi",
   };
   const DIGEST_DAYS = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ nhật"];
   const DIGEST_STATUS = {
     sent: "Đã gửi", empty: "Không có tin mới", pending: "Chờ gửi", sending: "Đang xác nhận gửi",
     retry: "Gmail lỗi, chờ thử lại", unknown: "Chưa rõ kết quả gửi", paused: "Đã dừng",
+    watch_unavailable: "Chưa gửi vì thiếu báo cáo Theo dõi",
   };
+  const digestRunLabel = (run) => [DIGEST_STATUS[run.status],
+    run.matched || !run.watch_count ? num(run.matched) + " tin mới" : null,
+    run.watch_count ? num(run.watch_count) + " thay đổi theo dõi" : null].filter(Boolean).join(" · ");
 
   function digestFiltersFromHash(raw) {
     try {
@@ -1422,6 +1763,7 @@
     if (filters.keywords?.length) parts.push("Từ khóa: " + filters.keywords.join(", "));
     if (filters.min_level) parts.push("Mức hữu ích từ " + filters.min_level);
     if (filters.exclude_flagged) parts.push("Bỏ tin bị cờ");
+    if (filters.watch_only) parts.push("Chỉ gửi thay đổi của mục Theo dõi");
     return parts.join(" · ") || "Tất cả tin đã xử lý";
   }
 
@@ -1440,10 +1782,10 @@
     };
     const toggle = (s) => change("toggle", s, !s.active);
     const disable = async (s) => {
-      if (await confirmBox("Tắt lịch theo dõi?", [h("p", { text: s.name })], "Tắt lịch")) await change("toggle", s, false);
+      if (await confirmBox("Tắt lịch riêng?", [h("p", { text: s.name })], "Tắt lịch")) await change("toggle", s, false);
     };
     const remove = async (s) => {
-      const ok = await confirmBox("Xoá lịch theo dõi?", [
+      const ok = await confirmBox("Xoá lịch riêng?", [
         h("p", { text: "Lịch “" + s.name + "” và lịch sử gửi của lịch này sẽ bị xoá." })], "Xoá lịch");
       if (ok) await change("delete", s);
     };
@@ -1460,7 +1802,7 @@
       h("option", { value: v, selected: params.owner === v }, v))) : null;
     const shown = params.owner && isAdmin ? d.subscriptions.filter((s) => s.owner_email === params.owner) : d.subscriptions;
     const listing = sheet(error, recipientFilter ? h("div", { class: "filters" }, recipientFilter) : null,
-      !shown.length ? h("div", { class: "empty" }, h("b", { text: "Chưa có lịch theo dõi" }),
+      !shown.length ? h("div", { class: "empty" }, h("b", { text: "Chưa có lịch riêng" }),
         params.owner && isAdmin ? "Chọn người nhận khác để xem lịch." : "Tạo lịch để chọn chủ đề và thời điểm nhận tin.") :
         h("div", { class: "table-scroll" }, h("table", { class: "data digest-table" },
           h("thead", null, h("tr", null, h("th", { text: "Lịch" }),
@@ -1472,11 +1814,11 @@
             isAdmin ? h("td", { text: s.owner_email }) : null,
             h("td", null, h("div", { text: DIGEST_DAYS[s.weekday] + " " + s.time }), statusChip(s)),
             h("td", null, s.last ? button(vnDate(s.last.period_key), () => go("subscriptions", { id: s.id, view: "runs" }), "linkish") : "—",
-              s.last ? h("div", { class: "cell-sub", text: DIGEST_STATUS[s.last.status] + " · " + num(s.last.matched) + " tin mới" }) : null),
+              s.last ? h("div", { class: "cell-sub", text: digestRunLabel(s.last) }) : null),
             h("td", null, h("div", { class: "head-tools" },
               button(s.active ? "Tắt" : "Bật", () => toggle(s), "linkish"),
               button("Xoá", () => remove(s), "linkish danger-link")))))))));
-    if (params.id && !item) return [head, sheet(h("p", { text: "Không tìm thấy lịch theo dõi." })), listing];
+    if (params.id && !item) return [head, sheet(h("p", { text: "Không tìm thấy lịch riêng." })), listing];
     if (item && params.view === "runs") {
       const runs = await api("/api/subscriptions/runs?id=" + item.id);
       const sentCount = runs.filter((r) => r.status === "sent").length;
@@ -1486,7 +1828,7 @@
         h("p", { class: "lede", text: sentCount + " kỳ đã gửi · " +
           num(runs.filter((r) => r.status === "sent").reduce((sum, r) => sum + r.items.length, 0)) + " tin" }),
         runs.length ? runs.map((r) => h("details", { class: "digest-run" },
-          h("summary", { text: "Tuần " + vnDate(r.period_key) + " · " + DIGEST_STATUS[r.status] + " · " + num(r.matched) + " tin mới" }),
+          h("summary", { text: "Tuần " + vnDate(r.period_key) + " · " + digestRunLabel(r) }),
           r.status === "sent" ? h("a", { class: "button", href: "/api/subscriptions/export?id=" + item.id + "&week=" + r.period_key },
             icon("download"), "Tải Excel") : null,
           r.items.length ? h("ul", null, r.items.map((s) => h("li", null, s.url ?
@@ -1514,6 +1856,7 @@
       [3, "3 · Cần biết ngay"]], seed.min_level || 0);
     const exclude = h("input", { type: "checkbox", checked: seed.exclude_flagged === true });
     const empty = h("input", { type: "checkbox", checked: item?.send_empty ?? true });
+    const watchOnly = h("input", { type: "checkbox", checked: seed.watch_only === true });
     const chips = {};
     const groups = Object.entries(DIGEST_FIELDS).map(([key, label]) => {
       const count = h("span", { class: "muted" });
@@ -1534,9 +1877,10 @@
       draft.keywords = keywords.value.split(",").map((v) => v.trim()).filter(Boolean);
       draft.min_level = Number(level.value);
       draft.exclude_flagged = exclude.checked;
+      draft.watch_only = watchOnly.checked;
       return draft;
     };
-    const week = select(d.weeks.map((v) => [v, "Tuần " + vnDate(v)]), params.week || d.weeks[0]);
+    const week = select([["", "Kỳ gần nhất"], ...d.weeks.map((v) => [v, "Tuần " + vnDate(v)])], params.week || "");
     week.setAttribute("aria-label", "Tuần xem trước");
     const results = h("div", { "aria-live": "polite", class: "digest-preview" });
     let pending, version = 0;
@@ -1553,10 +1897,16 @@
           });
           if (request !== version) return;
           if (!p.available) {
-            results.replaceChildren(h("p", { class: "muted", text: "Chưa có báo cáo tuần để xem trước." }));
+            const text = p.missing === "watch" ? "Chưa có báo cáo Theo dõi đã sàng lọc để xem trước."
+              : "Chưa có báo cáo tuần để xem trước.";
+            results.replaceChildren(h("p", { class: "muted", text }));
             return;
           }
-          results.replaceChildren(h("p", { class: "digest-total", text: num(p.matched) + " tin khớp" }),
+          const watchBlock = selectedFilters.watch.length ? [h("p", { class: "digest-total", text: num(p.watch) + " thay đổi trong mục Theo dõi" }),
+            p.watch_events.length ? h("ul", { class: "drawer-list" }, p.watch_events.map((e) => watchEventItem(e, true)))
+              : h("p", { class: "muted", text: "Lịch theo dõi chưa ghi thay đổi nào của các mục đã chọn trong tuần này." })] : [];
+          if (selectedFilters.watch_only) { results.replaceChildren(...watchBlock); return; }
+          results.replaceChildren(...watchBlock, h("p", { class: "digest-total", text: num(p.matched) + " tin khớp" }),
             ...(p.stories.length ? [h("ol", null, p.stories.map((s) => h("li", null,
               button(s.title, () => openStory(p.week, s.id, s.analysis), "linkish"),
               h("div", { class: "cell-sub", text: [countryLabel(s.country), ...s.platforms].filter(Boolean).join(" · ") }))))] : []),
@@ -1591,7 +1941,8 @@
       h("div", { class: "digest-timing" }, wrap("Ngày trong tuần", weekday), wrap("Giờ Việt Nam", time), wrap("Số tin tối đa", max)),
       h("fieldset", { class: "digest-filters", oninput: refresh }, h("legend", { text: "Bộ lọc tin" }), groups,
         wrap("Từ khóa, mỗi cụm cách nhau bằng dấu phẩy", keywords), wrap("Mức hữu ích tối thiểu", level),
-        h("label", { class: "digest-check" }, exclude, "Bỏ tin bị cờ quảng cáo trá hình hoặc kiêng cữ dân gian")),
+        h("label", { class: "digest-check" }, exclude, "Bỏ tin bị cờ quảng cáo trá hình hoặc kiêng cữ dân gian"),
+        h("label", { class: "digest-check" }, watchOnly, "Chỉ gửi thay đổi của mục Theo dõi (không kèm tin báo cáo)")),
       h("label", { class: "digest-check" }, empty, "Gửi email cả khi không có tin mới"),
       h("div", { class: "head-tools" }, save, button("Huỷ", () => go("subscriptions")),
         item ? button("Gửi thư cho tôi", sendTest) : null,
@@ -1800,7 +2151,7 @@
     };
     const picker = h("input", { type: "file", accept: ".xlsx", hidden: true,
       onchange: (e) => { const file = e.target.files[0]; e.target.value = ""; if (file) importExcel(file); } });
-    const upload = h("button", { type: "button", class: "button", "aria-describedby": "recipient-excel-hint", onclick: () => picker.click() }, "Tải file Excel lên");
+    const upload = h("button", { type: "button", class: "button", onclick: () => picker.click() }, "Tải file Excel lên");
     const table = sheet(h("div", { class: "section-head" }, h("h2", { text: "Người nhận" }), h("p", { text: "Chỉ nhận địa chỉ @gmail.com. Mỗi địa chỉ nhận một lần cho mỗi tuần." })),
       h("div", { class: "table-scroll" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, h("th", { text: "Địa chỉ" }), h("th", { text: "Nhận báo cáo" }), h("th", { text: "Lần gửi gần đây" }), h("th", null, h("span", { class: "sr", text: "Thao tác" })))),
@@ -1810,10 +2161,211 @@
           h("td", null, r.attempts.length ? r.attempts.slice(0, 3).map((a) => h("span", { class: `chip ${a.state === "sent" ? "good" : a.state === "failed" ? "bad" : ""}`, style: { marginRight: "6px" } }, `${a.run}: ${a.state}`)) : h("span", { class: "muted", text: "Chưa gửi lần nào" })),
           h("td", { class: "num" }, h("button", { type: "button", class: "button danger", onclick: async () => { if (await confirmBox("Xoá người nhận?", [h("p", null, "Bạn có chắc chắn muốn xoá ", h("b", { text: r.email }), " khỏi danh sách nhận báo cáo?"), h("p", { text: "Có thể thêm lại sau." })], "Xoá")) change({ email: r.email, remove: true }); } }, "Xóa"))))))),
       h("div", { class: "recipient-add" }, form, upload, picker),
-      h("p", { class: "hint", id: "recipient-excel-hint", text: "Nhập nhiều địa chỉ từ tệp .xlsx (tối đa 5 MB): đặt trong cột “Gmail” hoặc “Email”, mỗi địa chỉ một dòng. Hệ thống đọc mọi trang tính đang hiện." }),
       notice, err,
       h("p", { class: "hint source", style: { marginTop: "12px" }, text: "Nguồn: data/delivery.sqlite3 (recipients, send_attempts)" }));
     return [head, evidence(table)];
+  }
+
+  /* ================= Theo dõi (04/12/2026) ================= */
+  // Đối thủ và đơn vị cần theo dõi. Lịch theo dõi đọc website và mạng xã hội của từng đối tượng, ghi lại thay đổi
+  // có bằng chứng (giá, ưu đãi, nội dung, bài đăng). Chỉ dữ kiện, không nhận định (BRD 3.6).
+  const WATCH_LEVEL = { full: "good", partial: "warn", blocked: "bad" };
+  const WATCH_EVENT = { price_changed: "warn", price_added: "good", price_removed: "bad", link_error: "bad" };
+  let watchNotice = "";
+  let watchMeta = null; // phạm vi của lần tải trang Theo dõi gần nhất, cho form Sửa mở từ ngăn chi tiết
+  const watchLevelChip = (l) => h("span", { class: `chip ${WATCH_LEVEL[l.level] || ""}`, title: l.reason || l.level_label },
+    h("span", { class: "dot" }), l.label);
+  const watchEventChip = (e) => h("span", { class: `chip ${WATCH_EVENT[e.kind] || "accent"}` }, e.label);
+  function watchEventTime(e) {
+    if (e.published_at) return `Đăng ${vnTime(e.published_at)}`;
+    if (e.kind === "post_new" || e.kind === "content_new" || (e.kind === "offer_new" && !e.after)) {
+      return "Chưa rõ ngày đăng";
+    }
+    return `Phát hiện ${vnTime(e.detected_at)}`;
+  }
+  const watchEventItem = (e, withName) => h("li", null,
+    h("div", { class: "drawer-item-head" }, watchEventChip(e), " ", withName ? h("b", { text: e.target_name + " · " }) : null, e.title),
+    e.before || e.after ? h("p", { class: "watch-diff" }, e.before ? h("span", { class: "watch-before", text: e.before }) : null,
+      e.before && e.after ? " → " : null, e.after ? h("span", { text: e.after }) : null) : null,
+    e.summary ? h("p", { text: e.summary }) : null,
+    h("div", { class: "cell-sub" }, watchEventTime(e), e.url ? [" · ", h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, host(e.url))] : null));
+
+  async function watchPage(params) {
+    const d = await api("/api/watch");
+    watchMeta = { scopes: d.scopes };
+    const admin = me?.role === "admin";
+    const notice = h("p", { class: "hint import-notice", role: "status", text: watchNotice });
+    watchNotice = "";
+    const err = h("p", { class: "error", role: "alert" });
+    const run = d.last_run;
+    const runText = !run ? "Lịch theo dõi chưa chạy lượt nào." : run.status === "running" ? `Lịch theo dõi đang chạy từ ${vnTime(run.started_at)}.`
+      : `Lượt Lịch theo dõi gần nhất ${vnTime(run.finished_at || run.started_at)}${run.status === "ok" ? "" : `, ${num(run.summary.errors)} link lỗi`}.`;
+    const picker = h("input", { type: "file", accept: ".xlsx", hidden: true, onchange: (e) => {
+      const file = e.target.files[0]; e.target.value = ""; if (file) importWatch(file, notice, err);
+    } });
+    const head = sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("watch"),
+      h("p", { class: "lede", text: `Đối thủ và đơn vị cần theo dõi giá, dịch vụ, ưu đãi. ${runText}` })),
+      h("div", { class: "head-tools" },
+        admin ? h("button", { type: "button", class: "button primary", onclick: () => watchForm(null, d) }, "Thêm mới") : null,
+        admin ? h("button", { type: "button", class: "button", onclick: () => picker.click() }, "Nhập Excel") : null,
+        h("a", { class: "button", href: "/api/watch/template", download: "" }, "Tải file mẫu"), picker)),
+      h("div", { class: "kpis", style: { marginTop: "20px" } }, [
+        ["Đối tượng đang theo dõi", d.counts.active], ["Link", d.counts.links],
+        ["Link lấy được dữ liệu", d.counts.working], ["Thay đổi 14 ngày", d.counts.events_14d],
+      ].map(([l, v]) => h("div", { class: "kpi" }, h("div", { class: "kpi-label", text: l }), h("div", { class: "kpi-value tabular", text: num(v) })))),
+      notice, err);
+
+    const q = (params.q || "").toLowerCase();
+    const list = d.targets.filter((t) => !q || `${t.name} ${t.aliases.join(" ")} ${t.country} ${t.links.map((l) => l.url).join(" ")}`.toLowerCase().includes(q));
+    const setParams = (p) => go("watch", Object.assign({}, params, p));
+    const table = sheet(h("div", { class: "section-head" }, h("h2", { text: "Danh sách theo dõi" }),
+      h("p", { text: "Màu của link: xanh lấy được đầy đủ, vàng một phần, đỏ bị chặn hoặc lỗi, xám chưa kiểm hoặc chưa hỗ trợ." })),
+      d.targets.length ? [
+        h("div", { class: "filters" }, h("form", { class: "search", onsubmit: (e) => { e.preventDefault(); setParams({ q: e.target.q.value || null }); } }, icon("search"),
+          h("input", { name: "q", type: "search", value: params.q || "", placeholder: "Tên, tên gọi khác, link…", "aria-label": "Tìm trong Theo dõi" }))),
+        h("div", { class: "result-line" }, h("span", { text: `${num(list.length)} / ${num(d.targets.length)} đối tượng` })),
+        h("div", { class: "table-scroll" }, h("table", { class: "data watch-table" },
+          h("thead", null, h("tr", null, ["Đối tượng", "Link", "Thay đổi 14 ngày", "Thay đổi gần nhất", "Theo dõi"].map((t, i) => h("th", { class: i === 2 ? "num" : null, text: t })))),
+          h("tbody", null, list.map((t) => h("tr", { class: t.active ? null : "muted" },
+            h("td", null, h("button", { type: "button", class: "linkish cell-title", onclick: () => watchDrawer(t.id) }, t.name),
+              h("div", { class: "cell-sub", text: [t.country, t.aliases.join(", ")].filter(Boolean).join(" · ") || "—" })),
+            h("td", null, h("div", { class: "watch-links" }, t.links.length ? t.links.map(watchLevelChip) : h("span", { class: "muted", text: "Chưa có link" }))),
+            h("td", { class: "num", text: num(t.events_14d) }),
+            h("td", null, t.latest_event ? [h("div", { class: "watch-latest" }, watchEventChip(t.latest_event), " ", t.latest_event.title),
+              h("div", { class: "cell-sub", text: watchEventTime(t.latest_event) })] : h("span", { class: "muted", text: "Chưa có" })),
+            h("td", null, admin ? h("button", { type: "button", class: "toggle", role: "switch", "aria-checked": String(t.active), "aria-label": `Theo dõi ${t.name}`,
+              onclick: async () => { err.textContent = ""; try { await post("/api/watch", { action: "toggle", id: t.id, active: !t.active }); render(); } catch (e) { err.textContent = e.message; } } })
+              : h("span", { class: `chip ${t.active ? "good" : ""}` }, t.active ? "Đang theo dõi" : "Tạm dừng")))))))]
+        : h("div", { class: "empty" }, h("b", { text: "Chưa có đối tượng nào" }),
+          admin ? "Bấm Thêm mới, hoặc tải file mẫu, điền tên và link rồi Nhập Excel." : "Quản trị viên chưa thêm đối tượng nào."),
+      h("p", { class: "hint source", style: { marginTop: "12px" }, text: "Nguồn: data/watch.sqlite3 (watch_targets, watch_links)" }));
+
+    const recentEvents = d.events.slice(0, 5);
+    const remainingEvents = d.events.slice(5);
+    const feed = sheet(h("div", { class: "section-head" }, h("h2", { text: "Thay đổi gần đây" }),
+      remainingEvents.length ? h("button", { type: "button", class: "linkish nowrap", "aria-haspopup": "dialog",
+        onclick: () => openDrawer("Các thay đổi còn lại",
+          h("ul", { class: "drawer-list" }, remainingEvents.map((e) => watchEventItem(e, true)))) }, "Xem thêm") : null),
+      recentEvents.length ? h("ul", { class: "drawer-list" }, recentEvents.map((e) => watchEventItem(e, true)))
+        : h("div", { class: "empty", text: "Chưa ghi nhận thay đổi nào." }),
+      h("p", { class: "hint source", text: "Nguồn: data/watch.sqlite3 (watch_events)" }));
+    return [head, bento(span(8, evidence(table)), span(4, feed))];
+  }
+
+  async function importWatch(file, notice, err) {
+    err.textContent = notice.textContent = "";
+    if (!/\.xlsx$/i.test(file.name) || file.size > 5 * 1024 * 1024) { err.textContent = "Hãy chọn một tệp Excel .xlsx, dung lượng tối đa 5 MB."; return; }
+    if (!await confirmBox("Nhập danh sách theo dõi từ Excel?", [h("p", null, "Tệp: ", h("b", { text: file.name })),
+      h("p", { text: "Các dòng cùng Tên gộp thành một đối tượng. Đối tượng đã có chỉ được thêm link mới, link cũ giữ nguyên." })], "Nhập danh sách")) return;
+    notice.textContent = "Đang nhập…";
+    try {
+      const r = await api("/api/watch/import", { method: "POST", headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }, body: file });
+      watchNotice = [`Thêm ${num(r.created)} đối tượng mới, bổ sung ${num(r.updated)} đối tượng đã có, ${num(r.links)} link mới.`,
+        r.problems.length ? `Bỏ qua: ${r.problems.join(" ")}` : ""].filter(Boolean).join(" ");
+      render();
+    } catch (e) { notice.textContent = ""; err.textContent = e.message; }
+  }
+
+  async function watchDrawer(id) {
+    openDrawer("Theo dõi", h("div", { class: "skeleton", style: { minHeight: "240px" } }));
+    try { fillWatchDrawer(await api(`/api/watch/target?id=${encodeURIComponent(id)}`)); }
+    catch (e) { drawerBody.replaceChildren(h("p", { class: "error", text: e.message })); }
+  }
+
+  function fillWatchDrawer(t) {
+    const admin = me?.role === "admin";
+    const err = h("p", { class: "error", role: "alert" });
+    const refresh = async () => { render(); fillWatchDrawer(await api(`/api/watch/target?id=${encodeURIComponent(t.id)}`)); };
+    const checkButton = (l) => h("button", { type: "button", class: "button", onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = "Đang kiểm…"; err.textContent = "";
+      try { await post("/api/watch", { action: "check", link: l.id }); await refresh(); }
+      catch (x) { err.textContent = x.message; b.disabled = false; b.textContent = "Kiểm tra lại"; }
+    } }, "Kiểm tra lại");
+    const snap = (s) => s ? [`Lần đọc ${vnTime(s.fetched_at)}`, s.prices ? `${num(s.prices)} mục giá` : "", s.offers ? `${num(s.offers)} dòng ưu đãi` : "",
+      s.posts ? `${num(s.posts)} bài đăng` : ""].filter(Boolean).join(" · ") : "Chưa đọc lần nào";
+    document.getElementById("drawer-title").textContent = t.name;
+    drawerBody.replaceChildren(...[
+      h("div", { class: "lede" }, t.country ? h("span", { class: "chip" }, t.country) : null, t.scope_labels.map((s) => h("span", { class: "chip" }, s)),
+        h("span", { class: `chip ${t.active ? "good" : ""}` }, t.active ? "Đang theo dõi" : "Tạm dừng")),
+      t.aliases.length ? h("p", { class: "hint", text: "Tên gọi khác: " + t.aliases.join(", ") }) : null,
+      t.note ? h("p", { text: t.note }) : null,
+      h("section", null, h("h3", { text: `Link (${t.links.length})` }), h("ul", { class: "drawer-list" }, t.links.map((l) => h("li", null,
+        h("div", { class: "drawer-item-head" }, watchLevelChip(l), " ", h("span", { class: "chip" }, l.level_label)),
+        h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer", class: "watch-url" }, l.url),
+        l.reason && l.reason !== l.level_label ? h("p", { class: "hint", text: l.reason }) : null,
+        h("div", { class: "cell-sub", text: snap(l.snapshot) }),
+        admin && l.kind === "website" ? h("div", null, checkButton(l)) : null))), err),
+      h("section", null, h("h3", { text: `Thay đổi (${t.events.length})` }), t.events.length
+        ? h("ul", { class: "drawer-list" }, t.events.map((e) => watchEventItem(e, false)))
+        : h("p", { class: "muted", text: "Chưa có. Lần đọc đầu chỉ làm mốc; từ lượt sau mới so sánh." })),
+      t.prices.length ? h("section", null, h("h3", { text: `Giá đang niêm yết trên website (${t.prices.length})` }),
+        h("div", { class: "table-scroll watch-prices" }, h("table", { class: "data" },
+          h("thead", null, h("tr", null, h("th", { text: "Mục" }), h("th", { class: "num", text: "Giá" }))),
+          h("tbody", null, t.prices.map((p) => h("tr", null, h("td", { text: p.key }), h("td", { class: "num nowrap", text: p.value }))))))) : null,
+      t.posts.length ? h("section", null, h("h3", { text: "Bài đăng liên quan gần đây" }), h("ul", { class: "drawer-list" }, t.posts.map((p) => h("li", null,
+        h("div", { class: "cell-sub" }, `${p.platform === "tiktok" ? "TikTok" : "Facebook"} · ${vnTime(p.time)}`),
+        h("p", { text: p.text }), p.url ? h("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, "Mở bài") : null)))) : null,
+      h("section", null, h("h3", { text: "Tin trong kho nhắc tới" }), t.mentions.length
+        ? h("ul", { class: "drawer-list" }, t.mentions.map((m) => h("li", null, h("button", { type: "button", class: "linkish", onclick: () => openStory(m.week, m.id) }, m.title),
+          h("div", { class: "cell-sub", text: `Tuần ${vnDate(m.week)}${m.country ? " · " + countryLabel(m.country) : ""}` }))))
+        : h("p", { class: "muted", text: "Chưa có tin nào nhắc tên hoặc tên miền website." })),
+      admin ? h("div", { class: "drawer-actions" },
+        h("button", { type: "button", class: "button primary", onclick: () => watchForm(t) }, "Sửa"),
+        h("button", { type: "button", class: "button", onclick: async () => {
+          try { await post("/api/watch", { action: "toggle", id: t.id, active: !t.active }); await refresh(); } catch (e) { err.textContent = e.message; }
+        } }, t.active ? "Tạm dừng theo dõi" : "Theo dõi lại"),
+        h("button", { type: "button", class: "button danger", onclick: async () => {
+          if (!await confirmBox("Xoá đối tượng?", [h("p", null, "Xoá ", h("b", { text: t.name }), " cùng mọi link, bản chụp và lịch sử thay đổi."),
+            h("p", { text: "Không khôi phục được." })], "Xoá")) return;
+          try { await post("/api/watch", { action: "delete", id: t.id }); closeDrawer(); render(); } catch (e) { err.textContent = e.message; }
+        } }, "Xoá")) : null,
+      h("p", { class: "hint source", text: "Nguồn: data/watch.sqlite3" }),
+    ].filter(Boolean));
+    drawerBody.scrollTop = 0;
+  }
+
+  function watchForm(t, d = watchMeta) {
+    const scopes = d?.scopes || Object.fromEntries((t?.scopes || []).map((c, i) => [c, t.scope_labels[i]]));
+    const err = h("p", { class: "error", role: "alert" });
+    const name = h("input", { type: "text", maxlength: 120, required: true, value: t?.name || "" });
+    const aliases = h("input", { type: "text", maxlength: 400, value: (t?.aliases || []).join(", "), placeholder: "Tên viết tắt, tên tiếng Anh…" });
+    const country = h("input", { type: "text", maxlength: 60, value: t?.country || "Việt Nam" });
+    const note = h("textarea", { rows: 2, maxlength: 500 }, t?.note || "");
+    const scopeBox = h("div", { class: "weekday-pick", role: "group", "aria-label": "Phạm vi" }, Object.entries(scopes).map(([code, name]) =>
+      h("label", null, h("input", { type: "checkbox", value: code, checked: !t || t.scopes.includes(code) }), h("span", { text: name }))));
+    const rows = h("div", { class: "watch-link-rows" });
+    const addRow = (l = {}) => {
+      const row = h("div", { class: "watch-link-row" },
+        h("input", { type: "url", value: l.url || "", placeholder: "https://… (website, Facebook, TikTok…)", "aria-label": "Link", maxlength: 2048 }),
+        h("button", { type: "button", class: "ghost icon-only", "aria-label": "Bỏ link này", onclick: () => row.remove() }, "×"));
+      rows.append(row);
+    };
+    (t?.links?.length ? t.links : [{}]).forEach(addRow);
+    const save = h("button", { type: "submit", class: "button primary" }, t ? "Lưu thay đổi" : "Thêm vào danh sách theo dõi");
+    const form = h("form", { class: "watch-form", onsubmit: async (e) => {
+      e.preventDefault();
+      err.textContent = "";
+      const links = [...rows.children].map((r) => ({ url: r.querySelector("input").value.trim() })).filter((l) => l.url);
+      save.disabled = true;
+      try {
+        const saved = await post("/api/watch", { action: "save", target: { id: t?.id, name: name.value, aliases: aliases.value, country: country.value,
+          note: note.value, scopes: [...scopeBox.querySelectorAll("input:checked")].map((i) => i.value), links } });
+        watchNotice = t ? `Đã lưu ${saved.name}.` : `Đã thêm ${saved.name}. Link website được kiểm ở lượt Lịch theo dõi kế tiếp, hoặc bấm Kiểm tra lại ngay.`;
+        render();
+        fillWatchDrawer(saved);
+      } catch (x) { err.textContent = x.message; save.disabled = false; }
+    } },
+      h("label", { class: "field" }, "Tên", name),
+      h("label", { class: "field" }, "Tên gọi khác (cách nhau bằng dấu phẩy)", aliases),
+      h("label", { class: "field" }, "Quốc gia", country),
+      h("div", { class: "field" }, h("span", { text: "Phạm vi" }), scopeBox),
+      h("div", { class: "field" }, h("span", { text: "Link (website chính thức, trang Facebook, TikTok…; hệ thống tự nhận loại)" }), rows,
+        h("button", { type: "button", class: "button", onclick: () => addRow() }, "+ Thêm link")),
+      h("label", { class: "field" }, "Ghi chú", note),
+      err, h("div", { class: "drawer-actions" }, save));
+    openDrawer(t ? `Sửa: ${t.name}` : "Thêm vào danh sách theo dõi", form);
+    name.focus();
   }
 
   /* ================= Block ================= */
@@ -1885,7 +2437,7 @@
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
       }, body: file }), (result) => `Đã thêm ${num(result.added)} mục. Trùng ${num(result.duplicates)}. Không hợp lệ ${num(result.invalid)}.`, form);
     } }, h("input", { class: "block-input", type: "file", name: "excel", accept: ".xlsx", required: true,
-      "aria-label": "Tệp Excel chứa đường dẫn", "aria-describedby": "block-excel-hint" }), upload);
+      "aria-label": "Tệp Excel chứa đường dẫn" }), upload);
 
     return [
       sheet(h("div", { class: "page-head" }, h("div", null, pageHeading("block"),
@@ -1893,8 +2445,7 @@
       sheet(h("div", { class: "block-forms" },
         h("div", null, h("h2", { text: "Thêm từng đường dẫn" }),
           h("p", { class: "hint", id: "block-url-hint", text: "Tên miền chặn cả tên miền phụ. URL chặn trang và các đường dẫn bên dưới." }), manual),
-        h("div", null, h("h2", { text: "Nhập từ Excel" }),
-          h("p", { class: "hint", id: "block-excel-hint", text: "Dùng tệp .xlsx tối đa 5 MB. Đặt mỗi đường dẫn trên một dòng trong cột URL hoặc cột đầu tiên." }), excel)), status, error),
+        h("div", null, h("h2", { text: "Nhập từ Excel" }), excel)), status, error),
       sheet(h("div", { class: "section-head" }, h("h2", { text: "Danh sách chặn" }), count), list)
     ];
   }
@@ -1903,6 +2454,11 @@
   const DEFAULT_TASKS = [["BC53 weekly cut-off", "Thu thập và chốt tuần"], ["BC53 weekly report", "Dựng và gửi báo cáo"]];
   async function schedules() {
     const d = await api("/api/schedules");
+    const linux = d.scheduler === "systemd";
+    const zone = linux ? { timeZone: "Asia/Ho_Chi_Minh" } : {};
+    const scheduleTime = (stamp) => linux && stamp ? new Date(stamp).toLocaleString("vi-VN", {
+      ...zone, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
+    }) : vnTime(stamp);
     const defaults = DEFAULT_TASKS.flatMap(([name, label]) => {
       const task = d.tasks.find((t) => t.name === name && t.schedule);
       return task ? [{ ...task, label }] : [];
@@ -1918,6 +2474,21 @@
     const horizon = Date.now() + 15 * 86400000;
     for (const t of d.tasks) {
       if (!t.next) continue;
+      if (t.slots?.length) {
+        const local = new Date(Date.now() + 7 * 3600000);
+        local.setUTCHours(0, 0, 0, 0);
+        for (let offset = 0; offset <= 15; offset++) {
+          const day = WEEKDAYS[(local.getUTCDay() + 6) % 7][0];
+          for (const slot of t.slots) {
+            if (!slot.days.includes(day)) continue;
+            const [hour, minute] = slot.time.split(":").map(Number);
+            const at = new Date(local.getTime() + ((hour - 7) * 60 + minute) * 60000);
+            if (at >= new Date(t.next) && at.getTime() <= horizon) events.push({ at, t });
+          }
+          local.setUTCDate(local.getUTCDate() + 1);
+        }
+        continue;
+      }
       let at = new Date(t.next);
       const days = t.schedule?.days || [];
       while (at.getTime() <= horizon) {
@@ -1928,29 +2499,36 @@
     }
     events.sort((a, b) => a.at - b.at);
     const scheduleNote = (task) => {
+      if (task.slots?.length) {
+        const slots = task.slots.map((slot) =>
+          WEEKDAYS.filter(([day]) => slot.days.includes(day)).map(([, label]) => label).join(", ") + " · " + slot.time);
+        return [slots.join(" / "), task.note].filter(Boolean).join(" · ");
+      }
       const note = (task.note || "").replace(/\s*\([^()]*\.ps1\)/gi, "").trim();
       return [note, task.week ? "Tuần " + vnDate(task.week) : ""].filter(Boolean).join(" · ");
     };
     const timeline = sheet(h("div", { class: "section-head" }, h("h2", { text: "15 ngày tới" }), h("p", { text: "Tính từ lần chạy kế tiếp và chu kỳ hằng tuần" })),
       events.length ? h("ol", { class: "timeline" }, events.map((e) => h("li", null,
-        h("time", { datetime: e.at.toISOString(), text: e.at.toLocaleString("vi-VN", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) }),
+        h("time", { datetime: e.at.toISOString(), text: e.at.toLocaleString("vi-VN", { ...zone, weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) }),
         h("span", { class: `node ${e.t.kind === "once" ? "once" : ""}` }),
         h("div", null, h("b", { text: e.t.label || e.t.name }), h("div", { class: "hint", text: `${[scheduleNote(e.t), relTime(e.at.toISOString())].filter(Boolean).join(" · ")}` }))))) :
         h("div", { class: "empty" }, h("b", { text: "Không có lần chạy nào trong 15 ngày" }),
           d.scheduler === "systemd" ? "Kiểm tra trạng thái lịch trên Lightsail." : "Kiểm tra tác vụ trong Task Scheduler."));
     const table = sheet(h("div", { class: "section-head" }, h("h2", { text: "Lịch đã đăng ký" })),
       h("div", { class: "table-scroll" }, h("table", { class: "data" },
-        h("thead", null, h("tr", null, ["Lịch", "Loại", "Lần kế tiếp", "Lần trước", "Kết quả lần trước"].map((t) => h("th", { text: t })))),
-        h("tbody", null, d.tasks.map((t) => h("tr", null,
-          h("td", null, h("div", { class: "cell-title", text: t.label || t.name }), h("div", { class: "cell-sub", text: scheduleNote(t) })),
-          h("td", { class: "nowrap", text: t.kind === "weekly" ? "Hằng tuần" : t.kind === "once" ? "Một lần" : "Khác" }),
-          h("td", null, t.next ? [vnTime(t.next), h("div", { class: "cell-sub", text: relTime(t.next) })]
-            : /^(disabled|Disabled)$/.test(t.state || "") ? h("span", { class: "chip" }, "Đang tắt") : "—"),
-          h("td", { text: t.last ? vnTime(t.last) : "—" }),
-          h("td", null, h("span", { class: `chip ${t.result === 0 ? "good" : t.result === 267011 || t.result === 267009 ? "" : "bad"}` }, t.result_vi))))))),
-      d.scheduler === "systemd" ? h("p", { class: "hint", text: "Lịch trên Lightsail được quản lý bằng systemd." }) :
-      me?.can_edit_schedules ? null : h("p", { class: "hint", style: { marginTop: "12px" },
-        text: "Chỉ admin được đổi lịch. Dashboard đọc lịch từ Task Scheduler." }));
+        h("thead", null, h("tr", null, ["Lịch", "Lần kế tiếp", "Lần trước"].map((text) => h("th", { scope: "col", text })))),
+        h("tbody", null, d.tasks.map((t) => {
+          const label = (t.label || t.name).replace(/^MediReport (.)/, (_, first) => first.toLocaleUpperCase("vi-VN"));
+          const note = [!linux && (t.kind === "weekly" ? "Hằng tuần" : t.kind === "once" ? "Một lần" : ""), scheduleNote(t)].filter(Boolean).join(" · ");
+          const result = t.result_vi === "Chưa ghi nhận lượt chạy" ? "Chưa chạy" : t.result_vi;
+          return h("tr", null,
+            h("td", null, h("div", { class: "cell-title", text: label }), note ? h("div", { class: "cell-sub", text: note }) : null),
+            h("td", null, t.next ? scheduleTime(t.next)
+              : /^disabled$/i.test(t.state || "") ? h("span", { class: "chip" }, "Đang tắt") : "—"),
+            h("td", null, h("span", { class: `chip ${t.result === 0 ? "good" : t.result === 267011 || t.result === 267009 ? "" : "bad"}` }, result),
+              t.last ? h("div", { class: "cell-sub", text: scheduleTime(t.last) }) : null));
+        })))));
+    table.style.alignSelf = "start";
     return [head, h("div", { class: "grid-2" }, evidence(timeline), table)];
   }
 
@@ -2087,19 +2665,29 @@
     h("div", { class: "field" }, h("span", { text: "Khoảng thời gian" }), scopeSeg), weekRow, rangeRow, customRow, resendRow,
     h("div", null, h("button", { class: "button primary", type: "submit", disabled: !!running }, icon("runs"), running ? "Đang có tác vụ chạy" : "Chạy"), err));
     sync();
+    /* A send job prints its result as one JSON line with every address (UX review 08/12/2026): show counts instead. */
+    const readableLog = (tail) => (tail || "").split("\n").map((line) => {
+      if (!line.trim().startsWith("{")) return line;
+      try {
+        const r = JSON.parse(line);
+        if (!r || !("sent" in r || "sent_now" in r || "skipped" in r)) return line;
+        const failed = Object.values(r.sent || {}).filter((v) => v !== "sent").length;
+        return `Kết quả gửi: ${(r.sent_now || []).length} thư mới · ${(r.skipped || []).length} bỏ qua` + (failed ? ` · ${failed} lỗi` : "");
+      } catch { return line; }
+    }).join("\n");
     const periodText = (j) => (j.scope === "range" ? `${vnDate(j.start)} – ${vnDate(j.end)}` : `Tuần ${vnDate(j.week)}`);
     const current = jobs.running || jobs.jobs[0];
     const statusChip = (j) => j.finished == null ? h("span", { class: "chip accent" }, h("span", { class: "dot" }), "Đang chạy") : j.exit === 0 ? h("span", { class: "chip good" }, "Xong") : h("span", { class: "chip bad" }, `Lỗi (mã ${j.exit})`);
     const live = current ? sheet(h("div", { class: "section-head" }, h("h2", { text: current.finished == null ? "Đang chạy" : "Tác vụ gần nhất" })),
       h("div", { class: "status-line" }, statusChip(current), h("b", { text: current.label }), h("span", { class: "muted", text: `${periodText(current)} · bắt đầu ${vnTime(current.started)}${current.finished ? " · xong " + vnTime(current.finished) : ""}` })),
-      h("pre", { class: "logbox", id: "logbox", text: jobs.tail || "(chưa có dòng log nào)" })) : null;
+      h("pre", { class: "logbox", id: "logbox", text: readableLog(jobs.tail) || "(chưa có dòng log nào)" })) : null;
     if (running) {
       pollTimer = setInterval(async () => {
         if (token !== renderToken) return clearInterval(pollTimer);
         try {
           const j = await api("/api/jobs");
           const box = document.getElementById("logbox");
-          if (box) { box.textContent = j.tail; box.scrollTop = box.scrollHeight; }
+          if (box) { box.textContent = readableLog(j.tail); box.scrollTop = box.scrollHeight; }
           if (!j.running) { clearInterval(pollTimer); periodsCache = null; cache.clear(); render(); }
         } catch { /* keep polling */ }
       }, 3000);
@@ -2299,7 +2887,7 @@
     return [head, timeline, platforms ? bento(span(8, platforms), stack(4, dur, cost)) : bento(span(6, dur), span(6, cost)), empty || table];
   }
 
-  const VIEWS = { overview, report, kite: kitePage, subscriptions: subscriptionsPage, trends: trendsPage, countries: countriesPage, profiles: profilesPage, sources, articles, accounts, block, schedules, runs, history, pipeline: pipelinePage };
+  const VIEWS = { overview, report, review: reviewPage, kite: kitePage, subscriptions: subscriptionsPage, trends: trendsPage, countries: countriesPage, profiles: profilesPage, sources, articles, watch: watchPage, accounts, block, schedules, runs, history, pipeline: pipelinePage };
 
   /* ---------- chrome: theme, nav, search ---------- */
   const shell = document.getElementById("shell");
@@ -2388,6 +2976,11 @@
   }
   function showLogin() {
     me = null;
+    ++renderToken;
+    clearInterval(pollTimer);
+    cache.clear(); periodsCache = null;
+    closeDrawer(); closePop();
+    main.replaceChildren(); lastPage = null;
     resetKiteChat();
     kite.variant = "jev";
     shellEl.hidden = true; loginScreen.hidden = false;
@@ -2431,7 +3024,6 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAccount(); });
   document.getElementById("sign-out").addEventListener("click", async () => {
     try { await post("/api/logout", {}); } catch { /* the cookie is cleared either way */ }
-    cache.clear(); periodsCache = null; main.replaceChildren(); lastPage = null;
     window.history.replaceState(null, "", "#/overview");
     showLogin();
   });

@@ -9,11 +9,12 @@ Cấu hình đang chạy: Ubuntu 24.04 (systemd 255), Python 3.12, mã đặt �
 | `medireport.service` | Dashboard. Chỉ nghe trên `127.0.0.1:8768`, tự khởi động lại khi lỗi. |
 | `medireport-cutoff.service` + `.timer` | Thứ Hai 06:00 giờ Việt Nam: thu thập, chốt tuần, dựng báo cáo. |
 | `medireport-report.service` + `.timer` | Thứ Hai 09:30: gửi email, chỉ khi tuần đã được chốt. Luôn chạy sau lượt chốt. |
-| `medireport-digests.service` + `.timer` | 15 phút một lần: gửi các lịch cá nhân đã đến giờ (mỗi lịch tối đa một lần mỗi kỳ). Link trong email lấy tên miền từ `BC53_DASHBOARD_OAUTH_REDIRECT_URI`. |
+| `medireport-digests.service` + `.timer` | 15 phút một lần: gửi các Lịch riêng đã đến giờ (mỗi lịch tối đa một lần mỗi kỳ). Link trong email lấy tên miền từ `BC53_DASHBOARD_OAUTH_REDIRECT_URI`. |
 | `medireport-midweek.service` + `.timer` | Thứ Năm 06:00: chạy lại các tuyến Apify có `"midweek": true` (Naver, Instagram, Facebook). Không chốt, không dựng. Mỗi tuyến tự bỏ qua nếu tiền còn lại không đủ cho các lượt thứ Hai còn lại trong chu kỳ Apify. Chưa cài trên máy chủ (01/12/2026). |
+| `medireport-watch.service` + `.timer` | Lịch theo dõi, thứ Hai và thứ Năm 06:00. Unit trong repo dùng khóa riêng `data/watch-linux.lock`. Đọc website, Facebook và TikTok, lưu dữ liệu vào `data/watch.sqlite3`. Cờ `--send-report` dựng báo cáo và gửi cho các địa chỉ đang bật trong Kho tài khoản khi có tin qua sàng lọc. |
 | `Caddyfile.example` | HTTPS, nén, chặn POST khác nguồn, chuyển tiếp tới dashboard. |
 
-Các timer có `Persistent=true`: lượt bị lỡ vì máy tắt sẽ chạy bù khi máy khởi động lại. Các lượt dùng chung khóa `data/weekly-linux.lock`.
+Các timer có `Persistent=true` để chạy bù khi máy khởi động lại. Cut-off, báo cáo tuần, giữa tuần và Lịch riêng dùng khóa `data/weekly-linux.lock`. Lịch theo dõi có thể chạy cùng lúc. Khi hai lịch dùng cùng tài khoản Apify, mỗi lượt kiểm ngân sách và chạy actor lấy cùng khóa tài khoản.
 
 ## Cài lần đầu
 
@@ -42,6 +43,8 @@ Caddy: chép `Caddyfile.example` vào `/etc/caddy/Caddyfile`, thay tên miền r
    - `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8768/`
 
 Không dựng lại hoặc gửi lại tuần đã phát hành khi chủ dự án chưa xác nhận.
+
+Báo cáo Lịch theo dõi lưu riêng trong `reports/watch/<mã-lượt>/`, gồm dữ liệu chốt, quyết định sàng lọc, `manifest.json`, `QuanTam.eml` và Excel theo mẫu `Lịch theo dõi_Kỳ 30.11–06.12.2026.xlsx`. Luồng dựng dùng Jev/Luna, xếp hạng SJF và mẫu Excel của báo cáo tuần. Lịch theo dõi tắt sàn hữu ích 1,7. Để dựng bản xem trước từ một lượt đã hoàn tất, dùng `python -X utf8 -B src/watch_report.py build <mã-lượt>`. Lệnh `send <mã-lượt>` dùng đúng bản đã dựng, bỏ qua địa chỉ đã gửi thành công hoặc có trạng thái gửi chưa xác định. Dùng lệnh gửi khi chủ dự án duyệt.
 
 ## Kiểm tra nhanh
 

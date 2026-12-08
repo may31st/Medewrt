@@ -33,5 +33,17 @@ class CollectorTest(unittest.TestCase):
         self.assertTrue(rows[0]["url"].endswith("/42/"))
 
 
+class CurlCommandTest(unittest.TestCase):
+    def test_uses_plain_curl_when_curl_exe_is_missing(self):
+        from unittest import mock
+        import collect
+        found = {"curl": "/usr/bin/curl"}
+        with mock.patch.object(collect.shutil, "which", side_effect=found.get):
+            self.assertEqual(collect.curl_command(), "/usr/bin/curl")
+        found = {"curl.exe": r"C:\Windows\System32\curl.exe", "curl": "x"}
+        with mock.patch.object(collect.shutil, "which", side_effect=found.get):
+            self.assertTrue(collect.curl_command().endswith("curl.exe"))
+
+
 if __name__ == "__main__":
     unittest.main()

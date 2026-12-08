@@ -399,5 +399,35 @@ class FakeJev:
         return {k: dict(type="noul", noul=v[k]) for k in questions}
 
 
+class HighlightQuestions(unittest.TestCase):
+    """08/12/2026: "Top 5 tin tuần 26/10", "tin nổi bật" lấy tin theo xếp hạng của báo cáo, không qua cổng Jev."""
+
+    def test_topic_free_highlights_ask_for_report_rank(self):
+        brief = dict(intent="brief", keywords=[], query="")
+        self.assertEqual(C.highlight_count("Top 5 tin tuần 26/10", brief), 5)
+        self.assertEqual(C.highlight_count("Tóm tắt 3 tin nổi bật kỳ 02/11/2026", brief), 3)
+        self.assertEqual(C.highlight_count("Tin nổi bật nhất kỳ này", brief), 5)
+
+    def test_a_topic_keeps_the_normal_search(self):
+        self.assertIsNone(C.highlight_count("Top 5 tin về giá dịch vụ ở cữ", dict(intent="brief", keywords=["giá"], query="")))
+        self.assertIsNone(C.highlight_count("Tin nổi bật", dict(intent="brief", keywords=[], query="", themes=["price"])))
+        self.assertIsNone(C.highlight_count("Top 5 tin", dict(intent="search", keywords=[], query="")))
+        self.assertIsNone(C.highlight_count("Tóm tắt tuần này", dict(intent="brief", keywords=[], query="")))
+
+    def test_report_rank_orders_by_rank_then_newest_week(self):
+        pool = [dict(id="a", rank=2, week="2026-11-23"), dict(id="b", rank=1, week="2026-11-16"),
+                dict(id="c", rank=1, week="2026-11-23"), dict(id="d", rank=None, week="2026-11-30")]
+        self.assertEqual([s["id"] for s in C.by_report_rank(pool)], ["c", "b", "a", "d"])
+
+    def test_vietnamese_dates_are_day_first(self):
+        today = date(2026, 12, 8)
+        self.assertEqual(C.message_dates("Tóm tắt kỳ 02/11/2026", {}, today), ("2026-11-02", "2026-11-08"))
+        self.assertEqual(C.message_dates("Top 5 tin tuần 26/10", {}, today), ("2026-10-26", "2026-11-01"))
+        self.assertEqual(C.message_dates("Tin từ 01/09 đến 15/09", {}, today), ("2026-09-01", "2026-09-15"))
+        self.assertEqual(C.message_dates("Tin tuần 29/12", {}, today), ("2025-12-29", "2026-01-04"))
+        self.assertIsNone(C.message_dates("Tin tháng 9/2026", {}, today))
+        self.assertIsNone(C.message_dates("Tin ngày 31/02", {}, today))
+
+
 if __name__ == "__main__":
     unittest.main()

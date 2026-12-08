@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 from countries import mentions
+from pacing import paced
 
 NEWS_MODES = {"bing_news", "gdelt_doc", "openalex", "jstage"}
 TRACKING = re.compile(r"^(utm_|fbclid$|gclid$|ocid$|cvid$|ei$)", re.IGNORECASE)
@@ -73,23 +74,9 @@ def bing_rows(xml, source, cutoff):
     return list(rows.values())
 
 
-GDELT_SPACING = 6            # GDELT asks for at most one request every 5 seconds per IP
-GDELT_BACKOFF = (15, 30, 60)  # its 429 is a short per-IP throttle; spaced retries usually succeed
-_gdelt_last = [0.0]
-
-
 def gdelt_fetch(fetch, url, sleep=time.sleep, clock=time.monotonic):
-    """One GDELT DOC request, spaced from the previous one and retried on HTTP 429."""
-    from urllib.error import HTTPError
-    for attempt, pause in enumerate((0, *GDELT_BACKOFF)):
-        sleep(max(pause, _gdelt_last[0] + GDELT_SPACING - clock()))
-        _gdelt_last[0] = clock()
-        try:
-            return fetch(url, timeout=40)
-        except HTTPError as exc:
-            if exc.code != 429 or attempt == len(GDELT_BACKOFF):
-                raise
-    raise RuntimeError("unreachable")
+    """One GDELT DOC request, spaced and retried on HTTP 429 by pacing.HOSTS."""
+    return paced(fetch, url, timeout=40, sleep=sleep, clock=clock)
 
 
 def gdelt_rows(payload, source):
@@ -184,7 +171,7 @@ def collect_news(source, days, limit, fetch):
                                      + (",authorships.institutions.country_code:" + "|".join(source["country_filter"])
                                         if source.get("country_filter") else ""),
                            "select": "id,doi,title,publication_date,authorships,primary_location,open_access,abstract_inverted_index"})
-        return openalex_rows(json.loads(fetch("https://api.openalex.org/works?" + query, timeout=40)))[:limit]
+        return openalex_rows(json.loads(paced(fetch, "https://api.openalex.org/works?" + query, timeout=40)))[:limit]
     if mode == "jstage":
         query = urlencode(dict(service=3, keyword=source["query"], count=min(limit, 100), pubyearfrom=cutoff.year,
                                **({"pubyearto": source["window"][1].year} if source.get("window") else {})))

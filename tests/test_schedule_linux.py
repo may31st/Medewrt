@@ -7,6 +7,66 @@ import schedule_linux
 import weekly_linux
 
 
+def test_calendar_changes_preserve_order_and_other_slots():
+    baseline = {
+        "cutoff": [(('Mon',), '06:00')],
+        "report": [(('Mon',), '09:30')],
+        "watch": [(('Mon', 'Thu'), '06:00')],
+    }
+    body = dict(action="add", name="watch", days=["Saturday"], time="08:30")
+    assert schedule_linux.proposed(baseline, body) == [(('Mon', 'Thu'), '06:00'), (('Sat',), '08:30')]
+    body.update(action="edit", slot="Mon,Thu@06:00", days=["Monday", "Thursday"], time="07:15")
+    assert schedule_linux.proposed(baseline, body) == [(('Mon', 'Thu'), '07:15')]
+    with pytest.raises(ValueError):
+        schedule_linux.proposed(baseline, dict(action="edit", name="report", slot="Mon@09:30", days=["Monday"], time="05:30"))
+    with pytest.raises(ValueError):
+        schedule_linux.proposed(baseline, dict(action="add", name="cutoff", days=["Monday"], time="08:30"))
+    with pytest.raises(ValueError):
+        schedule_linux.proposed(baseline, dict(action="add", name="watch", days=["Monday"], time="06:00"))
+
+
+def test_calendar_parser_requires_the_supported_timezone():
+    shown = "{ OnCalendar=Mon,Thu *-*-* 06:00:00 Asia/Ho_Chi_Minh ; next_elapse=... }"
+    assert schedule_linux.parse_calendar(shown) == [(('Mon', 'Thu'), '06:00')]
+    assert schedule_linux.parse_calendar(shown.replace("Asia/Ho_Chi_Minh", "UTC")) == []
+    assert schedule_linux.parse_calendar(shown.replace("Mon,Thu", "Mon..Wed")) == [(('Mon', 'Tue', 'Wed'), '06:00')]
+    assert len(schedule_linux.parse_calendar(shown.replace("Mon,Thu ", ""))[0][0]) == 7
+
+
+def test_systemctl_repeats_the_property_for_each_calendar(monkeypatch):
+    output = ("TimersCalendar={ OnCalendar=Sat *-*-* 08:30:00 Asia/Ho_Chi_Minh ; next_elapse=... }\n"
+              "TimersCalendar={ OnCalendar=Mon,Thu *-*-* 06:00:00 Asia/Ho_Chi_Minh ; next_elapse=... }\n"
+              "ActiveState=active\n")
+    monkeypatch.setattr(schedule_linux.subprocess, "run", lambda args, **kw: CompletedProcess(args, 0, output))
+    props = schedule_linux._properties("medireport-watch.timer", "TimersCalendar,ActiveState")
+    assert schedule_linux.parse_calendar(props["TimersCalendar"]) == [(('Sat',), '08:30'), (('Mon', 'Thu'), '06:00')]
+
+
+def test_midweek_cannot_start_at_the_same_time_as_a_weekly_job():
+    slots = {"cutoff": [(('Mon',), '06:00')], "report": [(('Mon',), '09:30')],
+             "midweek": [(('Thu',), '06:00')], "watch": [(('Mon', 'Thu'), '06:00')]}
+    with pytest.raises(ValueError, match="trùng với"):
+        schedule_linux.proposed(slots, dict(action="add", name="midweek", days=["Monday"], time="09:30"))
+    with pytest.raises(ValueError, match="trùng với"):
+        schedule_linux.proposed(slots | {"midweek": [(('Mon',), '06:10')]},
+                                dict(action="edit", name="cutoff", slot="Mon@06:00", days=["Monday"], time="06:10"))
+    assert schedule_linux.proposed(slots, dict(action="add", name="watch", days=["Monday"], time="09:30"))[-1] == (('Mon',), '09:30')
+
+
+def test_moving_a_monday_cutoff_across_the_current_time_is_rejected():
+    slots = [(('Mon',), '06:00')]
+    now = datetime(2026, 12, 7, 7, tzinfo=schedule_linux.VN)
+    with pytest.raises(ValueError, match="kỳ tuần hiện tại"):
+        schedule_linux._check_current_week("cutoff", slots, [(('Mon',), '08:00')], now, None)
+    with pytest.raises(ValueError, match="kỳ tuần hiện tại"):
+        schedule_linux._check_current_week("cutoff", [(('Mon',), '08:00')], slots, now, None)
+    schedule_linux._check_current_week("cutoff", slots, [(('Mon',), '06:30')], now, None)
+    with pytest.raises(ValueError, match="kỳ tuần hiện tại"):
+        schedule_linux._check_current_week("watch", slots, [(('Mon',), '08:00')], now, None)
+    with pytest.raises(ValueError, match="kỳ tuần hiện tại"):
+        schedule_linux._check_current_week("watch", slots, [(('Mon',), '06:30')], now, None)
+
+
 def test_linux_timers_show_disabled_and_next_run(monkeypatch):
     def systemctl(args, **kwargs):
         status = ("UnitFileState=disabled\nActiveState=inactive\nNextElapseUSecRealtime=\n"
@@ -86,3 +146,5 @@ def test_lightsail_units_catch_up_and_send_after_cutoff():
     assert "After=network-online.target medireport-cutoff.service" in report.splitlines()
     digests = (units / "medireport-digests.service").read_text(encoding="utf-8")
     assert "weekly-linux.lock" in digests and "src/subscriptions.py dispatch" in digests
+    # 08/12/2026: a busy lock skips the slot (exit 75 counts as success) instead of failing the unit every Monday.
+    assert "flock -E 75 -w 600" in digests and "SuccessExitStatus=75" in digests.splitlines()

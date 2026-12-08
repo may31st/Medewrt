@@ -158,7 +158,10 @@ def routing_context(conversation_id, path=None):
             if isinstance(value, str) and value:
                 turn[key] = value[:600]
         if answer.get("intent") in ("item_question", "explain_rank") and answer.get("refs"):  # 02/12/2026: cả giải thích xếp hạng
-            turn["item_id"] = answer["refs"][0].get("id")
+            reference = answer["refs"][0]
+            turn["item_id"] = reference.get("id")
+            if reference.get("week"):
+                turn["item_week"] = reference["week"]
         turns.append(turn)
         if rows[0]["state"] is None and answer.get("state"):
             state = answer["state"]

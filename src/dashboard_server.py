@@ -27,6 +27,7 @@ import range_report
 import dashboard_auth as auth
 import schedule_admin
 import scope_review_queue
+import story_review
 import store
 import chatbot
 import dashboard_data as data
@@ -34,6 +35,7 @@ from delivery import excel_emails, import_recipients, recipient_settings
 from filters import matches
 import subscriptions
 import url_blocklist
+import watchlist
 import report_email
 
 ROOT = Path(__file__).resolve().parents[1]  # repository root (modules live in src/)
@@ -232,6 +234,9 @@ def chat(body, user):
         raise ValueError("Câu hỏi không hợp lệ.")
     if item is not None and (not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item)):
         raise ValueError("Mã tin không hợp lệ.")
+    item_week = body.get("item_week")
+    if item_week is not None and (not isinstance(item_week, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", item_week)):
+        raise ValueError("Kỳ của tin không hợp lệ.")
     state = validate_state(state)
     conversation, item_title = body.get("conversation"), body.get("item_title")
     if item_title is not None and (not isinstance(item_title, str) or len(item_title) > 400):
@@ -245,7 +250,8 @@ def chat(body, user):
     from luna import ModelError
     try:
         with telemetry.request_run("medireport-chat", variant=variant, followup=bool(history), item_question=bool(item)):
-            answer = chatbot.Chatbot(variant).ask(message, item_id=item, state=state, history=history)
+            selection = {"item_week": item_week} if item and item_week else {}
+            answer = chatbot.Chatbot(variant).ask(message, item_id=item, state=state, history=history, **selection)
             telemetry.stage("Kết quả", cached=bool(answer.get("cached")), references=len(answer.get("refs") or []),
                             dropped=len(answer.get("dropped") or []), refused=bool(answer.get("refusal")),
                             estimated_usd=answer.get("cost_usd"))
@@ -292,7 +298,7 @@ def filtered_report(args):
 
 def report_list(args):
     weeks = list(dict.fromkeys(filter(None, args.get("weeks", "").split(","))))
-    bundles = [data.bundle(week, analysis=True) for week in weeks]
+    bundles = [data.dashboard_bundle(week) for week in weeks]
     result = dict(weeks=[bundle["meta"] for bundle in bundles])
     tab = args.get("tab", "list")
     if tab != "list" and len(bundles) == 1:
@@ -330,8 +336,24 @@ def report_list(args):
     })
 
 
+def watch_change(body):
+    """Mục Theo dõi: lưu, xoá, bật/tắt đối tượng; kiểm lại một link (chỉ admin; nhân viên chỉ xem)."""
+    action = body.get("action")
+    if action == "save":
+        return watchlist.save_target(body.get("target") or {})
+    if action == "delete":
+        watchlist.delete_target(str(body.get("id") or ""))
+        return {"ok": True}
+    if action == "toggle":
+        watchlist.set_active(str(body.get("id") or ""), body.get("active"))
+        return watchlist.overview()
+    if action == "check":
+        return watchlist.check_link(str(body.get("link") or ""))
+    raise ValueError("Thao tác không hợp lệ.")
+
+
 def report_story(args):
-    bundle = data.bundle(args["week"], analysis=args.get("analysis") == "1")
+    bundle = data.dashboard_bundle(args["week"], analysis=args.get("analysis") == "1")
     matches = (story for story in bundle["stories"] if story["id"] == args["id"])
     story = next(matches, None)
     if story is None:
@@ -340,13 +362,19 @@ def report_story(args):
 
 
 def pipeline_guide_html(markdown):
-    """Read the Pipeline section of the shared presentation guide."""
-    _, found, section = markdown.partition("\n#### Pipeline\n")
+    """Read the Pipeline section of the shared presentation guide.
+
+    08/12/2026: the guide became slides, so the heading reads "#### Slide 04 · Pipeline ..." and the section ends at the
+    next heading of any level; <details> wrappers are dropped and their <summary> becomes a subheading."""
+    found = re.search(r"^#### (?:Slide \d+ · )?Pipeline\b.*$", markdown, re.M)
     if not found:
         raise FileNotFoundError("Pipeline")
-    section = section.partition("\n## ")[0]
+    section = re.split(r"^#{2,4} ", markdown[found.end():], maxsplit=1, flags=re.M)[0]
+    section = re.sub(r"^</?details>[ \t]*$", "", section, flags=re.M)
+    section = re.sub(r"^<summary>(.*)</summary>[ \t]*$", r"##### \1", section, flags=re.M)
     body = []
     for block in section.strip().split("\n\n"):
+        block = block.strip()
         if block.startswith("##### "):
             body.append(f"<h2>{escape(block[6:])}</h2>")
         elif block.strip():
@@ -474,7 +502,10 @@ class Dashboard(BaseHTTPRequestHandler):
             "/api/report-list": lambda: report_list(args),
             "/api/report-story": lambda: report_story(args),
             "/api/scope-review": lambda: scope_review_queue.view(args.get("week")),
-            "/api/email": lambda: data.email_preview(args["week"], analysis=args.get("analysis") == "1"),
+            "/api/story-review": lambda: story_review.view(args),
+            "/api/story-review/detail": lambda: story_review.detail(args.get("week"), args.get("id")),
+            "/api/email": lambda: data.email_preview(args["week"], analysis=args.get("analysis") == "1",
+                                                     reviewed=args.get("reviewed") == "1"),
             "/api/sources": data.sources_view,
             "/api/articles": lambda: data.article_page(args) if args.get("paged") == "1" else data.articles(),
             "/api/recipients": data.recipients_view,
@@ -487,10 +518,12 @@ class Dashboard(BaseHTTPRequestHandler):
             "/api/trends": lambda: trends_page(args.get("week")),
             "/api/country-trends": lambda: data.country_trends(args.get("country")),
             "/api/profile": lambda: data.country_profile(args["country"]),
-            "/api/bottlenecks": lambda: data.bottlenecks(args.get("page", "overview")),
+            "/api/bottlenecks": lambda: data.bottlenecks(args.get("page", "overview"), args.get("week")),
             "/api/subscriptions": lambda: subscriptions.list_view(user, args.get("owner")),
             "/api/subscriptions/runs": lambda: subscriptions.history(user, args["id"]),
             "/api/subscriptions/notifications": lambda: subscriptions.notifications(user),
+            "/api/watch": watchlist.overview,
+            "/api/watch/target": lambda: watchlist.target(args["id"]),
         }
         try:
             if request.path in ASSETS:
@@ -529,6 +562,8 @@ class Dashboard(BaseHTTPRequestHandler):
             elif request.path == "/pipeline-guide.md":
                 self.respond(PRESENTATION_MD.read_bytes(), "text/plain; charset=utf-8",
                              "MediReport BC53 - Noi dung trinh bay.md")
+            elif request.path == "/api/watch/template":
+                self.respond(watchlist.template(), ARTIFACTS["BC53.xlsx"], "MediReport-theo-doi-mau.xlsx")
             elif request.path == "/api/subscriptions/export":
                 payload = subscriptions.export_run(user, args["id"], args["week"])
                 self.respond(payload, ARTIFACTS["BC53.xlsx"], f"MediReport-lich-{args['week']}.xlsx")
@@ -542,18 +577,24 @@ class Dashboard(BaseHTTPRequestHandler):
                 self.respond(payload, ARTIFACTS["BC53.xlsx"],
                              headers=[("Content-Disposition", "attachment; filename*=UTF-8''" + quote(filename, safe=""))])
             elif request.path == "/download":
-                folder, _ = data.week_folder(args.get("week", ""))
+                week = args.get("week", "")
+                folder, _ = data.week_folder(week)
                 name = args.get("file")
                 if name not in ARTIFACTS:
                     raise FileNotFoundError(name)
                 suffix = ""
-                if args.get("analysis") == "1":
-                    folder = data.analysis_week_folder(args["week"])
+                analysis = args.get("analysis") == "1"
+                if analysis:
+                    folder = data.analysis_week_folder(week)
                     if folder is None:
                         raise FileNotFoundError("Bản phân tích không tồn tại.")
                     suffix = "-phan-tich"
-                payload = report_email.read(folder) if name == "BC53.eml" else (folder / name).read_bytes()
-                self.respond(payload, ARTIFACTS[name], f"MediReport-{args['week']}{suffix}{Path(name).suffix}")
+                payload = data.reviewed_download(week, name, analysis=analysis) if args.get("reviewed") == "1" else None
+                if payload is not None:
+                    suffix = "-da-duyet"
+                else:
+                    payload = report_email.read(folder) if name == "BC53.eml" else (folder / name).read_bytes()
+                self.respond(payload, ARTIFACTS[name], f"MediReport-{week}{suffix}{Path(name).suffix}")
             else:
                 self.send_error(404)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
@@ -562,6 +603,8 @@ class Dashboard(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, status=403)
         except (FileNotFoundError, KeyError):
             self.send_json({"error": "Không tìm thấy dữ liệu."}, status=404)
+        except story_review.Conflict as exc:
+            self.send_json({"error": str(exc)}, status=409)
         except ValueError:
             self.send_json({"error": "Tham số không hợp lệ."}, status=400)
         except (OSError, store.DatabaseError) as exc:
@@ -582,11 +625,12 @@ class Dashboard(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path not in {"/api/recipients", "/api/recipients/import", "/api/blocklist", "/api/blocklist/import", "/api/jobs", "/api/profile", "/api/chat", "/api/chat-history",
                              "/api/login", "/api/logout", "/api/schedules/change", "/api/subscriptions", "/api/scope-review",
-                             "/api/subscriptions/preview", "/api/subscriptions/test", "/api/email"}:
+                             "/api/subscriptions/preview", "/api/subscriptions/test", "/api/email",
+                             "/api/watch", "/api/watch/import", "/api/story-review"}:
             self.send_error(404)
             return
         host = self.headers.get("Host")
-        importing = self.path in {"/api/blocklist/import", "/api/recipients/import"}
+        importing = self.path in {"/api/blocklist/import", "/api/recipients/import", "/api/watch/import"}
         content_type = url_blocklist.EXCEL_TYPE if importing else "application/json"
         if (not self.is_local_host() or self.headers.get("Origin") != f"http://{host}"
                 or self.headers.get_content_type() != content_type):
@@ -600,13 +644,16 @@ class Dashboard(BaseHTTPRequestHandler):
                 if not 0 < length <= url_blocklist.MAX_EXCEL_BYTES:
                     raise ValueError("Hãy chọn một tệp Excel .xlsx, dung lượng tối đa 5 MB.")
                 payload = self.rfile.read(length)
-                if self.path == "/api/recipients/import":
+                if self.path == "/api/watch/import":
+                    self.send_json(dict(watchlist.import_excel(payload), view=watchlist.overview()))
+                elif self.path == "/api/recipients/import":
                     result = import_recipients(excel_emails(payload))
                     self.send_json(dict(data.recipients_view(), **result))
                 else:
                     self.send_json(url_blocklist.change(url_blocklist.excel_entries(payload)))
                 return
-            max_length = {"/api/blocklist": 16_384, "/api/email": report_email.MAX_REQUEST}.get(self.path, 4096)
+            max_length = {"/api/blocklist": 16_384, "/api/watch": 16_384, "/api/story-review": 16_384,
+                          "/api/email": report_email.MAX_REQUEST}.get(self.path, 4096)
             if not 0 < length <= max_length:
                 raise ValueError("Dữ liệu yêu cầu không hợp lệ.")
             body = json.loads(self.rfile.read(length))
@@ -628,6 +675,9 @@ class Dashboard(BaseHTTPRequestHandler):
             user = self.guard(self.path)
             if not user:
                 return
+            if self.path == "/api/story-review":
+                self.send_json(story_review.save(body, user))
+                return
             if self.path == "/api/scope-review":
                 if user["role"] != "admin":
                     raise PermissionError("Chỉ quản trị viên được rà phạm vi.")
@@ -637,6 +687,11 @@ class Dashboard(BaseHTTPRequestHandler):
                 if user["role"] != "admin":
                     raise PermissionError("Chỉ quản trị viên được chỉnh sửa email báo cáo.")
                 self.send_json(data.save_email(body.get("week"), body.get("subject"), body.get("body"), body.get("revision")))
+                return
+            if self.path == "/api/watch":
+                if user["role"] != "admin":
+                    raise PermissionError("Chỉ quản trị viên được sửa danh sách theo dõi.")
+                self.send_json(watch_change(body))
                 return
             if self.path == "/api/blocklist":
                 action = body.get("action")
@@ -687,7 +742,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 raise ValueError("Địa chỉ phải là một tài khoản @gmail.com hợp lệ.")
             recipient_settings(email=email, enabled=enabled, remove=remove, add=add)
             self.send_json(data.recipients_view())
-        except report_email.EmailEditConflict as exc:
+        except (report_email.EmailEditConflict, story_review.Conflict) as exc:
             self.send_json({"error": str(exc)}, status=409)
         except ValueError as exc:
             self.send_json({"error": str(exc) or "Dữ liệu yêu cầu không hợp lệ."}, status=400)
@@ -701,8 +756,10 @@ class Dashboard(BaseHTTPRequestHandler):
             message = "Không tìm thấy dữ liệu."
             if self.path == "/api/chat-history":
                 message = "Không tìm thấy hội thoại này (có thể đã bị xoá)."
+            elif self.path.startswith("/api/watch"):
+                message = "Không tìm thấy đối tượng hoặc link này (có thể đã bị xoá)."
             elif self.path.startswith("/api/subscriptions"):
-                message = "Không tìm thấy lịch theo dõi."
+                message = "Không tìm thấy lịch riêng."
             self.send_json({"error": message}, status=404)
         except (OSError, store.DatabaseError):
             self.send_json({"error": "Không ghi được dữ liệu."}, status=500)
@@ -721,6 +778,11 @@ if __name__ == "__main__":
                 data.apify_accounts()
             except Exception:  # noqa: BLE001 - the page reports the error itself
                 pass
+            for page in ("overview", "trends", "report"):  # bell of these pages takes 2–5 s when cold (08/12/2026)
+                try:
+                    data.bottlenecks(page)
+                except Exception:  # noqa: BLE001 - the bell reports its own error
+                    pass
             time.sleep(300)
     threading.Thread(target=warm_costs, daemon=True).start()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Dashboard) as server:

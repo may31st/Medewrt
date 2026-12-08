@@ -16,6 +16,7 @@
     <defs>
       <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="9" rx="2"/><rect x="13.5" y="3.5" width="7" height="5" rx="2"/><rect x="13.5" y="11.5" width="7" height="9" rx="2"/><rect x="3.5" y="15.5" width="7" height="5" rx="2"/></symbol>
       <symbol id="i-report" viewBox="0 0 24 24"><path d="M6.5 3.5h8l3 3v14h-11z"/><path d="M14.5 3.5v3h3M9 11h6M9 14.5h6M9 18h4"/></symbol>
+      <symbol id="i-review" viewBox="0 0 24 24"><path d="M5 21V4m0 1c4-4 9 4 14 0v10c-5 4-10-4-14 0"/></symbol>
       <symbol id="i-sources" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v12c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V6M4.5 12c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8"/></symbol>
       <symbol id="i-articles" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7 9h10M7 12.5h10M7 16h6"/></symbol>
       <symbol id="i-accounts" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m4.5 7.5 7.5 5.5 7.5-5.5"/></symbol>
@@ -25,6 +26,7 @@
       <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4.5v3.8h3.8"/><path d="M12 8v4.5l3 1.8"/></symbol>
       <symbol id="i-trend" viewBox="0 0 24 24"><path d="M3.5 17.5 9 12l4 4 7.5-8"/><path d="M15 8h5.5v5.5"/></symbol>
       <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5s-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5S9.5 6.1 12 3.5z"/></symbol>
+      <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6.5 4.5h11v15.5L12 15.6 6.5 20z"/></symbol>
       <symbol id="i-book" viewBox="0 0 24 24"><path d="M4.5 5.5c2.6-1 5.1-1 7.5.6 2.4-1.6 4.9-1.6 7.5-.6v13c-2.6-1-5.1-1-7.5.6-2.4-1.6-4.9-1.6-7.5-.6z"/><path d="M12 6.1v13"/></symbol>
       <symbol id="i-pipeline" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M6.6 7.6 10.4 10.4M13.6 13.6l3.8 2.8"/></symbol>
       <symbol id="i-kite" viewBox="0 0 24 24"><g transform="rotate(12 12 12)"><path d="M12 2.5 19 9l-7 9-7-9z"/><path d="M5 9h14M12 2.5V18M12 18c-.5 1.6-2 2.6-3.6 2.4M9.2 19.6l-1 1.4M10.6 20.9l-1.5.3"/></g></symbol>
@@ -81,6 +83,7 @@
         <ul aria-labelledby="g-storage">
           <li><a href="#/sources" data-page="sources"><svg class="ic"><use href="#i-sources"/></svg><span class="nav-label">Kho nguồn</span></a></li>
           <li><a href="#/articles" data-page="articles"><svg class="ic"><use href="#i-articles"/></svg><span class="nav-label">Kho tin</span></a></li>
+          <li><a href="#/watch" data-page="watch"><svg class="ic" aria-hidden="true"><use href="#i-bookmark"/></svg><span class="nav-label">Theo dõi</span></a></li>
           <li><a href="#/accounts" data-page="accounts"><svg class="ic"><use href="#i-accounts"/></svg><span class="nav-label">Kho tài khoản</span></a></li>
           <li><a href="#/block" data-page="block"><svg class="ic" aria-hidden="true"><use href="#i-block"/></svg><span class="nav-label">Danh sách chặn</span></a></li>
         </ul>
@@ -88,8 +91,9 @@
         <ul aria-labelledby="g-system">
           <li><a href="#/schedules" data-page="schedules"><svg class="ic"><use href="#i-schedules"/></svg><span class="nav-label">Lịch tự động</span></a></li>
           <li><a href="#/runs" data-page="runs"><svg class="ic"><use href="#i-runs"/></svg><span class="nav-label">Chạy thủ công</span></a></li>
-          <li><a href="#/subscriptions" data-page="subscriptions"><svg class="ic"><use href="#i-schedules"/></svg><span class="nav-label">Lịch cá nhân</span></a></li>
+          <li><a href="#/subscriptions" data-page="subscriptions"><svg class="ic"><use href="#i-schedules"/></svg><span class="nav-label">Lịch riêng</span></a></li>
           <li><a href="#/history" data-page="history"><svg class="ic"><use href="#i-history"/></svg><span class="nav-label">Lịch sử chạy</span></a></li>
+          <li hidden><a href="#/review" data-page="review"><svg class="ic" aria-hidden="true"><use href="#i-review"/></svg><span class="nav-label">Kiểm tra</span></a></li>
           <li><a href="#/pipeline" data-page="pipeline"><svg class="ic"><use href="#i-pipeline"/></svg><span class="nav-label">Quy trình</span></a></li>
         </ul>
       </nav>
@@ -143,7 +147,7 @@
       <h2 id="confirm-title">Xác nhận</h2>
       <div id="confirm-body"></div>
       <div class="dialog-actions">
-        <button value="cancel" class="button">Hủy</button>
+        <button value="cancel" class="button" formnovalidate>Hủy</button>
         <button value="ok" class="button primary" id="confirm-ok">Đồng ý</button>
       </div>
     </form>

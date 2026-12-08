@@ -1,0 +1,12 @@
+[Unit]
+Description=MediReport Lich theo doi (muc Quan tam)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/medireport
+# Lịch chạy độc lập. Các tác vụ dùng chung tài khoản Apify khóa trong khâu kiểm ngân sách và chạy actor.
+ExecStart=/usr/bin/flock -w 7200 /home/ubuntu/medireport/data/watch-linux.lock /home/ubuntu/medireport-venv/bin/python -X utf8 -B src/watchlist.py run --send-report
+TimeoutStartSec=3h

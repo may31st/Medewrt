@@ -9,17 +9,42 @@ run stopped by its own timeout still has its partial dataset, which is kept. Bef
 BC53_APIFY_MONTHLY_CEILING (default 4.50 USD on the 5 USD free plan) every Apify route stops with an error, so the
 weekly run never overdraws the plan. Author names and avatars are not kept.
 """
+import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 API = "https://api.apify.com/v2"
 FACEBOOK_SEARCH = "apify~facebook-search-scraper"
 XHS_SEARCH = "socialdatax~socialdatax-xhs-data-api"
 DEFAULT_CEILING = 4.50
+WATCH_TOKEN_ENV = "BC53_APIFY_TOKEN_3"
+ACCOUNT_LOCKS = Path(__file__).resolve().parents[1] / "data" / "apify-locks"
+
+
+@contextmanager
+def account_slot(token):
+    """Hold through the budget check and the actor run on the shared account."""
+    key = hashlib.sha256(token.encode()).hexdigest()
+    ACCOUNT_LOCKS.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(ACCOUNT_LOCKS / f"{key}.sqlite3", timeout=1800)) as db:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise ApifyBudget("Không lấy được khóa ngân sách của tài khoản Apify dùng chung.") from exc
+        with db:
+            yield
+
+
+def route_slot(token, env):
+    watch_key = env.get("BC53_WATCH_APIFY_TOKEN_ENV") or WATCH_TOKEN_ENV
+    return account_slot(token) if token == env.get(watch_key) else nullcontext()
 
 
 def headers(token):

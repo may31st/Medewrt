@@ -44,6 +44,7 @@ PATCHABLE = {
     "weekly_report.VERIFY_ACCEPT", "weekly_report.VERIFY_REJECT",
     # 01/12/2026: switches of the changes made after the self-grade of week 23/11
     "weekly_report.TITLE_NAMES", "weekly_report.VERIFY_CLAIMS", "weekly_report.FALLBACK_TITLES", "weekly_report.TIDY_EVIDENCE",
+    "weekly_report.JEV_ACCEPT_LOW_FIRST",
 }
 MARGIN = {"top10": 0.05, "email": 0.10, "ndcg5": 0.03}   # non-inferiority margins (9.3)
 TOP10, EMAIL = 10, 5
@@ -191,6 +192,8 @@ def freeze(config, version="v1"):
     """Make the last run of `config` a baseline: its caches -> data/bench/<name>/caches, plus baseline.json."""
     out = BENCH / config["name"]
     report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    if report.get("pinned_misses") is None:  # 08/12/2026: an --allow-calls run records no misses to check against
+        raise ValueError("lượt chạy cuối có gọi mô hình: chạy lại ghim bộ đệm (--caches, không --allow-calls) rồi mới freeze")
     target = out / "caches"
     target.mkdir(parents=True, exist_ok=True)
     digests = {}
@@ -255,7 +258,9 @@ def run(config, split="dev0", allow_calls=False, version="v1", *, scope_calls=Fa
             _, manifest = W.build(date.fromisoformat(week), jev=jev, luna=luna, out_dir=folder, history=set(),
                                   snapshot_dir=snapshot.parent, variant=config["variant"], cache=cache,
                                   selective_scope=config.get("selective_scope", False),
-                                  parallel_a=config.get("parallel_a", False), sjf_only=config.get("sjf_only", False))
+                                  parallel_a=config.get("parallel_a", False), sjf_only=config.get("sjf_only", False),
+                                  # 08/12/2026: build()'s default is bound at import, so pass the patched floor here
+                                  floor_usefulness=screen.FLOOR_USEFULNESS)
             built[week] = folder
     report = score(config["name"], built, version)
     report.update(config=config, split=split, allow_calls=allow_calls, scope_calls=scope_calls,
@@ -435,8 +440,35 @@ def score(name, built, version="v1", ranking_overrides=None):
 
 
 def summary_shown(decision):
-    """The Vietnamese summary reaches the e-mail only when every check passed (weekly_report: problems hide it)."""
+    """Whether the summary was published, including reports created before field-level checks."""
+    if "summary_published" in decision:
+        return bool(decision["summary_published"])
     return bool((decision.get("draft_shown") or {}).get("summary_vi")) and not decision.get("problems")
+
+
+def editorial_shadow(folder):
+    """Compare routing on recorded Jev answers. No rerendering or model calls."""
+    from weekly_report import jev_editorial_route
+
+    folder = Path(folder)
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    included = set(manifest["rankings"][manifest["official_ranking"]])
+    decisions = json.loads((folder / "decisions.json").read_text(encoding="utf-8"))
+    results = Counter()
+    withheld = []
+    for row in decisions:
+        answers = row.get("jev_verify")
+        if row["item_id"] not in included or not answers:
+            continue
+        results["with_answers"] += 1
+        baseline = jev_editorial_route(answers, accept_low_first=False)
+        candidate = jev_editorial_route(answers, accept_low_first=True)
+        if baseline != candidate:
+            results[f"{baseline}_to_{candidate}"] += 1
+            if not summary_shown(row):
+                withheld.append({"item_id": row["item_id"], "problems": row.get("problems") or []})
+    return dict(week=manifest["week"], total=len(included), routing=dict(results),
+                changed_currently_withheld=withheld)
 
 
 def system_says(name, decision):
@@ -685,7 +717,7 @@ def holes(specs, split="dev0", version="v1"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=["run", "compare", "holes", "redteam", "freeze"])
+    parser.add_argument("action", choices=["run", "compare", "holes", "redteam", "freeze", "editorial-shadow"])
     parser.add_argument("--config")
     parser.add_argument("--split", default="dev0")
     calls = parser.add_mutually_exclusive_group()
@@ -706,6 +738,10 @@ def main():
                               pinned_check=report["pinned_check"], caches=report["caches"]), ensure_ascii=False, indent=1))
     elif args.action == "freeze":
         print(json.dumps(freeze(load_config(args.config)), ensure_ascii=False, indent=1))
+    elif args.action == "editorial-shadow":
+        if not args.a:
+            parser.error("editorial-shadow cần --a <thư mục báo cáo>")
+        print(json.dumps(editorial_shadow(args.a), ensure_ascii=False, indent=1))
     elif args.action == "compare":
         print(json.dumps(compare(args.a, args.b, args.test, args.split), ensure_ascii=False, indent=1))
     elif args.action == "redteam":

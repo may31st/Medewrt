@@ -1,7 +1,7 @@
 """Rebuild past weeks from free routes that can search by date (25/11/2026).
 
 Each Monday–Sunday week is collected into a separate store. The dashboard reads the exported counts separately
-from the weekly reports. Excludes Apify, disabled TikHub and recent-only
+from the weekly reports. Excludes Apify and recent-only
 routes (Bing News, RSS, Mastodon, web pages). Brave uses the project's free allowance.
 
     python -X utf8 -B history_backfill.py collect --from 2025-12-29 --through 2026-11-02   # resumable
@@ -23,7 +23,7 @@ from collect import HISTORY_MODES  # noqa: E402
 STORE = ROOT / "data" / "history-2026"
 OUT = ROOT / "data" / "weekly-history-2026"
 PROGRESS = OUT / "progress.json"
-EXCLUDED_MODES = {"tikhub_tiktok"}
+EXCLUDED_MODES = set()
 LIMIT = 50
 
 
