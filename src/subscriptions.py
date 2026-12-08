@@ -196,7 +196,7 @@ def change(user, body, now=None):
         if action == "toggle":
             if type(body.get("active")) is not bool:
                 raise ValueError("Trạng thái lịch không hợp lệ.")
-            db.execute("UPDATE subscriptions SET active=? WHERE id=?", (body["active"], schedule_id))
+            db.execute("UPDATE subscriptions SET active=? WHERE id=?", (int(body["active"]), schedule_id))
             return {"ok": True}
         owner = body.get("owner_email", previous.get("owner_email", user["email"]))
         if not isinstance(owner, str):
@@ -224,10 +224,10 @@ def change(user, body, now=None):
                 raise ValueError(f"Mỗi người nhận có tối đa {LIMIT} lịch.")
             db.execute("INSERT INTO subscriptions VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
                        (schedule_id, owner, name, json.dumps(filters, ensure_ascii=False), weekday, clock,
-                        maximum, send_empty, (now or datetime.now(VN)).isoformat()))
+                        maximum, int(send_empty), (now or datetime.now(VN)).isoformat()))
         else:
             db.execute("UPDATE subscriptions SET name=?, filters=?, weekday=?, time=?, max_items=?, send_empty=? WHERE id=?",
-                       (name, json.dumps(filters, ensure_ascii=False), weekday, clock, maximum, send_empty, schedule_id))
+                       (name, json.dumps(filters, ensure_ascii=False), weekday, clock, maximum, int(send_empty), schedule_id))
             db.execute("DELETE FROM subscription_runs WHERE sub_id=? AND status IN ('pending','retry')",
                        (schedule_id,))
         return read_subscription(db.execute("SELECT * FROM subscriptions WHERE id=?", (schedule_id,)).fetchone())
@@ -595,7 +595,7 @@ def queue_due(now):
                     sections.append((schedule, picked, events))
                 if waiting_watch or not sections:
                     continue
-                batch_id = f"digest-{uuid4().hex}"
+                batch_id = f"digest-{due:%Y%m%d%H%M}-{uuid4().hex}"
                 db.execute("INSERT INTO digest_batches VALUES (?, ?, 'pending', NULL)", (batch_id, owner))
                 chosen = _shared_attachment_items([(picked, schedule["max_items"]) for schedule, picked, _ in sections])
                 for (schedule, picked, events), items in zip(sections, chosen):
@@ -648,7 +648,8 @@ def dispatch(now=None, send=send_mail):
         if send is send_mail:
             reconcile_confirmed(db, now)
         queue_due(now)
-        pending = db.execute("SELECT id, owner_email FROM digest_batches WHERE status='pending' ORDER BY rowid").fetchall()
+        # Mã lô bắt đầu bằng giờ đến hạn nên sắp theo id là theo hạn (PostgreSQL không có rowid; 08/12/2026).
+        pending = db.execute("SELECT id, owner_email FROM digest_batches WHERE status='pending' ORDER BY id").fetchall()
         for batch_id, owner in pending:
             with db:
                 db.execute("BEGIN IMMEDIATE")

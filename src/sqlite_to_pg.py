@@ -6,6 +6,8 @@
     python -X utf8 -B src/sqlite_to_pg.py check collection     # chỉ so, không ghi
     python -X utf8 -B src/sqlite_to_pg.py load kite             # chat/index.sqlite3 + chat/jev_cache.sqlite3
     python -X utf8 -B src/sqlite_to_pg.py load kite-history     # chat/history.sqlite3 + chat/history-staff/*.sqlite3
+    python -X utf8 -B src/sqlite_to_pg.py load watch            # watch.sqlite3 (Theo dõi)
+    python -X utf8 -B src/sqlite_to_pg.py load review           # story_review.sqlite3 (duyệt cờ của Kiểm tra)
     python -X utf8 -B src/sqlite_to_pg.py dump collection --data-dir <thư mục trống>     # quay lại (X13): PostgreSQL -> file
     python -X utf8 -B src/sqlite_to_pg.py dump kite-history --data-dir <thư mục trống>   # quay lại: tách theo tài khoản
 
@@ -32,7 +34,7 @@ import store
 
 # Miền PostgreSQL -> các miền của store (mỗi miền một file SQLite hiện tại). kite-history nạp riêng (load_history).
 DOMAINS = {"app": ("auth", "subscriptions"), "delivery": ("delivery",), "collection": ("collection",),
-           "kite": ("kite", "kite_jev")}
+           "kite": ("kite", "kite_jev"), "watch": ("watch",), "review": ("story_review",)}
 HISTORY = "kite-history"
 SKIP = ("sqlite_",)  # bảng nội bộ của SQLite (sqlite_sequence, sqlite_stat1)
 
@@ -355,7 +357,8 @@ def sqlite_ddl(name):
     if name in ("kite", "kite_jev"):
         import chatbot
         return chatbot.SCHEMA if name == "kite" else chatbot.JEV_SCHEMA
-    module = {"auth": "dashboard_auth", "subscriptions": "subscriptions", "delivery": "delivery"}[name]
+    module = {"auth": "dashboard_auth", "subscriptions": "subscriptions", "delivery": "delivery",
+              "watch": "watchlist", "story_review": "story_review"}[name]
     return __import__(module).SCHEMA
 
 

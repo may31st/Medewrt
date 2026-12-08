@@ -90,7 +90,8 @@ def report_run(tmp_path, monkeypatch):
             ("link_error", "Lỗi thử", "", "", "https://example.com/error"),
         ]
         for i, event in enumerate(events):
-            db.execute("INSERT INTO watch_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            db.execute(f"INSERT INTO watch_events ({watchlist.EVENT_COLUMNS}) "
+                       f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {watchlist.NEXT_SEQ})",
                        (str(i), target["id"], target["links"][0]["id"], *event,
                         "2026-12-07T07:00:00+07:00", "a" * 32))
         snapshot = {"posts": [{"url": "https://example.com/offer", "text": "⭐ Ưu đãi gói sinh 10%."}]}

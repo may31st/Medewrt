@@ -112,7 +112,8 @@ def test_watch_digest_waits_for_screened_report_without_needing_weekly_report(tm
     with closing(watchlist.connect()) as db, db:
         db.execute("INSERT INTO watch_runs VALUES (?, ?, NULL, 'running', '{}')", (run_id, started))
         for eid, title in (("keep", "Bài thô trong phạm vi"), ("drop", "Hội thảo nhi khoa bị loại")):
-            db.execute("INSERT INTO watch_events VALUES (?, ?, ?, 'post_new', ?, '', '', ?, ?, ?)",
+            db.execute(f"INSERT INTO watch_events ({watchlist.EVENT_COLUMNS}) "
+                       f"VALUES (?, ?, ?, 'post_new', ?, '', '', ?, ?, ?, {watchlist.NEXT_SEQ})",
                        (eid, target["id"], target["links"][0]["id"], title,
                         f"https://example.test/{eid}", started, run_id))
     sent = []

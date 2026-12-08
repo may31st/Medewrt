@@ -1,0 +1,9 @@
+[Unit]
+Description=MediReport daily PostgreSQL backup at 03:30 Vietnam time
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Asia/Ho_Chi_Minh
+Persistent=true
+
+[Install]
+WantedBy=timers.target
