@@ -176,3 +176,21 @@ def test_http_kite_access_uses_the_signed_in_account(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             worker.join()
+
+
+@pytest.mark.parametrize("sent", [None, "luna", "jev", "khác"])
+def test_chat_api_serves_only_the_jev_version(tmp_path, monkeypatch, sent):
+    """09/12/2026 (owner): Kite serves only the Jev version; a variant sent by the page is ignored."""
+    index = str(tmp_path / "index.sqlite3")
+    make_index(index)
+    monkeypatch.setattr(H, "PATH", tmp_path / "history.sqlite3")
+    original, used = S.chatbot.Chatbot, []
+
+    def build(variant):
+        used.append(variant)
+        return original(variant, luna=FakeLuna(chat_route=lambda data: route(intent="unclear", clarify="Bạn hỏi gì?")),
+                        embed=fake_embed, index_path=index)
+    monkeypatch.setattr(S.chatbot, "Chatbot", build)
+    body = {"message": "câu hỏi"} | ({"variant": sent} if sent else {})
+    S.chat(body, ADMIN)
+    assert used == ["jev"]
