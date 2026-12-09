@@ -25,7 +25,8 @@ LABELS = {"useful": {0, 1, 2, 3}, "scope": {"in", "partial", "out"}, "same_event
           # summary (26/11/2026): is the Vietnamese summary true to the source? country: ISO alpha-2 or "unknown";
           # dimension: the BRD dimension of the story
           "summary": {"faithful", "minor", "unfaithful"},
-          # "out" (01/12/2026, owner): research papers and service reviews lie outside the 4 dimensions; skipped when scoring
+          # "out" (01/12/2026, owner): research papers and service reviews lie outside the 4 dimensions; from 09/12/2026 it
+          # is scored as the fifth dimension `other` ("Khác (nghiên cứu, trải nghiệm)")
           "dimension": {"services", "demand", "products", "market", "out"}}
 REQUIRED = {"useful": ("item_id", "week", "label", "labeler", "split", "status", "origin"),
             "scope": ("item_id", "week", "label", "labeler", "split", "status", "origin"),

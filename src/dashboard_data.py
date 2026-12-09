@@ -43,7 +43,7 @@ DIMENSIONS = tuple(taxonomy.dimension_names().values())
 SCOPE_KINDS = ("Chỉ ở cữ", "Chỉ chăm sóc sau sinh", "Cả hai")
 # collect.py candidate_scopes: the scope of the search query that found an item (not a judgement of its text)
 ARTICLE_SCOPES = taxonomy.scope_names()
-HEADERS = {"Tiêu đề": "title", "Tóm tắt tiếng Việt": "summary", "Chiều thông tin": "dimension", "Phạm vi": "scopes",
+HEADERS = {"Tiêu đề": "title", "Tóm tắt tiếng Việt": "summary", "Chiều thông tin": "dimension", "Chiều phụ": "dimension_alt", "Phạm vi": "scopes",
            "Quốc gia": "country_cell", "Ngôn ngữ gốc": "language", "Link gốc": "url", "Link cùng nội dung": "links",
            "Ngày đăng": "published", "Ngày thu thập": "observed", "Số nguồn độc lập": "independent",
            "Điểm xếp hạng": "score", "Thông số sản phẩm": "specifications",
@@ -2272,7 +2272,8 @@ def pipeline(report_week=None, *, compact=False):
              ]),
         dict(key="classify", name="Quốc gia & chiều thông tin",
              method="Quốc gia: tên miền, nhà xuất bản, dấu hiệu trong bài (thành phố, tiền tệ, cơ quan) và quốc gia Luna chỉ ra khi viết nháp. "
-                    "Chiều thông tin: 4 câu Jev, cộng luật policy_action (tin chính sách chuyển sang “Thị trường & chuyên môn”).",
+                    "Chiều thông tin: 4 câu Jev, cộng luật policy_action (tin chính sách chuyển sang “Thị trường & chuyên môn”); "
+                    "bài nghiên cứu vào chiều “Khác (nghiên cứu, trải nghiệm)” (từ 09/12/2026).",
              steps=["Gắn quốc gia theo thứ tự căn cứ mạnh đến yếu", "Không đủ căn cứ thì để trống, không đoán theo ngôn ngữ", "Chọn chiều thông tin theo câu trả lời Jev cao nhất, áp luật chính sách"],
              results=[("Chưa rõ quốc gia", f"{unknown} tin ({round(100 * unknown / max(1, len(b['stories'])))}%)")] +
                      [(d, str(dims.get(d, 0))) for d in DIMENSIONS],

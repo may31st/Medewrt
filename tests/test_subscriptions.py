@@ -441,7 +441,7 @@ def test_email_matches_weekly_layout_top_five_and_excel(monkeypatch):
     assert book.sheetnames == ["Danh sách tin", "Thông tin lịch"]
     sheet = book["Danh sách tin"]
     assert [sheet.cell(r, 2).value for r in range(2, 9)] == [f"Tin {i}" for i in range(6, -1, -1)]
-    assert sheet.cell(1, 2).value == "Tiêu đề" and sheet.cell(2, 8).hyperlink.target == "https://news.example/6"
+    assert sheet.cell(1, 2).value == "Tiêu đề" and sheet.cell(2, 9).hyperlink.target == "https://news.example/6"
 
 
 @pytest.mark.parametrize("test, prefix", [(False, "Lịch riêng"), (True, "Thử lịch")])

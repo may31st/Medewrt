@@ -47,6 +47,8 @@ PATCHABLE = {
     "weekly_report.JEV_ACCEPT_LOW_FIRST",
     # 09/12/2026: the subreddit country table (08/12), so its control runs from a config instead of a wrapper
     "countries.SUBREDDIT_COUNTRY",
+    # 09/12/2026: country and dimension review (docs/benchmarks/2026-12-09-country-dimension-review.md)
+    "countries.BODY_SINGLE", "weekly_report.REVIEW_DISPUTED", "weekly_report.RESEARCH_TO_OTHER", "weekly_report.ALT_DIMENSION", "screen.ALT_MARGIN",
 }
 MARGIN = {"top10": 0.05, "email": 0.10, "ndcg5": 0.03}   # non-inferiority margins (9.3)
 TOP10, EMAIL = 10, 5
@@ -238,6 +240,34 @@ def scope_bench_caches(out):
 
 # ---------- run ----------
 
+@contextmanager
+def recounted_countries(on):
+    """09/12/2026: snapshots keep the country fields of the day they were exported, so a change to countries.py did not
+    reach the bench (the subreddit control of 08/12 changed nothing). With `recount_countries`, records read from a
+    weekly snapshot get countries.attribute() again with today's rules, as the export does in production."""
+    import countries
+    import weekly_report as W
+    if not on:
+        yield
+        return
+    registry = json.loads((ROOT / "sources.json").read_text(encoding="utf-8-sig"))
+    original = W.read_jsonl
+
+    def read(path):
+        rows = original(path)
+        if Path(path).name.startswith("items-") and not Path(path).name.endswith(".manifest.json"):
+            for row in rows:
+                if row.get("url"):
+                    ids = list(dict.fromkeys([row.get("source_id"), *(row.get("source_ids") or [])]))
+                    row.update(countries.attribute(row, {key: registry[key] for key in ids if key in registry}))
+        return rows
+    W.read_jsonl = read
+    try:
+        yield
+    finally:
+        W.read_jsonl = original
+
+
 def run(config, split="dev0", allow_calls=False, version="v1", *, scope_calls=False, caches=None, jev_only=False):
     import screen
     import weekly_report as W
@@ -253,7 +283,7 @@ def run(config, split="dev0", allow_calls=False, version="v1", *, scope_calls=Fa
         cache = screen.Cache(jev_path)
     jev, luna, pinned_jev, pinned_luna = models(allow_calls, luna_cache, scope_calls=scope_calls, jev_only=jev_only)
     built = {}
-    with configured(config):
+    with configured(config), recounted_countries(config.get("recount_countries", False)):
         for week, info in sorted(weeks.items()):
             snapshot = ROOT / info["snapshot"]
             folder = out / week
@@ -394,13 +424,25 @@ def score(name, built, version="v1", ranking_overrides=None):
             c[("shown_" if shown else "hidden_") + row["label"]] += 1
         for task in ("country", "dimension"):
             for row in golden.load(task, version):
-                if row.get("week") != week or row["item_id"] not in by_item or row["label"] == "out":
-                    continue  # "out": outside the 4 dimensions, skipped for now (owner, 01/12/2026)
+                if row.get("week") != week or row["item_id"] not in by_item:
+                    continue
                 said = by_item[row["item_id"]].get(task) or "unknown"
+                label = row["label"]
+                if task == "dimension":
+                    # 09/12/2026: golden `out` (owner 01/12) is the fifth dimension `other`; `accuracy4` keeps the old
+                    # measure (4 dimensions, `out` rows skipped) comparable with earlier runs
+                    label = "other" if label == "out" else label
+                    if label != "other":
+                        totals["dimension4"]["n"] += 1
+                        totals["dimension4"]["right"] += said == label
                 totals[task]["n"] += 1
-                totals[task]["right"] += said == row["label"]
-                if said != row["label"]:
-                    totals[task + "_errors"][f"{said}→{row['label']}"] += 1
+                totals[task]["right"] += said == label
+                if task == "dimension":  # 09/12/2026: right as first or as secondary dimension, and how often shown
+                    alt = by_item[row["item_id"]].get("dimension_alt")
+                    totals["dimension2"]["right"] += said == label or alt == label
+                    totals["dimension2"]["with_alt"] += bool(alt)
+                if said != label:
+                    totals[task + "_errors"][f"{said}→{label}"] += 1
         week_out["regression"] = regression_checks(by_item, manifest)
         per_week[week] = week_out
     summary = {}
@@ -435,6 +477,10 @@ def score(name, built, version="v1", ranking_overrides=None):
     for task in ("country", "dimension"):
         summary[task] = dict(accuracy=_rate(totals[task]["right"], totals[task]["n"]), n=totals[task]["n"],
                              errors=dict(totals[task + "_errors"].most_common(8)))
+    summary["dimension"]["accuracy4"] = _rate(totals["dimension4"]["right"], totals["dimension4"]["n"])
+    summary["dimension"]["n4"] = totals["dimension4"]["n"]
+    summary["dimension"]["accuracy_with_alt"] = _rate(totals["dimension2"]["right"], totals["dimension"]["n"])
+    summary["dimension"]["alt_shown"] = totals["dimension2"]["with_alt"]
     fails = [f"{w}: {name}" for w, v in per_week.items() for name, ok in v["regression"].items() if ok is False]
     summary["regression"] = dict(failed=fails, checked=sum(ok is not None for v in per_week.values() for ok in v["regression"].values()))
     summary["cost_usd"] = round(sum(sum((v["cost_usd"] or {}).values()) for v in per_week.values()), 4)

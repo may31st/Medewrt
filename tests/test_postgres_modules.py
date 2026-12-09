@@ -82,7 +82,7 @@ def test_collect_connect_creates_the_same_taxonomy(backend):
         links = db.execute("SELECT scope_id, dimension_id FROM scope_dimensions ORDER BY 1, 2").fetchall()
         assert taxonomy.sync(db) is False  # mở lại không ghi
     assert [s[0] for s in scopes] == list(taxonomy.scope_codes())
-    assert [d[1] for d in dims] == list(taxonomy.dimension_names().values()) and len(links) == 8
+    assert [d[1] for d in dims] == list(taxonomy.dimension_names().values()) and len(links) == 10  # 5 chiều từ 09/12/2026
 
 
 def test_collect_save_counts_and_rows(backend):

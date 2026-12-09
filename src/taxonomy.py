@@ -22,6 +22,8 @@ DIMENSIONS = (
     ("demand", "Nhu cầu khách hàng"),
     ("products", "Sản phẩm & công nghệ"),
     ("market", "Thị trường & chuyên môn"),
+    # 09/12/2026 (chủ dự án): nghiên cứu y khoa và bài kể trải nghiệm dùng dịch vụ, nhãn golden `out`
+    ("other", "Khác (nghiên cứu, trải nghiệm)"),
 )
 
 # Chiều áp dụng cho từng scope báo cáo. Hiện hai scope dùng chung bốn chiều.

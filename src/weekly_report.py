@@ -893,6 +893,13 @@ def draft_country(first, final, sources):
 
 
 COUNTRY_REVIEW_LIMIT = 24
+# 09/12/2026 (owner): a research paper goes to the fifth dimension "Khác (nghiên cứu, trải nghiệm)" (golden `out`;
+# test 6/6 research items are `out`).
+RESEARCH_TO_OTHER = True
+RESEARCH_KINDS = {"research", "research_reference"}
+# 09/12/2026: second dimension when Jev's top two are within screen.ALT_MARGIN (column "Chiều phụ", one value per cell)
+ALT_DIMENSION = True
+REVIEW_DISPUTED = True  # 09/12/2026: review text_model countries that differ from the page's own country
 COUNTRY_REVIEW_PROMPT = """Xác định thị trường mà tin nói tới. Chỉ dùng các đoạn nguồn được cung cấp.
 Trả status single nếu có một nước, multiple nếu nội dung chính nói về nhiều thị trường, unknown nếu thiếu căn cứ.
 Với single, trả mã ISO alpha-2 và role là event, service, study hoặc market theo vai trò của địa danh.
@@ -1106,6 +1113,13 @@ def previous_country_labels(folder, snapshot):
     return {row["item_id"]: row for row in json.loads(decisions.read_text(encoding="utf8")) if row.get("country")}
 
 
+def home_country(record):
+    """The one country that the page's own signals point to (country-code domain, or a language spoken in one
+    country), or None."""
+    codes = {countries.domain_country(record.get("url")), countries.language_country(record.get("language"))} - {None}
+    return next(iter(codes)) if len(codes) == 1 else None
+
+
 def review_country_batch(stories, reviewer, previous, workers):
     candidates = []
     for story in stories:
@@ -1114,8 +1128,15 @@ def review_country_batch(stories, reviewer, previous, workers):
         trace = story.setdefault("country_trace", {})
         if lost:
             trace["previous"] = {"code": old["country"], "basis": old["country_basis"]}
-        if story["country_basis"] not in DIRECT_COUNTRY_BASES and any(evidence_for(r)[1] == "excerpt" for r in story["members"]):
-            candidates.append((lost, bool(trace.get("conflict")), not story["country"], story))
+        # 09/12/2026: a place the summary writer read can be a place the story only mentions (a Korean report on a
+        # Shanghai centre); when it differs from the page's own country, the reviewer looks again.
+        home = home_country(story["lead"])
+        disputed = REVIEW_DISPUTED and story["country_basis"] == "text_model" and home is not None and home != story["country"]
+        if disputed:
+            trace["home"] = home
+        if (story["country_basis"] not in DIRECT_COUNTRY_BASES or disputed) and any(
+                evidence_for(r)[1] == "excerpt" for r in story["members"]):
+            candidates.append((lost, bool(trace.get("conflict")) or disputed, not story["country"], story))
     selected = [item[-1] for item in sorted(candidates, key=lambda item: item[:3], reverse=True)[:COUNTRY_REVIEW_LIMIT]]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for story, decision in zip(selected, pool.map(lambda s: review_country(reviewer, s), selected)):
@@ -1516,6 +1537,14 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
         if dim is None and story.get("luna") and story["luna"].get("dimension") in DIMENSIONS_VI:
             dim = story["luna"]["dimension"]
         story["dimension"] = dim or "market"
+        story["dimension_alt"] = None
+        if a and ALT_DIMENSION and dim is not None:
+            alt = screen.dimension_alt(a)
+            if alt == dim:  # the policy rule moved the first to market; the other of the two is the alternative
+                alt = max(("services", "demand", "products", "market"), key=lambda n: -1 if n == dim else a["dim_" + n])
+            story["dimension_alt"] = alt
+        if RESEARCH_TO_OTHER and story["lead"].get("kind") in RESEARCH_KINDS:
+            story["dimension"], story["dimension_alt"] = "other", None
         if a:
             story["scopes"] = scopes_of(a)
             story["flags_jev"] = (screen.flags_v4(a) if v4 else screen.flags_v3(a) if v3 else screen.flags_v2(a) if v2
@@ -1786,7 +1815,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
                           country_evidence_url=(s.get("text_country") or {}).get("url") if s.get("country_basis") in {"text_model", "text_hint", "review_model"} else None,
                           country_hints=s.get("country_hints"), country_status=s.get("country_status"),
                           country_trace=s.get("country_trace"),
-                          dimension=s.get("dimension"), scopes=s.get("scopes"),  # 26/11/2026: golden dimension task
+                          dimension=s.get("dimension"), dimension_alt=s.get("dimension_alt"), scopes=s.get("scopes"),  # 26/11/2026: golden dimension task
                           merged_from=s.get("merged_from"), verified_by=s.get("verified_by"),
                           jev_verify=s.get("jev_verify"), draft_shown=s.get("draft_shown"),
                           draft_evidence=s.get("draft_evidence"), quote_rejects=s.get("quote_rejects"),
@@ -2029,6 +2058,7 @@ def row_for(story):
     groups = [g for g in lead.get("group") or [] if g]
     return dict(title=story.get("title") or lead.get("title") or MISSING, summary=story.get("summary") or MISSING,
                 dimension=DIMENSIONS_VI.get(story["dimension"], story["dimension"]),
+                dimension_alt=DIMENSIONS_VI.get(story.get("dimension_alt"), "") if story.get("dimension_alt") else "",
                 scopes=scope_cell(story.get("scopes")),
                 country=country_label(code) if code else MISSING,
                 country_basis=countries.BASIS_NOTE.get(story.get("country_basis"), "") if code else "",
@@ -2077,6 +2107,7 @@ def sheet2(records, extra, outcome, ranked, window, gated):
 # code (technical id: one line, small grey).
 COLUMNS = (("STT", "stt", 6, "int"), ("Tiêu đề", "title", 42, "wrap"), ("Tóm tắt tiếng Việt", "summary", 62, "wrap"),
            ("Phạm vi", "scopes", 16, "center"), ("Chiều thông tin", "dimension", 22, "center"),
+           ("Chiều phụ", "dimension_alt", 18, "center"),
            ("Quốc gia", "country", 16, "center"), ("Ngôn ngữ gốc", "language", 19, "center"),
            ("Link gốc", "url", 16, "link"), ("Link cùng nội dung", "links", 20, "related"),
            ("Ngày đăng", "published", 12, "date"), ("Ngày thu thập", "observed", 12, "date"),

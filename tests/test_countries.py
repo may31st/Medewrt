@@ -58,6 +58,13 @@ class CountryV2Tests(unittest.TestCase):
         c = attribute(dict(title="Dịch vụ ở cữ tăng giá", url="https://vnexpress.net/c"), outlet)
         self.assertEqual((c["country"], c["country_basis"], c["source_country"]), ("VN", "publisher", "VN"))
 
+    def test_body_naming_several_countries_is_not_a_basis(self):
+        outlet = {"RSS": {"mode": "rss", "market": "GB"}}
+        a = attribute(dict(title="Doanh nhân kể về áp lực sau sinh", url="https://example.com/a",
+                           evidence_excerpt="Filmed in Italy, aired in the United Kingdom"), outlet)
+        self.assertEqual((a["country"], a["country_basis"]), ("GB", "publisher"))
+        self.assertEqual(set(a["subject_countries"]), {"IT", "GB"})
+
     def test_search_market_is_weak_and_not_a_publisher_country(self):
         bing = {"D13": {"mode": "bing_news", "market": "VN"}}
         d = attribute(dict(title="Postpartum care trends", url="https://www.msn.com/x"), bing)
@@ -91,3 +98,19 @@ class PlatformCountryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_secondary_dimension_only_when_jev_is_torn():
+    import screen
+    a = dict(dim_services=0.9, dim_demand=0.85, dim_products=0.1, dim_market=0.2)
+    assert screen.dimension(a) == "services" and screen.dimension_alt(a) == "demand"
+    assert screen.dimension_alt(dict(a, dim_demand=0.7)) is None      # margin 0.2
+    assert screen.dimension_alt(dict(a, dim_services=0.45, dim_demand=0.4)) is None  # under the floor
+
+
+def test_secondary_dimension_only_when_jev_is_torn():
+    import screen
+    a = dict(dim_services=0.9, dim_demand=0.85, dim_products=0.1, dim_market=0.2)
+    assert screen.dimension(a) == "services" and screen.dimension_alt(a) == "demand"
+    assert screen.dimension_alt(dict(a, dim_demand=0.7)) is None      # margin 0.2
+    assert screen.dimension_alt(dict(a, dim_services=0.45, dim_demand=0.4)) is None  # under the floor

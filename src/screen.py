@@ -475,6 +475,20 @@ def dimension(a, floor=0.5):
     return best.removeprefix("dim_") if a[best] >= floor else None
 
 
+# 09/12/2026: Jev often scores two dimensions alike; when the top two are within ALT_MARGIN (and both reach the floor)
+# the second is shown as a secondary dimension. Golden: label in Jev's top two ~92%, in the top one ~78%.
+ALT_MARGIN = 0.1
+
+
+def dimension_alt(a, floor=0.5, margin=None):
+    """The second dimension when it is within `margin` of the first, else None."""
+    margin = ALT_MARGIN if margin is None else margin
+    first, second = sorted(DIMENSIONS, key=lambda name: a[name], reverse=True)[:2]
+    if a[second] >= floor and a[first] - a[second] < margin:
+        return second.removeprefix("dim_")
+    return None
+
+
 def flags(a, at=0.7):
     return [name for name in FLAGS if a.get(name, 0) >= at]
 
