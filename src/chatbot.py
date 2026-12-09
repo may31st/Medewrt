@@ -55,7 +55,7 @@ VARIANTS = {
     "luna": dict(name="Không Jev", rerank=None, verify="luna"),
     "jev": dict(name="Có Jev", rerank="jev", verify="jev"),
 }
-DEFAULT_VARIANT = "jev"  # 26/11 vòng 2: bản jev đạt đủ luật quyết định trên test3 (docs/benchmarks/2026-11-26-kite-jev.md)
+DEFAULT_VARIANT = "jev"  # 26/11 vòng 2 đạt luật quyết định trên test3; 09/12 chủ dự án chốt chỉ phục vụ bản này. "luna" còn cho bench_chat.
 CODE_VERSION = "chat-24"  # đổi khi thay prompt hoặc luật xử lý để bỏ kết quả lưu đệm cũ (24: tin nổi bật theo xếp hạng, ngày kiểu Việt Nam, 08/12)
 SCOPE_VI = taxonomy.scope_names()
 REFUSALS = {

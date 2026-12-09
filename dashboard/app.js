@@ -1505,7 +1505,7 @@
   /* ================= Kite (chatbot, 26/11/2026) =================
      Tra cứu các tin đã vào báo cáo. Mỗi ý có số nguồn bấm được; ý không có nguồn thì không hiện.
      Máy chủ lưu các lượt đã trả lời và lấy ngữ cảnh theo mã hội thoại. */
-  const kite = { log: [], conv: null, busy: false, variant: "jev" };
+  const kite = { log: [], conv: null, busy: false };
   function resetKiteChat() {
     kite.log = [];
     kite.conv = null;
@@ -1601,7 +1601,7 @@
         h("button", { type: "button", class: "linkish", onclick: () => openStory(r.week, r.id, r.analysis) }, `${r.title} · ${countryLabel(r.country)} · tuần ${shortWeek(r.week)}`),
         r.flags.length ? h("span", { class: "chip warn", style: { marginLeft: "6px" } }, "Cần kiểm tra") : null)))));
     const checked = a ? a.points.length : 0, dropped = (o.dropped || []).length;
-    parts.push(h("p", { class: "kite-meta" }, [o.coverage && o.coverage.note, o.variant_name, o.cached ? "trả từ bộ nhớ đệm" : secs(o.elapsed_ms),
+    parts.push(h("p", { class: "kite-meta" }, [o.coverage && o.coverage.note, o.cached ? "trả từ bộ nhớ đệm" : secs(o.elapsed_ms),
       o.cost_usd ? `${usd.format(o.cost_usd)} USD` : null,
       (checked || dropped) ? `${checked} ý đã kiểm chứng${dropped ? `, bỏ ${dropped} ý không qua kiểm` : ""}` : null].filter(Boolean).join(" · ")));
     if (dropped) parts.push(h("details", { class: "kite-dropped" }, h("summary", { text: "Các ý bị bỏ và lý do" }),
@@ -1626,9 +1626,6 @@
     const histList = h("ul", { class: "kite-hist-list" });
     const histErr = h("p", { class: "error", role: "alert" });
     const clearBtn = h("button", { type: "button", class: "linkish danger-link" }, "Xoá tất cả");
-    const variantSel = h("select", { "aria-label": "Bản Kite", title: "Bản có Jev: Jev xếp lại kết quả tìm, chặn câu không có bằng chứng và kiểm từng ý (đang thử nghiệm)",
-      onchange: (e) => { kite.variant = e.target.value; } },
-      [["luna", "Bản: Không Jev"], ["jev", "Bản: Có Jev (thử)"]].map(([v, l]) => h("option", { value: v, selected: kite.variant === v }, l)));
     const paint = () => {
       // Every conversation opens with Kite's greeting (display only, not saved).
       logBox.replaceChildren(...[h("div", { class: "kite-msg bot kite-hello" }, h("div", { class: "kite-who" }, icon("kite"), h("b", { text: "Kite" })),
@@ -1662,9 +1659,9 @@
       try {
         const c = await api(`/api/chat-history?id=${id}`);
         if (kite.log !== log || kite.busy || !histList.isConnected) return;
-        kite.conv = c.id; kite.variant = c.variant || kite.variant;
+        kite.conv = c.id;
         kite.log = c.messages.map((m) => (m.role === "user" ? { role: "user", text: m.text, item: m.item } : { role: "bot", data: m.data }));
-        variantSel.value = kite.variant; err.textContent = ""; paint(); paintHistory();
+        err.textContent = ""; paint(); paintHistory();
       } catch (e) { histErr.textContent = e.message; }
     }
     async function removeConv(c) {
@@ -1697,7 +1694,7 @@
       try {
         const o = await post("/api/chat", { message: text, item: item ? item.id : null, item_title: item ? item.title : null,
           item_week: item ? params.week : null,
-          variant: kite.variant, conversation: kite.conv });
+          conversation: kite.conv });
         if (o.intent === "item_question" || o.intent === "explain_rank") turn.item = item?.title;
         pending.pending = false; pending.data = o;
         if (kite.log !== log) return;
@@ -1721,8 +1718,7 @@
       h("button", { type: "button", class: "chip", onclick: () => ask(q) }, q)));
     const head = sheet(h("div", { class: "page-head" },
       h("div", null, pageHeading("kite"),
-        h("p", { class: "lede", text: "Tra cứu các tin đã vào báo cáo MediReport: hỏi về một tin, tìm tin theo vấn đề, đếm, so sánh theo nước, so sánh hai kỳ, xuất file Excel." })),
-      h("div", { class: "head-tools" }, variantSel)),
+        h("p", { class: "lede", text: "Tra cứu các tin đã vào báo cáo MediReport: hỏi về một tin, tìm tin theo vấn đề, đếm, so sánh theo nước, so sánh hai kỳ, xuất file Excel." }))),
       item ? h("div", { class: "kite-context" }, h("span", { class: "chip accent" }, "Đang hỏi về tin"),
         h("button", { type: "button", class: "linkish", onclick: () => openStory(params.week, item.id, item.analysis) }, item.title),
         h("button", { type: "button", class: "linkish", onclick: () => go("kite") }, "Bỏ chọn tin")) : null);
@@ -2982,7 +2978,6 @@
     closeDrawer(); closePop();
     main.replaceChildren(); lastPage = null;
     resetKiteChat();
-    kite.variant = "jev";
     shellEl.hidden = true; loginScreen.hidden = false;
     closeAccount();
     const m = location.hash.match(/^#\/login\?e=(\w+)/);

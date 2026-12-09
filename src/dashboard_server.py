@@ -229,8 +229,9 @@ def validate_state(state):
 
 def chat(body, user):
     """One chatbot turn. The chatbot only reads: it never sends mail, starts a run or changes settings."""
-    message, item, state, variant = body.get("message"), body.get("item"), body.get("state"), body.get("variant") or chatbot.DEFAULT_VARIANT
-    if not isinstance(message, str) or variant not in chatbot.VARIANTS:
+    # 09/12/2026 (owner): Kite serves only the Jev version; a "variant" sent by an old page is ignored.
+    message, item, state, variant = body.get("message"), body.get("item"), body.get("state"), chatbot.DEFAULT_VARIANT
+    if not isinstance(message, str):
         raise ValueError("Câu hỏi không hợp lệ.")
     if item is not None and (not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item)):
         raise ValueError("Mã tin không hợp lệ.")
