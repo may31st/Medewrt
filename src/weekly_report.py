@@ -1563,8 +1563,6 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             if sjf_only:
                 if "SJ" in official_scores:
                     story["scores"]["SJ"] = official_scores["SJ"]
-                if "J3B" in official_scores:  # 01/12/2026: J3BF is recorded alongside (never sent) for the step-2 decision
-                    story["scores"]["J3B"] = official_scores["J3B"]
             else:
                 story["scores"].update(official_scores)
 
@@ -1635,18 +1633,7 @@ def build(monday, *, jev, luna, out_dir=None, blocklist=None, history=None, work
             by_id[i]["repeat_of"] = p["item_id"]
             by_id[i]["flags"].append(f"Sự kiện đã nêu trong báo cáo kỳ {p['week']}")
         rankings[official] = ranking_s.gate(scored, by_id, stale_before=stale_before, repeated=set(repeats)) + unscored
-        # 01/12/2026 (owner): J3BF, the same steps on J3B, recorded every week and never sent, so the step-2 decision
-        # (J3b in place of the usefulness question, ~21-28/12) reads four real weeks. Its own same-event clusters and
-        # repeat check (answers cached), so SJF is unchanged; repeat flags stay those of SJF.
-        j3b = [s["item_id"] for s in ranking_s.order(kept, "J3B")]
-        j_heads = [i for i in j3b[:TIDY_TOP] if by_id[i]["scores"].get("J3B") is not None]
-        j_clusters = same_event_clusters(detail_jev, [by_id[i] for i in sorted(j_heads)], cache, workers=workers)
-        j_tidied = tidy_top(j3b, by_id, j_clusters, head=0)
-        j_scored = [i for i in j_tidied if "J3B" in by_id[i]["scores"]]
-        j_repeats = repeated_events(detail_jev, [by_id[i] for i in j_scored[:TIDY_TOP]], previous, cache, workers=workers)
-        rankings["J3BF"] = (ranking_s.gate(j_scored, by_id, stale_before=stale_before, repeated=set(j_repeats))
-                            + [i for i in j_tidied if "J3B" not in by_id[i]["scores"]])
-        sg_moved["J3BF"] = [i for i in j_tidied[:ranking_s.EMAIL_TOP] if i not in rankings["J3BF"][:ranking_s.EMAIL_TOP]]
+        # 09/12/2026 (owner): SJF is final; the J3BF shadow (01/12) is no longer built. J3b still drives the SJ cut.
         email_held = dict(
             stale=[i for i in scored[:TIDY_TOP] if stale_before is not None
                    and ranking_s.publication_time(by_id[i]["lead"]) < stale_before],
