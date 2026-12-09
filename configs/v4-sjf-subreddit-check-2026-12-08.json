@@ -1,6 +1,6 @@
 {
  "name": "v4-sjf-subreddit-check-2026-12-08",
- "description": "Kiểm hồi quy 08/12/2026: căn cứ quốc gia theo subreddit (countries.SUBREDDIT_COUNTRY), lưu câu trích bị loại; ghim bộ đệm mốc v4-sjf-2026-12-01. Không phải mốc mới.",
+ "description": "Kiểm hồi quy 08/12/2026: căn cứ quốc gia theo subreddit (countries.SUBREDDIT_COUNTRY), lưu câu trích bị loại; ghim bộ đệm mốc v4-sjf-2026-12-01. Không phải mốc mới. 09/12/2026: trỏ sang mốc v4-sjf-2026-12-09 (bộ đệm data/bench/v4-sjf-2026-12-09/caches).",
  "variant": "v4",
  "patches": {
   "weekly_report.TITLE_NAMES": false,
@@ -10,6 +10,6 @@
   "screen.FLOOR_USEFULNESS": 1.2
  },
  "sjf_only": true,
- "baseline": "v4-sjf-2026-12-01",
+ "baseline": "v4-sjf-2026-12-09",
  "same_event_question": "v2"
 }
