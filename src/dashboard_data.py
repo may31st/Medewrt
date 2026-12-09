@@ -648,7 +648,9 @@ def overview(spec):
              evidence=dict(page="report", tab="funnel", note="manifest.json → stories (sau khi gộp tin cùng sự kiện)")),
         dict(id="collected", label="Bài đầu vào" if has_analysis else "Bài thu được trong kỳ", value=sum(m["collected"] for m in metas),
              prev=sum(m["collected"] for m in pmetas) if prev else None,
-             evidence=dict(page="report", tab="funnel", note="manifest.json → overview.groups, cột “thu được”")),
+             evidence=dict(page="report", tab="funnel", note="manifest.json → overview.groups, cột “thu được”: cộng theo nhóm nguồn "
+                           "(bài hai nhóm cùng tìm thấy tính hai lần) và gồm bài loại vì lạc chủ đề lúc thu; trang Quy trình đếm "
+                           "mỗi bài một lần trong bản chốt tuần.")),
         dict(id="countries", label="Quốc gia có tin", value=len([c for c in countries_ if c != MISSING]),
              prev=len([c for c in pcountries if c != MISSING]) if prev else None,
              evidence=dict(page="report", note="Quốc gia khác nhau trong danh sách tin; tin chưa rõ quốc gia không tính")),
@@ -668,8 +670,9 @@ def overview(spec):
         findings.append(dict(text=f"{lead}: {d}, {v} tin ({share(v)}%).",
                              filter=dict(dimension=d), note=source_note))
     if n:
-        findings.append(dict(text=f"Ở cữ xuất hiện trong {confinement} tin ({share(confinement)}%); "
-                                  f"{scopes.get('Cả hai', 0)} tin vừa ở cữ vừa chăm sóc sau sinh.",
+        # 09/12/2026 (UX review 7): say the count is inclusive, as the scope chart's slices are not
+        findings.append(dict(text=f"Tin có phạm vi ở cữ (gồm cả tin Cả hai): {confinement} tin ({share(confinement)}%); "
+                                  f"trong đó {scopes.get('Cả hai', 0)} tin vừa ở cữ vừa chăm sóc sau sinh.",
                              filter=dict(scope="Ở cữ"), note=source_note))
     if prev and pstories:
         pn = len(pstories)
@@ -2095,34 +2098,34 @@ PIPELINE_CARDS = {
         "Tìm các bài có dấu hiệu trùng. Jev kiểm tra chúng có nói về cùng một sự kiện.",
         "V1 đo trên 8 tuần. Hai mốc 11 và 68 đo ở kỳ 16/11. Chi phí V4 đo trên 6 cặp giả lập.",
         [("V1 · Nhóm bài theo mã", "dropped", "0 cặp trong mẫu 8 tuần", "0 USD tiền mô hình"),
-         ("V4 · Xét cả mạng xã hội", "current", "Từ 11 lên 68 lần gộp khi bỏ tiêu đề mặc định", "0,000136080 USD")],
+         ("V4 · Xét cả mạng xã hội", "current", "Từ 11 lên 68 lần gộp khi bỏ tiêu đề mặc định", "0,000136 USD")],
     ),
     "screen": (
         "Tin sau gộp và mức liên quan theo từ khóa", "Tin được giữ hoặc loại, kèm lý do",
         "Jev hỏi 4 câu trước. Tin được giữ mới cần thêm 12 câu. Ca chưa rõ chuyển Luna.",
         "Chi phí Jev trên cùng 6 tin giả lập. Luna xử lý ca chưa rõ được tính riêng.",
-        [("V3 · Một lượt chấm", "dropped", "20 câu cho mọi tin", "0,000356244 USD"),
-         ("V4 · Hai tầng", "current", "4 câu cho mọi tin, thêm 12 câu cho tin giữ", "0,000168252 USD tầng đầu · 0,000542640 USD nếu cả 6 tin đi tiếp")],
+        [("V3 · Một lượt chấm", "dropped", "20 câu cho mọi tin", "0,000356 USD"),
+         ("V4 · Hai tầng", "current", "4 câu cho mọi tin, thêm 12 câu cho tin giữ", "0,000168 USD tầng đầu · 0,000543 USD nếu cả 6 tin đi tiếp")],
     ),
     "write": (
         "Tin được giữ và nguồn đi kèm", "Tóm tắt tiếng Việt hoặc cờ cần kiểm tra",
         "Luna viết tóm tắt. Jev kiểm tra theo nguồn và chuyển trường hợp chưa rõ cho Luna xét lại.",
         "Kết quả chất lượng đo trên 8 tuần tháng 3–4. Chi phí kiểm chứng đo trên 6 cặp giả lập.",
-        [("Luna tự kiểm", "dropped", "Ẩn nhầm 9 bản đúng, hiện 0 bản sai", "0,0003327 USD"),
-         ("Jev kiểm trước, Luna xét lại", "current", "Ẩn nhầm 3 bản đúng, hiện 1 bản sai", "0,000224660 USD")],
+        [("Luna tự kiểm", "dropped", "Ẩn nhầm 9 bản đúng, hiện 0 bản sai", "0,000333 USD"),
+         ("Jev kiểm trước, Luna xét lại", "current", "Ẩn nhầm 3 bản đúng, hiện 1 bản sai", "0,000225 USD")],
     ),
     "classify": (
         "Tin giữ và căn cứ trong nguồn", "Quốc gia, chiều thông tin và cờ",
         "Xác định quốc gia từ nguồn, chọn chiều theo trọng tâm của tin và gắn cờ tin cần xem kỹ.",
         "Chi phí các câu về cờ đo trên 6 tin giả lập. Trên mẫu 36 tin đối chiếu, quốc gia đúng 27/36, chiều đúng 29/36.",
-        [("V1 · Một câu hỏi", "dropped", "Đúng 5 trong 11 cờ đã gắn", "0,000030492 USD"),
-         ("V3 · Xét thêm lợi ích quảng bá", "dropped", "Bắt đủ 12 quảng cáo, gắn nhầm 4 cờ", "0,000042084 USD"),
-         ("V4 · Viết rõ tiêu chí", "current", "85% cờ gắn đúng, bắt 77% quảng cáo thật", "0,000071316 USD")],
+        [("V1 · Một câu hỏi", "dropped", "Đúng 5 trong 11 cờ đã gắn", "0,0000305 USD"),
+         ("V3 · Xét thêm lợi ích quảng bá", "dropped", "Bắt đủ 12 quảng cáo, gắn nhầm 4 cờ", "0,0000421 USD"),
+         ("V4 · Viết rõ tiêu chí", "current", "85% cờ gắn đúng, bắt 77% quảng cáo thật", "0,0000713 USD")],
     ),
     "rank": (
         "Tin đã xử lý và điểm đánh giá", "Danh sách đã xếp và nhóm 5 tin đầu cho email",
         "Dùng công thức A: ưu tiên điểm hữu ích rồi hạ bản trùng và áp quy tắc chọn 5 tin đầu.",
-        "Cùng mẫu 3 tuần. Jev kiểm trùng dùng chung, có một lượt ghi 0,007020174 USD.",
+        "Cùng mẫu 3 tuần. Jev kiểm trùng dùng chung, có một lượt ghi 0,00702 USD.",
         [("A · Ưu tiên điểm hữu ích", "current", "86,7% tin hữu ích ở cả nhóm 5 tin (13/15) và 10 tin đầu (26/30). Điểm thứ tự nhóm 5 tin: 87,4/100", "0 USD thêm cho công thức"),
          ("B · Cộng điểm theo 5 tiêu chí", "shadow", "80% tin hữu ích ở cả nhóm 5 tin (12/15) và 10 tin đầu (24/30). Điểm thứ tự nhóm 5 tin: 71,0/100", "0 USD thêm cho công thức")],
     ),
@@ -2138,7 +2141,7 @@ PIPELINE_CARDS = {
 PIPELINE_RESULT_LABELS = {
     "Lượt đầy đủ gần nhất": "Thời gian lượt thu gần nhất",
     "Bài tìm thấy": "Bài tìm thấy trong lượt",
-    "Bài trong cửa sổ tuần": "Bài trong bản chốt tuần",
+    "Bài trong cửa sổ tuần": "Bài trong bản chốt tuần (mỗi bài một lần)",
     "Mức high": "Mức từ khóa cao", "Mức medium": "Mức từ khóa vừa", "Mức low": "Mức từ khóa thấp",
     "Giữ": "Tin được giữ", "Loại": "Tin bị loại",
     "Jev kiểm chứng": "Tin Jev kiểm chứng",
@@ -2217,7 +2220,8 @@ def pipeline(report_week=None, *, compact=False):
                     "Ghi tệp items-<tuần>.jsonl và manifest, sao lưu một bản"],
              results=[("Bài trong cửa sổ tuần", str(snapshot_count) if snapshot_count is not None else "—"),
                       ("Mức high", str(tiers.get("high", 0))), ("Mức medium", str(tiers.get("medium", 0))), ("Mức low", str(tiers.get("low", 0)))],
-             result_source=f"data/{snapshot_dir}/{m.get('snapshot')}",
+             result_source=f"data/{snapshot_dir}/{m.get('snapshot')}. Mỗi bài đếm một lần. Số “Bài đầu vào” ở Tổng quan cộng theo "
+                           "nhóm nguồn (bài hai nhóm cùng tìm thấy tính hai lần) và gồm bài bị loại vì lạc chủ đề ngay lúc thu, nên lớn hơn.",
              bottleneck=first(screen_b, lambda i: i["where"].startswith("Sàng lọc")) and dict(
                  level="warn", where="Từ khóa lúc thu", why="Nhiều bài lạc chủ đề lọt vào ngay từ lúc thu (tuyến newsletter, OpenAlex): "
                  "khâu sàng lọc phải loại lại. Xem điểm nghẽn ở khâu Sàng lọc.", evidence="manifest.json → overview.groups", link=None),
@@ -2478,8 +2482,15 @@ def _logged_weekly_build_costs(week):
                 yield path.name, Decimal(str(costs["jev"])), Decimal(str(costs["luna"]))
 
 
-def _pipeline_usd(amount, *, places=6):
-    return "Chưa đủ dữ liệu" if amount is None else f"{amount:.{places}f}".rstrip("0").rstrip(".").replace(".", ",") + " USD"
+def _pipeline_usd(amount, *, places=4):
+    """09/12/2026 (UX review 24): at most 4 decimals ("0,033935454 USD" read as noise); a non-zero amount that rounds to
+    zero shows as "< 0,0001 USD"."""
+    if amount is None:
+        return "Chưa đủ dữ liệu"
+    text = f"{amount:.{places}f}".rstrip("0").rstrip(".")
+    if amount and text in ("0", "-0"):
+        return "< 0," + "0" * (places - 1) + "1 USD"
+    return text.replace(".", ",") + " USD"
 
 
 def _pipeline_model_cost_measurements(week, meta):
@@ -2517,7 +2528,7 @@ def _pipeline_stage_costs(measurements, apify, apify_source, *, measured_source=
         else:
             amount = Decimal(str(measured["usd"]))
             missing = measured["missing_usage"]
-            value = _pipeline_usd(amount, places=9)
+            value = _pipeline_usd(amount)
             calls = measured.get("calls")
             source = f"{measured_source} · {calls} lượt gọi." if calls is not None else f"{measured_source}."
             if key in notes:

@@ -410,6 +410,17 @@ def asset_response(path, args):
 RISE_PREFIX = "Tỷ trọng tăng nhiều nhất so với"
 
 
+PIPELINE_TTL = 300
+
+
+def pipeline_page(week, compact):
+    """09/12/2026 (UX review 24): /api/pipeline took 4.5 s on every visit. Keep the result per week for 5 minutes or
+    until a manifest changes; a stale result is served at once and rebuilt in the background."""
+    import time
+    stamp = (data._mtime(*(data.ROOT / w["folder"] / "manifest.json" for w in data.weeks())), int(time.time() // PIPELINE_TTL))
+    return data._memo_stale(("pipeline_page", week, compact), stamp, lambda: data.pipeline(week, compact=compact))
+
+
 def trends_page(week):
     """Nhận định của trang Xu hướng so với cùng mốc của bảng và biểu đồ (các tuần có dữ liệu trước đó gộp lại),
     không so với một tuần liền trước như trang Tổng quan (03/12/2026)."""
@@ -515,7 +526,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/api/runs": lambda: data.run_history_view(args.get("week"), args.get("started"), all_weeks=args.get("scope") == "all"),
             "/api/jobs": lambda: dict(jobs_view(), custom=custom_reports()),
             "/api/send-preview": lambda: send_preview(args),
-            "/api/pipeline": lambda: data.pipeline(args.get("week"), compact=args.get("compact") == "1"),
+            "/api/pipeline": lambda: pipeline_page(args.get("week"), args.get("compact") == "1"),
             "/api/trends": lambda: trends_page(args.get("week")),
             "/api/country-trends": lambda: data.country_trends(args.get("country")),
             "/api/profile": lambda: data.country_profile(args["country"]),
