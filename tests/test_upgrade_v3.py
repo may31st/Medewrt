@@ -352,9 +352,8 @@ class BuildV3(unittest.TestCase):
         call = detail.call
         detail.call = lambda stage, state, questions: (calls.append(stage), call(stage, state, questions))[1]
         manifest, _, _ = self.build("v4", ScriptedJev(), sjf_only=True, detail_jev=detail)
-        self.assertEqual(set(manifest["rankings"]), {"SJF", "J3BF"})  # J3BF recorded alongside since 01/12/2026
-        self.assertEqual(set(manifest["sg_moved"]), {"SJF", "J3BF"})
-        self.assertEqual(set(manifest["rankings"]["J3BF"]), set(manifest["rankings"]["SJF"]))
+        self.assertEqual(set(manifest["rankings"]), {"SJF"})  # SJF final 09/12/2026: no J3BF shadow
+        self.assertEqual(set(manifest["sg_moved"]), {"SJF"})
         self.assertEqual(manifest["official_ranking"], "SJF")
         self.assertEqual(calls.count(screen.DETAIL_STAGE), 2)
         self.assertTrue(set(calls) <= {screen.DETAIL_STAGE, "same_event_vi", "verify"})
@@ -401,7 +400,7 @@ class BuildV3(unittest.TestCase):
         self.assertTrue(all(q == set(screen.DETAIL_V4) for q in detail))
         self.assertNotIn(W.ranking_s.J3B_STAGE, {stage for stage, _ in asked})
         self.assertEqual(manifest["thresholds"]["owner_rules"], 0.85)
-        self.assertEqual(set(manifest["sg_moved"]), {"SJF", "J3BF"})
+        self.assertEqual(set(manifest["sg_moved"]), {"SJF", "J3BF"})  # not sjf_only: the bench path keeps J3BF
         self.assertTrue(all(d.get("j3b") is not None for d in decisions if d["route"] == "keep"))
 
     def test_a_reads_its_labels_in_the_same_detail_call_and_sjf_stays_official(self):
