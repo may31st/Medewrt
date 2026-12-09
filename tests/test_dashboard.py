@@ -641,7 +641,6 @@ class CollectionTimeline(unittest.TestCase):
 
 
 class Pipeline(unittest.TestCase):
-    @requires_weekly_reports
     def test_pipeline_money_has_at_most_four_decimals(self):
         from decimal import Decimal
         self.assertEqual(D._pipeline_usd(Decimal("0.033935454")), "0,0339 USD")
@@ -649,6 +648,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(D._pipeline_usd(Decimal("0")), "0 USD")
         self.assertEqual(D._pipeline_usd(None), "Chưa đủ dữ liệu")
 
+    @requires_weekly_reports
     def test_compact_pipeline_omits_historical_guide_and_paid_accounts(self):
         with mock.patch.object(D, "_pipeline_summary") as totals:
             result = D.pipeline(compact=True)
