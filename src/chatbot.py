@@ -25,6 +25,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -56,7 +57,7 @@ VARIANTS = {
     "jev": dict(name="Có Jev", rerank="jev", verify="jev"),
 }
 DEFAULT_VARIANT = "jev"  # 26/11 vòng 2 đạt luật quyết định trên test3; 09/12 chủ dự án chốt chỉ phục vụ bản này. "luna" còn cho bench_chat.
-CODE_VERSION = "chat-24"  # đổi khi thay prompt hoặc luật xử lý để bỏ kết quả lưu đệm cũ (24: tin nổi bật theo xếp hạng, ngày kiểu Việt Nam, 08/12)
+CODE_VERSION = "chat-25"  # đổi khi thay prompt hoặc luật xử lý để bỏ kết quả lưu đệm cũ (25: không lưu đệm câu trả lời lỗi, số viết bằng chữ, 09/12)
 SCOPE_VI = taxonomy.scope_names()
 REFUSALS = {
     "medical_advice": "Trợ lý chỉ tra cứu tin thị trường, không tư vấn y khoa. Với câu hỏi sức khỏe, hãy hỏi bác sĩ.",
@@ -85,8 +86,29 @@ def numbers_in(text):
     return {re.sub(r"[.,]", "", m) for m in NUMBER.findall(str(text or "").translate(FULLWIDTH_NUMBERS))}
 
 
+# 09/12/2026 (bench dev): nguồn viết "Eight women", ý trả lời viết "8 phụ nữ" -> ý đúng bị bỏ. Số viết bằng chữ trong
+# nguồn được tính như chữ số. Tiếng Việt bỏ "một", "ba", "năm" (hay mang nghĩa khác: một số, ba mẹ, năm 2026).
+EN_NUMBER_WORDS = {**{w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen twenty".split())},
+    **{w: 10 * i for i, w in enumerate("thirty forty fifty sixty seventy eighty ninety".split(), 3)}}
+# Tiếng Việt so trên chữ còn dấu: bỏ dấu thì "sáu" trùng "sau" (sau sinh), "tám" trùng "tâm" (trung tâm).
+VI_NUMBER_WORDS = {"hai": 2, "bốn": 4, "sáu": 6, "bảy": 7, "tám": 8, "chín": 9, "mười": 10}
+EN_NUMBER_WORD = re.compile(r"\b(" + "|".join(sorted(EN_NUMBER_WORDS, key=len, reverse=True)) + r")\b")
+VI_NUMBER_WORD = re.compile(r"(?<!\w)(" + "|".join(VI_NUMBER_WORDS) + r")(?!\w)")
+
+
+def number_words(text):
+    """Số viết bằng chữ trong `text` (tiếng Anh, tiếng Việt), đổi thành chữ số."""
+    text = str(text or "")
+    found = {EN_NUMBER_WORDS[w] for w in EN_NUMBER_WORD.findall(fold(text))}
+    found |= {VI_NUMBER_WORDS[w] for w in VI_NUMBER_WORD.findall(unicodedata.normalize("NFC", text.lower()))}
+    return {str(n) for n in found}
+
+
 def unsupported_numbers(claim, source_text):
     have = re.sub(r"[.,\s]", "", str(source_text or "").translate(FULLWIDTH_NUMBERS))
+    have += " " + " ".join(number_words(source_text))
     return sorted(n for n in numbers_in(claim) if n not in have)
 
 
@@ -427,11 +449,31 @@ DIMENSION_WORDS = {"Dịch vụ mới": ("dich vu moi",), "Nhu cầu khách hàn
 
 # 02/12/2026: từ chỉ kỳ, đọc trên câu đã bỏ dấu (fold). "tuần trước" là kỳ báo cáo mới nhất (báo cáo nói về tuần trước).
 PREVIOUS_WORDS = re.compile(r"\b(ky|ki) truoc\b")
-LATEST_WORDS = re.compile(r"\b(ky|ki|tuan) (nay|gan nhat|moi nhat)\b|\btuan truoc\b")
+# 09/12/2026 (chủ dự án): "gần đây" là kỳ báo cáo mới nhất.
+LATEST_WORDS = re.compile(r"\b(ky|ki|tuan) (nay|gan nhat|moi nhat)\b|\btuan truoc\b|\bgan day\b")
 PERIOD_COMPARE = re.compile(
     r"\bso (voi|sanh)\b.*\b(ky|ki|tuan) (nay|truoc)\b|\b(ky|ki|tuan) (nay|truoc)\b.*\bso (voi|sanh)\b"
     r"|\b(hai|2) (ky|ki)\b|\btuan \d{1,2}/\d{1,2}\b.*\b(va|so voi|voi)\b.*\btuan \d{1,2}/\d{1,2}\b"
     r"|\b\d+ tuan (gan nhat|nay)\b.*\btruoc do\b|\b(tang|giam) (hay|hoac) (giam|tang)\b.*\b(ky|ki|tuan)\b")
+
+
+# 09/12/2026 (chủ dự án): vùng cố định bằng mã; trước đó bộ định tuyến tự liệt kê, lần có Nga, lần có Thổ Nhĩ Kỳ.
+EU = frozenset("AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split())
+EUROPE = EU | frozenset("GB NO CH IS LI AL BA ME MK RS XK UA MD BY GE AD MC SM VA".split())  # không gồm RU, TR
+EU_WORDS = re.compile(r"\b(lien minh chau au|eu)\b")
+EUROPE_WORDS = re.compile(r"\b(chau au|au chau|europe|european)\b")
+NEAR_EUROPE = frozenset({"RU", "TR", "AZ", "AM", "KZ"})  # bộ định tuyến hay thêm vào "châu Âu"
+
+
+def regions(r, text, codes):
+    """Nước của vùng người dùng nhắc ("châu Âu", "EU"): tập cố định giao với các nước có trong kho. Nước ngoài vùng mà
+    bộ định tuyến chọn được giữ (người dùng có thể nhắc thêm, ví dụ "châu Âu và Nhật Bản"), trừ các nước sát vùng."""
+    region = EU if EU_WORDS.search(text) else EUROPE if EUROPE_WORDS.search(text) else None
+    if region is None:
+        return r["countries"]
+    have = set(codes) if codes else set(region)
+    others = {c for c in r["countries"] if c not in EUROPE and c not in NEAR_EUROPE}
+    return sorted((region & have) | others)
 
 
 def tighten(r, message, codes):
@@ -445,6 +487,7 @@ def tighten(r, message, codes):
         r["themes"] = []
     if codes and len(set(r["countries"])) >= 0.8 * len(codes):
         r["countries"] = []
+    r["countries"] = regions(r, text, codes)
     if set(r.get("scopes") or []) >= set(SCOPE_VI):
         r["scopes"] = []  # 02/12/2026: cả hai phạm vi = không lọc (bench: router thêm cả hai làm rơi tin không có phạm vi)
     if r["intent"] == "compare_countries" and len(set(r["countries"])) < 2:
@@ -1020,13 +1063,14 @@ class Chatbot:
                     return out
             if self._today_count() >= DAILY_CAP:
                 raise ChatError("Đã chạm trần số câu hỏi hôm nay. Thử lại ngày mai.")
+            self._write_failed = False
             out = self._answer(db, message, item_id, state or {}, history)
             calls = list(getattr(self._luna, "calls", []) or []) + list(getattr(self._jev, "calls", []) or [])
             out.update(variant=self.variant, variant_name=VARIANTS[self.variant]["name"], cached=False,
                        elapsed_ms=round((time.monotonic() - started) * 1000),
                        cost_usd=round(sum(c.get("estimated_usd") or 0 for c in calls), 6),
                        calls=[dict(stage=c["stage"], ms=c.get("elapsed_ms"), status=c["status"]) for c in calls])
-            if self.use_cache and not out.get("error"):
+            if self.use_cache and not out.get("error") and not self._write_failed:
                 db.execute(UPSERT_CACHE,
                            (key, json.dumps(out, ensure_ascii=False), datetime.now(timezone.utc).isoformat(timespec="seconds")))
                 db.commit()
@@ -1212,7 +1256,8 @@ class Chatbot:
                 return self.luna().ask(stage, prompt, data, schema, max_output_tokens=tokens)
             except ModelError as exc:
                 if "chưa hoàn tất" not in str(exc) or tokens != max_tokens:
-                    return None
+                    break
+        self._write_failed = True  # 09/12/2026: lỗi tạm thời không được lưu đệm, để "hãy hỏi lại" thật sự hỏi lại
         return None
 
     def _compare(self, db, stories, r, message, weeks):

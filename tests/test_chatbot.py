@@ -90,6 +90,26 @@ class Helpers(unittest.TestCase):
         self.assertEqual(C.unsupported_numbers("Mở tháng 2/2027, 24 giờ, 100 căn và 5 tòa", excerpt), [])
         self.assertEqual(C.unsupported_numbers("Túc trực 48 giờ", excerpt), ["48"])
 
+    def test_numbers_written_as_words_in_the_source(self):
+        # 09/12/2026: "Eight women were interviewed" -> "8 phụ nữ" không còn bị bỏ là số không có trong nguồn.
+        self.assertEqual(C.unsupported_numbers("Có 8 phụ nữ được phỏng vấn.", "Eight women were interviewed"), [])
+        self.assertEqual(C.unsupported_numbers("Có 8 phụ nữ.", "Tám phụ nữ tham gia"), [])
+        self.assertEqual(C.unsupported_numbers("Có 9 người.", "eighteen women"), ["9"])
+        # bỏ dấu thì "tâm", "sau" trùng "tám", "sáu": tiếng Việt chỉ so trên chữ còn dấu
+        self.assertEqual(C.unsupported_numbers("Có 8 trung tâm, 6 gói.", "trung tâm chăm sóc sau sinh"), ["6", "8"])
+        self.assertEqual(C.unsupported_numbers("Có 5 phụ nữ.", "năm 2026"), ["5"])  # "năm" không tính là số
+
+    def test_regions_are_fixed_by_code(self):
+        # 09/12/2026 (chủ dự án): "châu Âu" không gồm Nga, Thổ Nhĩ Kỳ; "gần đây" là kỳ mới nhất.
+        codes = ["KR", "JP", "DE", "FR", "GB", "RU", "TR", "NO", "US"]
+        europe = C.tighten(route(countries=["DE", "RU", "TR"]), "Tin về nghỉ thai sản ở châu Âu", codes)
+        self.assertEqual(europe["countries"], ["DE", "FR", "GB", "NO"])
+        mixed = C.tighten(route(countries=["DE", "JP"]), "Châu Âu và Nhật Bản có gì mới?", codes)
+        self.assertEqual(mixed["countries"], ["DE", "FR", "GB", "JP", "NO"])
+        self.assertEqual(C.tighten(route(countries=[]), "Tin EU về chăm sóc sau sinh", codes)["countries"], ["DE", "FR"])
+        self.assertEqual(C.tighten(route(countries=["KR"]), "Giá ở Hàn Quốc", codes)["countries"], ["KR"])
+        self.assertEqual(C.tighten(route(period="all"), "Ứng dụng nào ra mắt gần đây?", codes)["period"], "latest_week")
+
     def test_quote_must_be_in_source(self):
         self.assertTrue(C.quote_in("2주 182만원으로", "이용료는 2주 182만원으로 민간의"))
         self.assertFalse(C.quote_in("2주 200만원", "이용료는 2주 182만원으로 민간의"))
@@ -161,6 +181,23 @@ class Bot(unittest.TestCase):
         again = self.bot(FakeLuna()).ask("Giá trung tâm ở cữ ở Hàn Quốc?")  # bộ nhớ đệm: không gọi mô hình
         self.assertTrue(again["cached"])
         self.assertEqual(again["cost_usd"], 0)
+
+    def test_failed_write_is_not_cached(self):
+        # 09/12/2026: "Kite chưa soạn xong..." từng được lưu đệm, nên "hãy hỏi lại" trả lại đúng lỗi đó.
+        from luna import ModelError
+
+        def broken(data):
+            raise ModelError("Luna lỗi tạm thời")
+        o = self.bot(FakeLuna(chat_route=route(intent="item_question"), chat_item=broken)).ask("Giá bao nhiêu?", item_id="a" * 64)
+        self.assertIn("chưa soạn xong", o["notice"])
+        luna = FakeLuna(chat_route=route(intent="item_question"),
+                        chat_item=dict(found=True, answer="Trung tâm thu 1,82 triệu won cho 2 tuần.",
+                                       quotes=[dict(quote="2주 182만원으로", translation="182 vạn won cho 2 tuần")]),
+                        chat_verify=dict(verdicts=[dict(index=0, verdict="supported")]))
+        again = self.bot(luna).ask("Giá bao nhiêu?", item_id="a" * 64)
+        self.assertFalse(again["cached"])
+        self.assertTrue(again["answer"]["points"])
+        self.assertTrue(self.bot(FakeLuna()).ask("Giá bao nhiêu?", item_id="a" * 64)["cached"])  # câu trả lời tốt thì lưu
 
     def test_refusals_never_reach_the_answer_step(self):
         for refusal in ("medical_advice", "strategy_advice"):
