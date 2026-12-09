@@ -45,6 +45,8 @@ PATCHABLE = {
     # 01/12/2026: switches of the changes made after the self-grade of week 23/11
     "weekly_report.TITLE_NAMES", "weekly_report.VERIFY_CLAIMS", "weekly_report.FALLBACK_TITLES", "weekly_report.TIDY_EVIDENCE",
     "weekly_report.JEV_ACCEPT_LOW_FIRST",
+    # 09/12/2026: the subreddit country table (08/12), so its control runs from a config instead of a wrapper
+    "countries.SUBREDDIT_COUNTRY",
 }
 MARGIN = {"top10": 0.05, "email": 0.10, "ndcg5": 0.03}   # non-inferiority margins (9.3)
 TOP10, EMAIL = 10, 5

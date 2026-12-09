@@ -1813,6 +1813,9 @@ TIDY_TOP, TIDY_HEAD, TIDY_PER_COUNTRY, TIDY_SIMILAR = 25, 5, 2, 0.15
 # Demotion, not merging: on week 09-15/11 the two true duplicates scored 0.78-0.91 and the next pair 0.27.
 TIDY_SAME_AT = 0.6
 TIDY_EVIDENCE = True
+# 09/12/2026: Jev also reads the first 600 characters of the source (dev0: golden pair 0.56 -> 0.89, 511 different
+# pairs stay < 0.2); candidate pairs are still found on title + summary only.
+TIDY_SOURCE_CHARS = 600
 
 
 def rank_shadow(jev, stories_, cache, window, reference, workers=8):
@@ -1841,16 +1844,27 @@ def rank_shadow(jev, stories_, cache, window, reference, workers=8):
 
 
 def same_event_clusters(jev, stories_, cache, workers=8):
-    """Pairs of top stories that report one event, judged by Jev on the Vietnamese title + summary (so posts in
-    different languages compare). Candidates: same country or word overlap; Jev >= TIDY_SAME_AT. Returns item -> cluster."""
+    """Pairs of top stories that report one event, judged by Jev on the Vietnamese title + summary + the start of the
+    source (so posts in different languages compare). Candidates: same country or word overlap of title + summary;
+    Jev >= TIDY_SAME_AT. Returns item -> cluster."""
     from itertools import combinations
+    def source_of(s):
+        return " ".join((evidence_for(s["lead"])[0] or "").split()) if s.get("lead") else ""
+
     def text_of(s):
         summary = s.get("summary") if s.get("summary") not in (None, "", MISSING) else ""
         if not summary and TIDY_EVIDENCE:  # 01/12/2026: hidden summary -> the source text, so languages still compare
-            summary = " ".join((evidence_for(s["lead"])[0] or "").split())[:800] if s.get("lead") else ""
+            summary = source_of(s)[:800]
         return " ".join(x for x in (s.get("title") or "", summary) if x)
-    texts = {s["item_id"]: text_of(s) for s in stories_}
-    grams = {i: trigrams(normalized_title(t)) for i, t in texts.items()}
+
+    def asked_text(s):  # what Jev reads: title + summary + "Nguồn: " + the start of the source
+        if not TIDY_SOURCE_CHARS:
+            return text_of(s)
+        summary = s.get("summary") if s.get("summary") not in (None, "", MISSING) else ""
+        source = source_of(s)[:TIDY_SOURCE_CHARS]
+        return " ".join(x for x in (s.get("title") or "", summary, ("Nguồn: " + source) if source else "") if x)
+    grams = {s["item_id"]: trigrams(normalized_title(text_of(s))) for s in stories_}
+    texts = {s["item_id"]: asked_text(s) for s in stories_}
     country = {s["item_id"]: s.get("country") for s in stories_}
     pairs = [(a, b) for a, b in combinations(texts, 2)
              if (country[a] and country[a] == country[b]) or jaccard(grams[a], grams[b]) >= TIDY_SIMILAR]

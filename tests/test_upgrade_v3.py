@@ -475,6 +475,20 @@ class TidyRanking(unittest.TestCase):
         self.assertNotEqual(clusters["a"], clusters["c"])
         self.assertEqual(len(jev.calls), 1)  # only the same-country pair was a candidate
 
+    def test_jev_reads_start_of_source_but_pairs_on_title_and_summary(self):
+        a = self.story("a", "KR", title="Suncheon mở trung tâm công thứ hai")
+        b = self.story("b", "JP", title="Suncheon mở trung tâm công thứ hai")
+        for x, source in ((a, "Hai trung tâm công ở Suncheon. " + "x" * 900), (b, "Cơ sở số 9 tại bệnh viện Miz")):
+            x["lead"] = dict(evidence_excerpt=source, model_input_allowed=True, kind="article", group=[])
+        seen = []
+        jev = ScriptedJev({"same_event": lambda state: seen.append(state) or 0.9})
+        clusters = W.same_event_clusters(jev, [a, b], screen.Cache(None))
+        self.assertEqual(clusters["a"], clusters["b"])  # paired by title overlap, not by the long source
+        texts = (seen[0]["item_a"], seen[0]["item_b"])
+        self.assertTrue(any("Nguồn: Cơ sở số 9" in t for t in texts))
+        long = next(t for t in texts if "Hai trung tâm" in t)
+        self.assertEqual(len(long.split("Nguồn: ")[1]), W.TIDY_SOURCE_CHARS)
+
     def test_r2_keeps_its_weights(self):
         story = dict(answers=dict(usefulness=dict(score=3, confidence=0.9, p={"3": 0.8}), specificity=dict(norm=0.1),
                                   news_event=1.0), independent=1, evidence="excerpt", flags_jev=[], lead=dict(published_at=None))
