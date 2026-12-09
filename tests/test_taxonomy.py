@@ -13,7 +13,8 @@ def test_names_match_what_reports_and_dashboard_showed_before():
     # Excel, email, Kite and dashboard filters compare these exact strings; renaming one changes published output.
     assert taxonomy.scope_names() == {"confinement": "Ở cữ", "postpartum_care": "Chăm sóc sau sinh"}
     assert taxonomy.dimension_names() == {"services": "Dịch vụ mới", "demand": "Nhu cầu khách hàng",
-                                          "products": "Sản phẩm & công nghệ", "market": "Thị trường & chuyên môn"}
+                                          "products": "Sản phẩm & công nghệ", "market": "Thị trường & chuyên môn",
+                                          "other": "Khác (nghiên cứu, trải nghiệm)"}
     assert taxonomy.scope_codes() == ("confinement", "postpartum_care", "unassigned")
 
 
@@ -42,8 +43,8 @@ def test_connect_creates_and_fills_the_tables(tmp_path):
             ("confinement", "Ở cữ", None, 1), ("postpartum_care", "Chăm sóc sau sinh", None, 1),
             ("unassigned", "Chưa gán phạm vi", None, 0)]
         assert [r[0] for r in db.execute("SELECT id FROM dimensions ORDER BY position")] == [
-            "services", "demand", "products", "market"]
-        assert db.execute("SELECT count(*) FROM scope_dimensions").fetchone()[0] == 8
+            "services", "demand", "products", "market", "other"]
+        assert db.execute("SELECT count(*) FROM scope_dimensions").fetchone()[0] == 10
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -69,5 +70,5 @@ def test_sync_applies_renames_and_dropped_links(tmp_path, monkeypatch):
             "Ở cữ (mới)", '["VN", "TW"]')
         assert [r[0] for r in db.execute("SELECT dimension_id FROM scope_dimensions WHERE scope_id='confinement'")] == [
             "services"]
-        assert db.execute("SELECT count(*) FROM scope_dimensions").fetchone()[0] == 5
+        assert db.execute("SELECT count(*) FROM scope_dimensions").fetchone()[0] == 6
         assert taxonomy.sync(db) is False

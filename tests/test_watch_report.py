@@ -117,7 +117,7 @@ def test_build_watch_report_selects_top_five_with_complete_safe_excel(report_run
     book = load_workbook(folder / EXCEL_NAME)
     assert book.sheetnames == ["Danh sách tin", "Tổng hợp kỳ"]
     sheet = book["Danh sách tin"]
-    assert sheet["M1"].value == "Điểm xếp hạng"
+    assert sheet["N1"].value == "Điểm xếp hạng"
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     assert sheet.max_row == 1 + manifest["in_file"]
     records = watch_report.weekly.read_jsonl(folder / manifest["snapshot"])

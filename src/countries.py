@@ -536,6 +536,9 @@ def _single(codes):
     return next(iter(codes)) if len(codes) == 1 else None
 
 
+BODY_SINGLE = True  # 09/12/2026: text_body only when the body names one country (bench switch)
+
+
 def attribute(record, sources):
     """Country fields for an exported record. `sources` maps source_id to its registry entry.
 
@@ -570,7 +573,9 @@ def attribute(record, sources):
             ("platform", platform if platform in COUNTRIES else None, "medium"),
             ("community", subreddit_country(record), "medium"),
             ("affiliation", record.get("affiliation_country"), "medium"),
-            ("text_body", in_body[0] if in_body else None, "medium"),
+            # 09/12/2026: only when the body names one country. The first of several was often an organisation or
+            # an outlet ("미국피부과학회", "BBC studios in Manchester"); golden dev 89 -> 90/104, test unchanged.
+            ("text_body", in_body[0] if in_body and (len(set(in_body)) == 1 or not BODY_SINGLE) else None, "medium"),
             ("publisher", source_country, "medium"),
             ("platform_home", platform_home(record), "medium"),
             ("domain", domain_country(record.get("url")), "low"),

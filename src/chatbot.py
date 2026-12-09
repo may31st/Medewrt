@@ -444,7 +444,8 @@ def _vnd(iso):
 
 DIMENSION_WORDS = {"Dịch vụ mới": ("dich vu moi",), "Nhu cầu khách hàng": ("nhu cau khach hang", "nhu cau cua khach"),
                    "Sản phẩm & công nghệ": ("san pham", "cong nghe", "thiet bi"),
-                   "Thị trường & chuyên môn": ("thi truong & chuyen mon", "thi truong va chuyen mon", "chuyen mon")}
+                   "Thị trường & chuyên môn": ("thi truong & chuyen mon", "thi truong va chuyen mon", "chuyen mon"),
+                   "Khác (nghiên cứu, trải nghiệm)": ("chieu khac", "nghien cuu", "trai nghiem")}
 
 
 # 02/12/2026: từ chỉ kỳ, đọc trên câu đã bỏ dấu (fold). "tuần trước" là kỳ báo cáo mới nhất (báo cáo nói về tuần trước).
